@@ -32,11 +32,11 @@ type
 implementation
 
 uses Winapi.Windows, Winapi.ActiveX, Winapi.RichEdit, Vcl.Graphics, FictionBook_21, unit_FB2Utils,
-  System.StrUtils, System.Zip, unit_ReaderDocument, unit_ReaderRichEdit,
+  System.IOUtils, System.StrUtils, System.Zip, unit_ReaderDocument, unit_ReaderRichEdit,
   unit_Interfaces, unit_ReaderCache, unit_Consts, System.Variants, dm_user,
   unit_BookMetadataCache, unit_PackageBookCover, unit_ReaderRaster, unit_ReaderPDFWorker,
   unit_XpsBookCover, unit_MHLExternalTools, unit_KindleBookCover, unit_KfxBookCover,
-  unit_SvgBookCover, unit_BookCache, unit_ReaderFormats;
+  unit_SvgBookCover, unit_BookCache, unit_ReaderFormats, unit_MHLArchiveHelpers, unit_FLibraryCompat;
 
 type
   TPreviewThread = class(TThread)
@@ -58,13 +58,14 @@ type
 destructor TPreviewThread.Destroy;
 begin Cover.Free; inherited; end;
 
+const PreviewMaxSourceBytes=8*1024*1024;
+
 function RenderReflowOpeningPage(Source: TStream; const Extension: string; const Canceled: TFunc<Boolean>;
   out Pixels: TBytes; out Width, Height: Integer; out Illustration: TGraphic): Boolean;
 const
   PageWidth=380;
   PageHeight=540;
   Margin=22;
-  MaxSourceBytes=8*1024*1024;
   MaxUnpackedBytes=32*1024*1024;
 var
   Archive: TZipFile;
@@ -88,7 +89,7 @@ var
 
 begin
   Result:=False; Illustration:=nil;
-  if not (Source is TFileStream) or (Source.Size>MaxSourceBytes) then Exit;
+  if not (Source is TFileStream) or (Source.Size>PreviewMaxSourceBytes) then Exit;
   if MatchText(Extension,['.epub','.fb3','.docx','.odt']) then
   begin
     Archive:=TZipFile.Create;
@@ -196,17 +197,72 @@ begin
 end;
 
 procedure TPreviewThread.Execute;
-var Stream, ArchiveStream, PreviewLease: TStream; Corrected: TFileStream; Document: IXMLFictionBook; HR: HRESULT; NeedFileAnnotation: Boolean;
+var Stream, ArchiveStream, PreviewLease, EpubSource: TStream; Corrected: TFileStream; Document: IXMLFictionBook; HR: HRESULT; NeedFileAnnotation: Boolean;
   User: ISystemData; Collection: IBookCollection; Stored: TBookRecord;
   CoverBytes:TBytes; CoverStatus,PreviewKind,PreviewFile,PreviewExtension:string; Image:TBytesStream;
   Raster:TReaderRaster; PDF:TReaderPDFWorker; IsPDF:Boolean;
   function OpenCoverSource: TStream;
   begin
     if Assigned(PreviewLease) then Result:=OpenCachedBookFile(PreviewFile)
+    else if SameText(PreviewExtension,'.epub') and IsSevenZipArchive(Book.GetBookFileName) then
+    begin
+      // A FLibrary EPUB entry may itself be 7z, with images in a companion archive.
+      if not Assigned(EpubSource) then
+        EpubSource:=Book.GetBookStream(True,True,function:Boolean begin Result:=Terminated; end);
+      if not Assigned(EpubSource) then raise EReadError.Create('Файл книги недоступен.');
+      EpubSource.Position:=0;
+      Result:=EpubSource;
+    end
     else Result:=OpenRawBookSource(Book,nil,function:Boolean begin Result:=Terminated; end);
   end;
+  procedure CloseCoverSource(Source: TStream);
+  begin
+    if Source<>EpubSource then Source.Free;
+  end;
+  function OpenOpeningPageSource: TStream;
+  var BookFile, Prepared: string; ImageSources: TArray<string>;
+  begin
+    if not Assigned(PreviewLease) and SameText(PreviewExtension,'.fb2') then
+    begin
+      BookFile:=Book.GetBookFileName;
+      if IsSevenZipArchive(BookFile) then
+      begin
+        ImageSources:=FLibraryImageSourceFiles(BookFile);
+        if (ImageSources[0]<>'') or (ImageSources[1]<>'') then
+        begin
+          // FLibrary can store the FB2 body and its binary images separately.
+          // Use the reader's validated copy for page layout, including its images.
+          Prepared:=PrepareReaderFile(Book,True,nil,False,False,False,
+            function:Boolean begin Result:=Terminated; end);
+          if SameText(ExtractFileExt(Prepared),PreviewExtension) then
+            Exit(OpenCachedBookFile(Prepared));
+        end;
+      end;
+    end;
+    Result:=OpenCoverSource;
+  end;
+  function PreviewOpeningPage(Source: TStream): Boolean;
+  var Writer: TBookCacheWrite; Path: string; FileStream: TFileStream;
+    function Render(Source: TStream): Boolean;
+    begin
+      Result:=RenderReflowOpeningPage(Source,PreviewExtension,function:Boolean begin Result:=Terminated; end,
+        RasterPixels,RasterWidth,RasterHeight,Cover);
+    end;
+  begin
+    if Source<>EpubSource then Exit(Render(Source));
+    if Source.Size>PreviewMaxSourceBytes then Exit(False);
+    Writer:=TBookCacheWrite.Create(Book.GetBookFileName);
+    try
+      Path:=Writer.TemporaryName(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'cover.epub'),True);
+      ForceDirectories(ExtractFileDir(Path));
+      FileStream:=TFileStream.Create(Path,fmCreate);
+      try FileStream.CopyFrom(Source,0); finally FileStream.Free; end;
+      FileStream:=TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite);
+      try Result:=Render(FileStream); finally FileStream.Free; end;
+    finally Writer.Free; end;
+  end;
 begin
-  ArchiveStream:=nil; PreviewLease:=nil; PreviewExtension:=Book.FileExt;
+  ArchiveStream:=nil; PreviewLease:=nil; EpubSource:=nil; PreviewExtension:=Book.FileExt;
   HR:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED);
   try
     try
@@ -329,7 +385,7 @@ begin
                 Result:=RenderSvgBookCover(Data,FindExternalTool('resvg.exe','kfx-export'),
                   Settings.TempDir,function:Boolean begin Result:=Terminated; end);
               end);
-          finally Stream.Free; end;
+          finally CloseCoverSource(Stream); end;
           if Terminated then Exit;
           if Length(CoverBytes)>0 then
           begin
@@ -455,19 +511,19 @@ begin
           ['.fb2','.fb3','.epub','.txt','.html','.htm','.xhtml','.rtf','.docx','.odt']) then
       begin
         try
-          Stream:=OpenCoverSource;
+          Stream:=OpenOpeningPageSource;
           try
-            if RenderReflowOpeningPage(Stream,PreviewExtension,function:Boolean begin Result:=Terminated; end,
-              RasterPixels,RasterWidth,RasterHeight,Cover) then
+            if PreviewOpeningPage(Stream) then
             begin
               if Assigned(Cover) then PreviewKind:='Иллюстрация с первой страницы.'
               else PreviewKind:='Предпросмотр первой страницы.';
             end;
-          finally Stream.Free; end;
+          finally CloseCoverSource(Stream); end;
         except
-          on E:EAbort do if Terminated then Exit;
+          on E:EAbort do
+            if Terminated then Exit else CoverStatus:='Не удалось подготовить предпросмотр первой страницы за отведённое время.';
           on E:EMHLComponentRequired do if E.ComponentID='JPEG XL' then RequiredCoverComponent:=E.ComponentID;
-          on E:Exception do if CoverStatus='' then CoverStatus:='Предпросмотр первой страницы недоступен: '+E.Message;
+          on E:Exception do CoverStatus:='Предпросмотр первой страницы недоступен: '+E.Message;
         end;
       end;
       if Terminated then Exit;
@@ -507,7 +563,7 @@ begin
         sLineBreak+'Показаны данные каталога. Книга: '+Book.FileName+Book.FileExt;
     end;
   finally
-    Document:=nil; PreviewLease.Free; ArchiveStream.Free; Collection:=nil;
+    Document:=nil; EpubSource.Free; PreviewLease.Free; ArchiveStream.Free; Collection:=nil;
     if Assigned(User) then User.ClearCollectionCache;
     User:=nil;
     if Succeeded(HR) then CoUninitialize;

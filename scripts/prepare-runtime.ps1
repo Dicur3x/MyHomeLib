@@ -293,17 +293,17 @@ $requiredRuntimeFiles = @(
     (Join-Path $outputDirectory 'NOTICE'),
     (Join-Path $outputDirectory 'Icons\MHLIcons.dll'),
     (Join-Path $outputDirectory 'Help\index.html'),
-    (Join-Path $outputDirectory 'HomeLibRuUpdater.exe')
+    (Join-Path $outputDirectory 'HomeLibreUpdater.exe')
 )
 if (-not $CoreOnly) {
     $requiredRuntimeFiles += @(
     (Join-Path $outputDirectory 'tools\fonts\manifest.json'),
     $zstdDestination,
     (Join-Path $outputDirectory 'MHLMcpServer.exe'),
-    (Join-Path $outputDirectory 'tools\doc\HomeLibDoc.exe'),
-    (Join-Path $outputDirectory 'tools\djvu\HomeLibDjvu.exe'),
-    (Join-Path $outputDirectory 'tools\djvu\HomeLibDjvu-source\HomeLibDjvu.dpr'),
-    (Join-Path $outputDirectory 'tools\djvu\HomeLibDjvu-source\unit_DjvuRecovery.pas'),
+    (Join-Path $outputDirectory 'tools\doc\HomeLibreDoc.exe'),
+    (Join-Path $outputDirectory 'tools\djvu\HomeLibreDjvu.exe'),
+    (Join-Path $outputDirectory 'tools\djvu\HomeLibreDjvu-source\HomeLibreDjvu.dpr'),
+    (Join-Path $outputDirectory 'tools\djvu\HomeLibreDjvu-source\unit_DjvuRecovery.pas'),
     $sevenZipDestination,
     (Join-Path $outputDirectory 'tools\7zip\License.txt'),
     $jpegXlDestination,
@@ -331,7 +331,7 @@ foreach ($requiredFile in $requiredRuntimeFiles) {
 }
 
 Assert-Architecture -Path (Join-Path $outputDirectory 'Icons\MHLIcons.dll') -Expected $Platform
-Assert-Architecture -Path (Join-Path $outputDirectory 'HomeLibRuUpdater.exe') -Expected $Platform
+Assert-Architecture -Path (Join-Path $outputDirectory 'HomeLibreUpdater.exe') -Expected $Platform
 Assert-HomeLibreBrand -Path (Join-Path $outputDirectory 'Icons\MHLIcons.dll') -InternalName 'MHLIcons' -ProductName 'HomeLibre'
 if (-not $CoreOnly) {
     Assert-Architecture -Path $zstdDestination -Expected $Platform
@@ -342,7 +342,7 @@ if (-not $CoreOnly) {
     Assert-Architecture -Path (Join-Path $outputDirectory 'tools\7zip\7z.dll') -Expected $Platform
     # DjVuLibre is a separate persistent x86 decoder process on both platforms, with its own
     # x86 dependencies. None of these DLLs is loaded into HomeLibre.
-    foreach ($djvuName in @('HomeLibDjvu.exe','ddjvu.exe','djvused.exe','libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll')) {
+    foreach ($djvuName in @('HomeLibreDjvu.exe','ddjvu.exe','djvused.exe','libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll')) {
         Assert-Architecture -Path (Join-Path $outputDirectory "tools\djvu\$djvuName") -Expected 'Win32'
     }
     & (Join-Path $PSScriptRoot 'prepare-raster-runtime.ps1') -Platform $Platform | Out-Host
@@ -354,7 +354,7 @@ if (-not $CoreOnly) {
     Assert-Architecture -Path (Join-Path $outputDirectory 'tools\pdfium\pdfium.dll') -Expected $Platform
     & (Join-Path $PSScriptRoot 'prepare-pdf-worker.ps1') -Platform $Platform | Out-Host
     & (Join-Path $PSScriptRoot 'prepare-doc-runtime.ps1') -Platform $Platform | Out-Host
-    Assert-Architecture -Path (Join-Path $outputDirectory 'tools\pdfium\HomeLibPDF.exe') -Expected $Platform
+    Assert-Architecture -Path (Join-Path $outputDirectory 'tools\pdfium\HomeLibrePDF.exe') -Expected $Platform
     & (Join-Path $PSScriptRoot 'prepare-kindle-runtime.ps1') -Platform $Platform | Out-Host
     Assert-Architecture -Path (Join-Path $outputDirectory 'tools\kindle\python\python.exe') -Expected $Platform
     & (Join-Path $PSScriptRoot 'prepare-book-converter.ps1') -Platform $Platform -Copy:$Copy | Out-Host

@@ -1,4 +1,4 @@
-﻿program HomeLibRuUpdater;
+﻿program HomeLibreUpdater;
 
 {$APPTYPE GUI}
 {$R *.res}
@@ -8,6 +8,7 @@ uses System.SysUtils, System.Classes, System.IOUtils, System.JSON,
   unit_ApplicationIdentity in '..\..\Program\Units\unit_ApplicationIdentity.pas',
   unit_UpdateAuthenticity in '..\..\Program\Units\unit_UpdateAuthenticity.pas',
   unit_ProgramUpdateInstaller in '..\..\Program\Units\unit_ProgramUpdateInstaller.pas',
+  unit_ProgramUpdatePaths in '..\..\Program\Units\unit_ProgramUpdatePaths.pas',
   unit_UpdateRelatedInstances in '..\..\Program\Units\unit_UpdateRelatedInstances.pas',
   unit_OperationErrorDialog in '..\..\Program\Units\unit_OperationErrorDialog.pas';
 
@@ -56,7 +57,7 @@ begin
   try
     if (ParamCount <> 2) or (ParamStr(1) <> '--job') then Halt(2);
     Job := TPath.GetFullPath(ParamStr(2)); AssertUpdatePath(Job);
-    if not ExtractFileName(Job).StartsWith('HomeLibRu-update-') or
+    if not IsUpdateJobName(ExtractFileName(Job)) or
        not SameText(ExtractFilePath(ParamStr(0)), IncludeTrailingPathDelimiter(Job)) then
       raise Exception.Create('Недопустимая папка обновления.');
     ValidJob:=True;
@@ -117,7 +118,7 @@ begin
     Related.CloseAndWait;
     Stage := 'Замена файлов программы';
     Guidance := 'Закройте другие окна HomeLibre и HomeLibre Reader. Проверьте, что папка программы доступна для записи, затем повторите установку.';
-    InstallProgramUpdate(Job, Target);
+    InstallProgramUpdate(Job, Target, nil, -1, True);
     FilesApplied:=True;
     Stage := 'Завершение установки и запуск программы';
     Cache := ExtractFileDir(Job);

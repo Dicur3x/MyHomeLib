@@ -19,10 +19,14 @@ begin
     Win32Check(BitBlt(Image.Canvas.Handle,0,0,Image.Width,Image.Height,Sender.Canvas.Handle,0,0,SRCCOPY));
     if GetEnvironmentVariable('HOMELIB_STATS_BITMAP')<>'' then
       Image.SaveToFile(GetEnvironmentVariable('HOMELIB_STATS_BITMAP'));
-    if ListView_GetGroupRect(Sender.Handle,0,LVGGR_HEADER,Bounds)=0 then Exit;
-    for var Y:=Max(0,Bounds.Top) to Min(Image.Height,Bounds.Bottom)-1 do
-      for var X:=Max(0,Bounds.Left) to Min(Image.Width,Bounds.Right)-1 do
-        if ColorToRGB(Image.Canvas.Pixels[X,Y])=ColorToRGB(MHLThemeLink) then Inc(PalettePixels);
+    var Groups:=TListView(Sender).Groups;
+    for var GroupIndex:=0 to Groups.Count-1 do
+    begin
+      if ListView_GetGroupRect(Sender.Handle,Groups[GroupIndex].GroupID,LVGGR_HEADER,Bounds)=0 then Continue;
+      for var Y:=Max(0,Bounds.Top) to Min(Image.Height,Bounds.Bottom)-1 do
+        for var X:=Max(0,Bounds.Left) to Min(Image.Width,Bounds.Right)-1 do
+          if ColorToRGB(Image.Canvas.Pixels[X,Y])=ColorToRGB(MHLThemeLink) then Inc(PalettePixels);
+    end;
   finally Image.Free; end;
 end;
 

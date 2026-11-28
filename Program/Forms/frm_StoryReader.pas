@@ -184,7 +184,7 @@ begin
   FOptions.OnClick:=OptionChanged; FOptions.OnDblClick:=ChooseClick; FOptions.OnKeyDown:=OptionKey;
   FTimer:=TTimer.Create(Self); FTimer.Enabled:=False; FTimer.Interval:=100; FTimer.OnTimer:=Tick;
   ApplyMHLControlTheme(Self); ScaleForPPI(Screen.PixelsPerInch);
-  FWork:=TPath.Combine(TPath.GetTempPath,'HomeLibRu-story-'+TGUID.NewGuid.ToString);
+  FWork:=TPath.Combine(TPath.GetTempPath,'HomeLibre-story-'+TGUID.NewGuid.ToString);
   ForceDirectories(FWork);
   if not FileExists(FSource) or (TFile.GetSize(FSource)>8*1024*1024) then
     raise Exception.Create('Не найден исходник интерактивной книги или его размер превышает 8 МБ.');
@@ -278,7 +278,7 @@ begin
     try
       Directory:=TPath.GetFullPath(FWork); ParentPath:=TPath.GetFullPath(TPath.GetTempPath);
       if not SameText(ExcludeTrailingPathDelimiter(ExtractFileDir(Directory)),ExcludeTrailingPathDelimiter(ParentPath)) or
-        not ExtractFileName(Directory).StartsWith('HomeLibRu-story-{') then
+        not ExtractFileName(Directory).StartsWith('HomeLibre-story-{') then
         raise Exception.Create('Рабочая папка читалки не принадлежит этому сеансу.');
       if DirectoryExists(Directory) then TDirectory.Delete(Directory,True);
     except on E: Exception do LogDiagnosticError('Очистка временных файлов интерактивной книги',E); end;

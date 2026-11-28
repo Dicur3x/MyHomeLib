@@ -78,7 +78,7 @@ begin
   begin
     if not ForceDirectories(TempPath) then
       raise EFCreateError.CreateFmt('Не удалось создать временную папку импорта: %s', [TempPath]);
-    FTempFile := TPath.Combine(TempPath, 'homelib-inp-' + TGUID.NewGuid.ToString + '.tmp');
+    FTempFile := TPath.Combine(TempPath, 'homelibre-inp-' + TGUID.NewGuid.ToString + '.tmp');
     FInput := TFileStream.Create(FTempFile, fmCreate);
   end
   else FInput := TMemoryStream.Create;

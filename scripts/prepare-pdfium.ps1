@@ -15,7 +15,7 @@ $target = $manifest.$Platform
 $runtimeName = if ($Platform -eq 'Win32') { 'Bin' } else { 'Bin64' }
 $destination = Join-Path $repositoryRoot "Program\Out\$runtimeName\tools\pdfium"
 $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$staging = Join-Path $temporaryRoot ('homelibru-pdfium-' + [guid]::NewGuid().ToString('N'))
+$staging = Join-Path $temporaryRoot ('homelibre-pdfium-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($staging) | Out-Null
 try {
     if ([string]::IsNullOrWhiteSpace($Archive)) {
@@ -68,7 +68,7 @@ try {
     $resolved = [IO.Path]::GetFullPath($staging)
     $prefix = $temporaryRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     if (-not $resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
-        -not [IO.Path]::GetFileName($resolved).StartsWith('homelibru-pdfium-')) {
+        -not [IO.Path]::GetFileName($resolved).StartsWith('homelibre-pdfium-')) {
         throw "Refusing to clean unexpected staging: $resolved"
     }
     Remove-Item -LiteralPath $resolved -Recurse -Force

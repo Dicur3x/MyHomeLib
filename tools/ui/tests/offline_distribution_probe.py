@@ -41,12 +41,15 @@ def main():
                 archive_path = job / 'release.zip'
                 shutil.copy2(source, archive_path)
                 with zipfile.ZipFile(archive_path) as archive:
-                    manifest_bytes = archive.read('HomeLibRu.update.json')
+                    manifests = set(archive.namelist()) & {'HomeLibre.update.json', 'HomeLibRu.update.json'}
+                    assert len(manifests) == 1
+                    manifest_name = next(iter(manifests))
+                    manifest_bytes = archive.read(manifest_name)
                     manifest = json.loads(manifest_bytes)
                     files = {item['path']: item for item in manifest['files']}
                     assert len(files) == len(manifest['files'])
                     assert len(archive.namelist()) == len(files) + 1
-                    assert set(archive.namelist()) == set(files) | {'HomeLibRu.update.json'}
+                    assert set(archive.namelist()) == set(files) | {manifest_name}
                     assert len({name.casefold() for name in files}) == len(files)
                     assert all(staging.safe_member(name) for name in files)
                     assert not any(name.casefold().startswith(('data/', 'presets/')) for name in files)
@@ -124,7 +127,8 @@ def main():
                 run('--prepare', archive_path, staging.sha(archive_path), manifest['release'], job)
                 if full:
                     assert (job / 'manifest.json').read_bytes() == manifest_bytes
-                run('--install', job, target)
+                install_mode = '--install-canonical' if manifest_name == 'HomeLibre.update.json' else '--install'
+                run(install_mode, job, target)
                 for name, data in personal.items():
                     assert (target / name).read_bytes() == data, name
                 for name, item in files.items():

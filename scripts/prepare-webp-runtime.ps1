@@ -31,7 +31,7 @@ $sevenZip = Join-Path $repoRoot "Program\Out\$bin\tools\7zip\7za.exe"
 if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) {
     throw 'Prepare the existing FLibrary runtime first (7-Zip is required).'
 }
-$buildRoot = Join-Path ([IO.Path]::GetTempPath()) ('HomeLibRu-WebP-build-' + [Guid]::NewGuid().ToString('N'))
+$buildRoot = Join-Path ([IO.Path]::GetTempPath()) ('HomeLibre-WebP-build-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($buildRoot) | Out-Null
 
 function Get-VerifiedSource([string]$Url, [string]$Path, [string]$Sha) {
@@ -74,7 +74,7 @@ try {
     $resolvedBuildRoot = [IO.Path]::GetFullPath($buildRoot)
     $resolvedTempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if (-not $resolvedBuildRoot.StartsWith($resolvedTempRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        -not (Split-Path -Leaf $resolvedBuildRoot).StartsWith('HomeLibRu-WebP-build-')) {
+        -not (Split-Path -Leaf $resolvedBuildRoot).StartsWith('HomeLibre-WebP-build-')) {
         throw 'Unexpected build directory; cleanup was skipped.'
     }
     Remove-Item -LiteralPath $resolvedBuildRoot -Recurse -Force

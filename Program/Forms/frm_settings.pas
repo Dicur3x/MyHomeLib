@@ -667,7 +667,8 @@ begin
     case Item.Tag of
       0: Item.Checked:=Directory='';
       1: begin Item.Enabled:=TempDirectory<>''; Item.Checked:=Item.Enabled and SameFileName(Directory,TempDirectory); end;
-      2: begin Item.Enabled:=LocalDirectory<>''; Item.Checked:=Item.Enabled and SameFileName(Directory,TPath.Combine(LocalDirectory,'HomeLibRu')); end;
+      2: begin Item.Enabled:=LocalDirectory<>''; Item.Checked:=Item.Enabled and (SameFileName(Directory,TPath.Combine(LocalDirectory,'HomeLibre')) or
+        SameFileName(Directory,TPath.Combine(LocalDirectory,'HomeLibRu'))); end;
     end;
   end;
   FCacheFolderMenu.Items[3].Checked:=not (FCacheFolderMenu.Items[0].Checked or
@@ -682,7 +683,7 @@ begin
   case TMenuItem(Sender).Tag of
     0: FCacheDirectory.Text:='';
     1: begin Directory:=GetEnvironmentVariable('TEMP'); if Directory<>'' then FCacheDirectory.Text:=Directory; end;
-    2: begin Directory:=GetEnvironmentVariable('LOCALAPPDATA'); if Directory<>'' then FCacheDirectory.Text:=TPath.Combine(Directory,'HomeLibRu'); end;
+    2: begin Directory:=GetEnvironmentVariable('LOCALAPPDATA'); if Directory<>'' then FCacheDirectory.Text:=TPath.Combine(Directory,'HomeLibre'); end;
     3: BrowseCacheDirectory;
   end;
   CacheDirectoryChanged(nil);
@@ -703,13 +704,13 @@ begin
   try
     // Preview is path arithmetic only: never start cache work for a draft.
     if Settings.BookCacheDirectory='' then CurrentRoot:=TPath.Combine(Settings.DataPath,'BookCache')
-    else CurrentRoot:=TPath.Combine(TPath.GetFullPath(Settings.BookCacheDirectory),'HomeLibRu-BookCache');
+    else CurrentRoot:=TPath.Combine(TPath.GetFullPath(Settings.BookCacheDirectory),BOOK_CACHE_FOLDER);
     if Directory='' then Resolved:=TPath.Combine(Settings.DataPath,'BookCache')
     else
     begin
       Directory:=TPath.GetFullPath(Directory);
       if SameFileName(Directory,CurrentRoot) then Resolved:=Directory
-      else Resolved:=TPath.Combine(Directory,'HomeLibRu-BookCache');
+      else Resolved:=TPath.Combine(Directory,BOOK_CACHE_FOLDER);
     end;
     FCacheResolved.Text:=Resolved;
     TempDirectory:=GetEnvironmentVariable('TEMP'); IsTemporary:=False;

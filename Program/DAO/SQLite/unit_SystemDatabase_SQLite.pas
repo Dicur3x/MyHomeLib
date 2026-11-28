@@ -173,7 +173,7 @@ type
     function GetDataRevision: string;
     procedure BeginMetadataRootGuard;
     procedure EndMetadataRootGuard;
-    procedure BeginDataUpdate;
+    procedure BeginDataUpdate(Immediate: Boolean = False);
     procedure EndDataUpdate(Commit: Boolean);
     procedure SetCatalogCommitWitness(CollectionID: Integer; const OperationID: string);
     function CatalogCommitWitness(CollectionID: Integer): string;
@@ -185,6 +185,7 @@ type
       const Notify: TGUIUpdateExtraProc);
 
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
+    function HasBookSeriesReferences(DatabaseID: Integer; const SeriesIDs: array of Integer): Boolean;
 
     function GetBookIterator(const GroupID: Integer; const DatabaseID: Integer = INVALID_COLLECTION_ID): IBookIterator; override;
     function GetGroupIterator: IGroupIterator; override;
@@ -2135,9 +2136,9 @@ begin
   finally Query.Free; end;
 end;
 
-procedure TSystemData_SQLite.BeginDataUpdate;
+procedure TSystemData_SQLite.BeginDataUpdate(Immediate: Boolean);
 begin
-  FDatabase.Start;
+  if Immediate then FDatabase.Start('', 'IMMEDIATE') else FDatabase.Start;
   FDatabase.BeginQueryBatch;
 end;
 
@@ -2434,6 +2435,23 @@ begin
   finally
     FreeAndNil(querySelect);
   end;
+end;
+
+function TSystemData_SQLite.HasBookSeriesReferences(DatabaseID: Integer; const SeriesIDs: array of Integer): Boolean;
+var List: TStringBuilder;
+begin
+  Result:=False;
+  if Length(SeriesIDs)=0 then Exit;
+  List:=TStringBuilder.Create;
+  try
+    for var ID in SeriesIDs do
+    begin
+      if List.Length>0 then List.Append(',');
+      List.Append(ID);
+    end;
+    Result:=FDatabase.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM Books WHERE DatabaseID=? AND SeriesID IN ('+
+      List.ToString+'))',[DatabaseID])<>0;
+  finally List.Free; end;
 end;
 
 procedure TSystemData_SQLite.ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);

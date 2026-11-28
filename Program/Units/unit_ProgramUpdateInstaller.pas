@@ -4,10 +4,15 @@
 // to a recursive copy/delete operation. The journal is written before changes.
 interface
 
-uses System.SysUtils, System.Classes, System.JSON, unit_ApplicationIdentity;
+uses System.SysUtils, System.Classes, System.JSON, System.Zip, unit_ApplicationIdentity;
 
 const
   UPDATE_MANIFEST = 'HomeLibRu.update.json';
+  CANONICAL_UPDATE_MANIFEST = 'HomeLibre.update.json';
+  UPDATE_HELPER_NAME = 'HomeLibreUpdater.exe';
+  LEGACY_UPDATE_HELPER_NAME = 'HomeLibRuUpdater.exe';
+  READER_LICENSE_NAME = 'HomeLibreReader-LICENSE.txt';
+  LEGACY_READER_LICENSE_NAME = 'HomeLibReader-LICENSE.txt';
   UPDATE_MAX_ARCHIVE = 256 * 1024 * 1024;
   UPDATE_MAX_LOCAL_FULL_ARCHIVE = 1024 * 1024 * 1024;
   // A full distribution and a user selection can include every known module.
@@ -27,6 +32,9 @@ type
 
 function UpdateSHA256(const FileName: string): string;
 function IsUpdateSHA256(const Value: string): Boolean;
+function UpdateManifestIndex(const Zip: TZipFile): Integer;
+function IsUpdateHelperName(const Name: string): Boolean;
+function InstalledUpdateHelperName(const Directory: string): string;
 function IsProgramUpdateApplicationName(const Value: string): Boolean;
 function ReadProgramUpdateApplication(const Request: TJSONObject): string;
 function SafeUpdateName(const Name: string): Boolean;
@@ -48,9 +56,9 @@ procedure AdoptComponentFileInventory(const AppPath, ID, ManifestFile: string);
 procedure CompleteLegacyReaderName(const Executable: string);
 function CheckedUpdateChildPath(const Root, Name: string): string;
 function PreparedProgramUpdateHelper(const Job, Tag, Platform, ExpectedSHA256: string): string;
-function SafeComponentFile(const ID, Name: string): Boolean;
+function SafeComponentFile(const ID, RelativeName: string): Boolean;
 procedure InstallProgramUpdate(const Job, Target: string;
-  const Progress: TUpdateProgress = nil; FailAfter: Integer = -1);
+  const Progress: TUpdateProgress = nil; FailAfter: Integer = -1; UseCanonicalUpdater: Boolean = False);
 procedure RollbackProgramUpdate(const Job, Target: string);
 procedure CleanProgramUpdate(const Job: string);
 function ProgramUpdatePlatform: string;
@@ -68,10 +76,34 @@ function PreparedIncludesComponent(const Job, Component: string): Boolean;
 
 implementation
 
-uses System.IOUtils, System.Hash, System.Zip, System.DateUtils, System.SyncObjs, unit_ProgramUpdatePaths,
+uses System.IOUtils, System.Hash, System.DateUtils, System.SyncObjs, unit_ProgramUpdatePaths,
   System.Generics.Collections, Winapi.Windows, System.RegularExpressions, unit_UpdateAuthenticity, unit_MHLExternalTools,
   unit_IBKRuntime, unit_ReaderAdapters, unit_ZstdRuntime, unit_FormatComponents, unit_ComponentUsage,
   unit_OfflinePrerequisites;
+
+function IsUpdateHelperName(const Name: string): Boolean;
+begin
+  Result:=SameText(Name,UPDATE_HELPER_NAME) or SameText(Name,LEGACY_UPDATE_HELPER_NAME);
+end;
+
+function InstalledUpdateHelperName(const Directory: string): string;
+begin
+  Result:=UPDATE_HELPER_NAME;
+  if not FileExists(TPath.Combine(Directory,Result)) and
+    FileExists(TPath.Combine(Directory,LEGACY_UPDATE_HELPER_NAME)) then Result:=LEGACY_UPDATE_HELPER_NAME;
+end;
+
+function IsReaderLicenseName(const Name: string): Boolean;
+begin
+  Result:=SameText(Name,READER_LICENSE_NAME) or SameText(Name,LEGACY_READER_LICENSE_NAME);
+end;
+
+function InstalledReaderLicenseName(const Directory: string): string;
+begin
+  Result:=READER_LICENSE_NAME;
+  if not FileExists(TPath.Combine(Directory,Result)) and
+    FileExists(TPath.Combine(Directory,LEGACY_READER_LICENSE_NAME)) then Result:=LEGACY_READER_LICENSE_NAME;
+end;
 
 function IsProgramUpdateApplicationName(const Value: string): Boolean;
 begin
@@ -118,13 +150,14 @@ function InstalledComponentFileName(const AppPath, ID: string): string;
 begin
   Result:=ComponentFileName(ID);
   if (ID='HomeLibReader') and not FileExists(TPath.Combine(AppPath,Result)) and
-    FileExists(TPath.Combine(AppPath,LEGACY_READER_APPLICATION)) then Result:=LEGACY_READER_APPLICATION;
+    FileExists(TPath.Combine(AppPath,LEGACY_READER_APPLICATION)) then Result:=LEGACY_READER_APPLICATION
+  else if FileExists(TPath.Combine(AppPath,CanonicalRuntimeName(Result))) then Result:=CanonicalRuntimeName(Result);
 end;
 
 function IsComponentPrimaryFile(const ID, Name: string): Boolean;
 begin
   if ID='HomeLibReader' then Result:=IsReaderApplicationName(Name)
-  else Result:=SameText(Name,ComponentFileName(ID));
+  else Result:=SameText(LegacyRuntimeName(Name),ComponentFileName(ID));
 end;
 
 function ReaderComponentUsesCanonicalName(Part:TJSONObject):Boolean;
@@ -160,9 +193,10 @@ begin
   else Result:='tools/jpeg-xl/';
 end;
 
-function SafeComponentFile(const ID, Name: string): Boolean;
-var Base, Folder: string;
+function SafeComponentFile(const ID, RelativeName: string): Boolean;
+var Base, Folder, Name: string;
 begin
+  Name:=LegacyRuntimeName(RelativeName);
   if IsFormatComponent(ID) then Exit(SafeUpdateName(Name) and SafeFormatComponentFile(ID,Name));
   if ID='Zstandard' then Exit((Name='libzstd.dll') or
     (Name='tools/zstd/RUNTIME.json') or (Name='tools/zstd/LICENSE'));
@@ -175,8 +209,8 @@ begin
     for var FileName in IBK_FILES do if Name='tools/ibk/'+FileName then Exit(True);
     Exit(False);
   end;
-  if ID='HomeLibReader' then Exit(IsReaderApplicationName(Name) or (Name='HomeLibRuUpdater.exe') or
-    (Name='HomeLibReader-LICENSE.txt') or (Name='sqlite3.dll') or (Name='libzstd.dll') or (Name='NOTICE') or
+  if ID='HomeLibReader' then Exit(IsReaderApplicationName(Name) or IsUpdateHelperName(Name) or
+    IsReaderLicenseName(Name) or (Name='sqlite3.dll') or (Name='libzstd.dll') or (Name='NOTICE') or
     (Name='tools/fonts/manifest.json') or
     TRegEx.IsMatch(Name,'\Atools/fonts/(ptserif|ptsans|noto|noto-cjk)/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(ttf|otf|ttc)\z') or
     (Name='tools/fonts/ptserif/OFL.txt') or (Name='tools/fonts/ptsans/OFL.txt') or
@@ -370,7 +404,7 @@ begin
   if ID='DocSharp' then
   begin
     DocFolder:=ExtractFilePath(FileName);
-    DocHelper:=DocFolder+'HomeLibDoc.exe';
+    DocHelper:=RuntimeFilePath(DocFolder+'HomeLibDoc.exe');
     if not FileExists(DocHelper) or
       not SameText(Result,UpdateFileVersion(DocFolder+'DocSharp.Binary.Common.dll')) then Exit('');
     if FileExists(DocFolder+'DocSharp.Binary.Ppt.dll') or FileExists(DocFolder+'DocSharp.Binary.Xls.dll') then
@@ -428,8 +462,8 @@ begin
     // it on first use so catalogue launches obey the new dependency layout.
     if (ID='HomeLibReader') and
       (not CompareComponentVersions(Version,'2.7.0.1105',Comparison) or (Comparison<0)) then Exit;
-    if ID='HomeLibReader' then Names:=TArray<string>.Create(InstalledComponentFileName(AppPath,ID),'HomeLibRuUpdater.exe',
-      'HomeLibReader-LICENSE.txt','sqlite3.dll','NOTICE')
+    if ID='HomeLibReader' then Names:=TArray<string>.Create(InstalledComponentFileName(AppPath,ID),
+      InstalledUpdateHelperName(AppPath),InstalledReaderLicenseName(AppPath),'sqlite3.dll','NOTICE')
     else if ID='MHLMcpServer' then Names:=TArray<string>.Create('MHLMcpServer.exe')
     else if ID='Zstandard' then
     begin
@@ -461,7 +495,7 @@ begin
     else Exit;
     for Name in Names do
     begin
-      FullName:=TPath.Combine(AppPath,Name);
+      FullName:=RuntimeFilePath(TPath.Combine(AppPath,Name));
       if not FileExists(FullName) or (TFile.GetSize(FullName)=0) then Exit;
     end;
     if (ID='7-Zip') and not SameText(UpdateFileVersion(TPath.Combine(AppPath,'tools/7zip/7z.exe')),
@@ -517,7 +551,7 @@ begin
   Lower := LowerCase(Name);
   if Length(Parts) = 1 then
     Result := (Lower = 'homelibre.exe') or (Lower = 'homelibru.exe') or (Lower = 'homelibreader.exe') or (Lower = 'homelibrereader.exe') or
-      (Lower = 'homelibreader-license.txt') or (Lower = 'homelibruupdater.exe') or
+      IsReaderLicenseName(Name) or IsUpdateHelperName(Name) or
       (Lower = 'mhlmcpserver.exe') or (Lower = 'mhlmcpserver-license.txt') or
       (Lower = 'mhlmcpserver-readme.txt') or (Lower = 'sqlite3.dll') or
       (Lower = 'libzstd.dll') or (Lower = 'license') or (Lower = 'notice') or
@@ -596,6 +630,15 @@ begin
   Result:=UpdateIOPath(Result);
 end;
 
+function RuntimeChildPath(const Root, Name: string): string;
+var Canonical, Legacy: string;
+begin
+  Canonical:=CanonicalRuntimeName(Name);
+  Legacy:=LegacyRuntimeName(Name);
+  Result:=ChildPath(Root,Canonical);
+  if (Canonical<>Legacy) and not FileExists(Result) then Result:=ChildPath(Root,Legacy);
+end;
+
 function CheckedUpdateChildPath(const Root, Name: string): string;
 begin Result:=ChildPath(Root,Name); end;
 
@@ -656,7 +699,7 @@ var ArrayValue: TJSONArray; Value: TJSONValue; I: Integer;
   Bundle: TJSONArray; Part: TJSONValue; Allowed, FullDistribution: Boolean; IDs: TDictionary<string, Boolean>;
   procedure RequireMember(const Name: string);
   begin
-    if not Names.ContainsKey(LowerCase(Name)) then
+    if not Names.ContainsKey(LowerCase(LegacyRuntimeName(Name))) then
       raise Exception.Create('В комплекте компонента отсутствует файл: '+Name);
   end;
   procedure RequireComponentMembers(const ID, Version: string);
@@ -671,8 +714,11 @@ var ArrayValue: TJSONArray; Value: TJSONValue; I: Integer;
     if ID='MHLMcpServer' then
       for var Name in ['MHLMcpServer-LICENSE.txt','MHLMcpServer-README.txt'] do RequireMember(Name);
     if ID='HomeLibReader' then
-      for var Name in ['HomeLibReader-LICENSE.txt','HomeLibRuUpdater.exe','sqlite3.dll','NOTICE'] do
-        RequireMember(Name);
+    begin
+      for var Name in ['sqlite3.dll','NOTICE'] do RequireMember(Name);
+      if not Names.ContainsKey(LowerCase(UPDATE_HELPER_NAME)) then RequireMember(LEGACY_UPDATE_HELPER_NAME);
+      if not Names.ContainsKey(LowerCase(READER_LICENSE_NAME)) then RequireMember(LEGACY_READER_LICENSE_NAME);
+    end;
     if ID='PDFium' then
       for var Name in ['pdfium.dll','HomeLibPDF.exe','RUNTIME.json','WORKER_RUNTIME.json','LICENSE','HomeLibPDF-LICENSE.txt'] do
         RequireMember('tools/pdfium/'+Name);
@@ -771,13 +817,13 @@ begin
             (FileInfo.Size>384*1024*1024))) or
          (FileInfo.Name.StartsWith('tools/prerequisites/') and
            (not FullDistribution or not IsOfflinePrerequisiteMember(FileInfo.Name))) or
-         Names.ContainsKey(LowerCase(FileInfo.Name)) then
+         Names.ContainsKey(LowerCase(LegacyRuntimeName(FileInfo.Name))) then
         raise Exception.Create('Недопустимый файл в обновлении.');
       FileInfo.KeepExisting := SameText(FileInfo.Name, 'Readers/AlReader/$savevtut.ini');
       Total := Total + FileInfo.Size;
       if Total > 1024 * 1024 * 1024 then
         raise Exception.Create('Обновление превышает допустимый размер.');
-      Names.Add(LowerCase(FileInfo.Name), True);
+      Names.Add(LowerCase(LegacyRuntimeName(FileInfo.Name)), True);
       Result[I] := FileInfo; Inc(I);
     end;
     if Root.GetValue<Boolean>('offline_prerequisites',False) then
@@ -786,6 +832,10 @@ begin
       for var Name in ['webview2-x86.exe','webview2-x64.exe','dotnet-framework-4.8.exe','PREREQUISITES.json','README.txt'] do
         RequireMember('tools/prerequisites/'+Name);
     end;
+    if Names.ContainsKey(LowerCase(UPDATE_HELPER_NAME)) and Names.ContainsKey(LowerCase(LEGACY_UPDATE_HELPER_NAME)) then
+      raise Exception.Create('В обновлении указаны два файла механизма обновления.');
+    if Names.ContainsKey(LowerCase(READER_LICENSE_NAME)) and Names.ContainsKey(LowerCase(LEGACY_READER_LICENSE_NAME)) then
+      raise Exception.Create('В обновлении указаны два файла лицензии читалки.');
     if Names.ContainsKey('homelibre.exe') and Names.ContainsKey(LowerCase(CATALOGUE_COMPATIBILITY_PAYLOAD)) then
       raise Exception.Create('В обновлении указаны два пути для HomeLibre.exe.');
     if ((Component = '') and ((not Names.ContainsKey('homelibru.exe') and
@@ -865,18 +915,19 @@ var Files, Previous: TUpdateFiles; Root, Receipt, Entry: TJSONObject; Entries: T
   Primary, Version: string; Comparison: Integer; Found: Boolean;
   procedure AddFile(const Info: TUpdateFile);
   begin
-    if Names.ContainsKey(LowerCase(Info.Name)) then Exit;
+    if Names.ContainsKey(LowerCase(LegacyRuntimeName(Info.Name))) then Exit;
     if not SafeComponentFile(ID,Info.Name) then
       raise Exception.Create('Прежний список файлов содержит путь вне модуля. Список сохранён без изменений.');
     if Entries.Count>=4000 then raise Exception.Create('Слишком много файлов в учёте компонента.');
-    Names.Add(LowerCase(Info.Name),True);
+    Names.Add(LowerCase(LegacyRuntimeName(Info.Name)),True);
     Entry:=TJSONObject.Create; Entry.AddPair('path',Info.Name); Entry.AddPair('size',TJSONNumber.Create(Info.Size));
     Entry.AddPair('sha256',Info.SHA256); Entries.AddElement(Entry);
   end;
 begin
   Files:=ComponentFilesFromManifest(ManifestFile,ID); Found:=False;
   Primary:=ChildPath(AppPath,InstalledComponentFileName(AppPath,ID));
-  for var Info in Files do if SameText(Info.Name,InstalledComponentFileName(AppPath,ID)) then
+  for var Info in Files do if SameText(LegacyRuntimeName(Info.Name),
+    LegacyRuntimeName(InstalledComponentFileName(AppPath,ID))) then
     Found:=FileExists(Primary) and (TFile.GetSize(Primary)=Info.Size) and SameText(UpdateSHA256(Primary),Info.SHA256);
   if not Found then raise Exception.Create('Архив не соответствует установленному файлу модуля. Нужна та же версия.');
   Root:=ReadJSON(ManifestFile);
@@ -917,12 +968,22 @@ var Bundle: TJSONArray;
     Entries: TJSONArray; PartFiles, Previous: TUpdateFiles; Info: TUpdateFile;
     Names: TDictionary<string,Boolean>; Found, Skipped: Boolean;
     procedure AddFile(const Value: TUpdateFile);
+    var Size: Int64; Digest, Installed: string;
     begin
-      if Names.ContainsKey(LowerCase(Value.Name)) then Exit;
+      if Names.ContainsKey(LowerCase(LegacyRuntimeName(Value.Name))) or (IsUpdateHelperName(Value.Name) and
+        (Names.ContainsKey(LowerCase(UPDATE_HELPER_NAME)) or Names.ContainsKey(LowerCase(LEGACY_UPDATE_HELPER_NAME)))) or
+        (IsReaderLicenseName(Value.Name) and (Names.ContainsKey(LowerCase(READER_LICENSE_NAME)) or
+          Names.ContainsKey(LowerCase(LEGACY_READER_LICENSE_NAME)))) then Exit;
+      Size:=Value.Size; Digest:=Value.SHA256;
+      if Value.Skip and IsUpdateHelperName(Value.Name) then
+      begin
+        Installed:=ChildPath(Target,Value.Name);
+        Size:=TFile.GetSize(Installed); Digest:=UpdateSHA256(Installed);
+      end;
       if Entries.Count>=4000 then raise Exception.Create('Слишком много файлов в учёте компонента.');
-      Names.Add(LowerCase(Value.Name),True); Entry:=TJSONObject.Create;
-      Entry.AddPair('path',Value.Name); Entry.AddPair('sha256',Value.SHA256);
-      Entry.AddPair('size',TJSONNumber.Create(Value.Size)); Entries.AddElement(Entry);
+      Names.Add(LowerCase(LegacyRuntimeName(Value.Name)),True); Entry:=TJSONObject.Create;
+      Entry.AddPair('path',Value.Name); Entry.AddPair('sha256',Digest);
+      Entry.AddPair('size',TJSONNumber.Create(Size)); Entries.AddElement(Entry);
     end;
   begin
     ID:=Part.GetValue<string>('component','');
@@ -933,7 +994,7 @@ var Bundle: TJSONArray;
       for Info in Files do if SameText(Info.Name,READER_APPLICATION) then Found:=True;
       if not Found then Primary:=LEGACY_READER_APPLICATION; Found:=False;
     end;
-    for Info in Files do if SameText(Info.Name,Primary) then
+    for Info in Files do if SameText(LegacyRuntimeName(Info.Name),Primary) then
     begin Found:=True; Skipped:=Info.Skip; Break; end;
     // A full update can preserve a newer installed module. Its receipt must
     // remain untouched, too; otherwise it would claim the older package files.
@@ -1108,7 +1169,7 @@ begin
       if Component='LegacyOffice' then Architecture:='Win64';
       // Kindle is script-only and verified by its platform descriptor and hashes.
       if Component<>'Kindle' then
-        VerifyUpdateExecutable(ChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
+        VerifyUpdateExecutable(RuntimeChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
       if Component='EpubPdfExport' then
         VerifyUpdateExecutable(ChildPath(Stage,'tools/epub-pdf/runtime/WebView2Loader.dll'),'',Architecture,True);
       if Component='KfxExport' then
@@ -1126,20 +1187,20 @@ begin
     end
     else if (Component='PDFium') or (Component='BookConverter') or (Component='Zstandard') then
     begin
-      VerifyUpdateExecutable(ChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
+      VerifyUpdateExecutable(RuntimeChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
       if InstalledComponentVersion(Stage,Component)<>Version then
         raise Exception.Create('Версия или контрольная сумма модуля не совпадает с описанием пакета.');
-      if Component='PDFium' then VerifyUpdateExecutable(ChildPath(Stage,'tools/pdfium/HomeLibPDF.exe'),'',Architecture,True);
+      if Component='PDFium' then VerifyUpdateExecutable(RuntimeChildPath(Stage,'tools/pdfium/HomeLibPDF.exe'),'',Architecture,True);
     end
     else if (Component='JPEG XL') or (Component=JPEG_XL_ENCODER_COMPONENT) or (Component='WebP') then
     begin
-      VerifyUpdateExecutable(ChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
+      VerifyUpdateExecutable(RuntimeChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
       if InstalledComponentVersion(Stage,Component)<>Version then
         raise Exception.Create('Версия или контрольная сумма модуля изображений не совпадает с описанием пакета.');
     end
     else if Component='DjVuLibre' then
     begin
-      VerifyUpdateExecutable(ChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
+      VerifyUpdateExecutable(RuntimeChildPath(Stage,ComponentFileName(Component)),'',Architecture,True);
       if InstalledComponentVersion(Stage,Component)<>Version then
         raise Exception.Create('Версия или контрольная сумма DjVuLibre не совпадает с описанием пакета.');
       for var Name in ['ddjvu.exe','libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll'] do
@@ -1149,7 +1210,7 @@ begin
       VerifyUpdateExecutable(ChildPath(Stage, InstalledComponentFileName(Stage,Component)), Version, Architecture, True);
     if Component='HomeLibReader' then
     begin
-      for var Name in ['HomeLibRuUpdater.exe','sqlite3.dll'] do
+      for var Name in [InstalledUpdateHelperName(Stage),'sqlite3.dll'] do
         VerifyUpdateExecutable(ChildPath(Stage,Name),'',Architecture,True);
       // Old Reader archives still include Zstandard. Validate it when present.
       if FileExists(ChildPath(Stage,'libzstd.dll')) then
@@ -1165,10 +1226,10 @@ begin
       begin
         if ((Name='DocSharp.Binary.Ppt.dll') or (Name='DocSharp.Binary.Xls.dll')) and
           not FileExists(ChildPath(Stage,'tools/doc/'+Name)) then Continue;
-        VerifyManagedAnyCPU(ChildPath(Stage,'tools/doc/'+Name));
-        if Name='HomeLibDoc.exe' then
-          VerifyUpdateExecutable(ChildPath(Stage,'tools/doc/'+Name),'',Architecture,True)
-        else VerifyUpdateExecutable(ChildPath(Stage,'tools/doc/'+Name),LibraryVersion,Architecture,True);
+        var FileName:=RuntimeChildPath(Stage,'tools/doc/'+Name);
+        VerifyManagedAnyCPU(FileName);
+        if Name='HomeLibDoc.exe' then VerifyUpdateExecutable(FileName,'',Architecture,True)
+        else VerifyUpdateExecutable(FileName,LibraryVersion,Architecture,True);
       end;
     end;
     if Component='7-Zip' then
@@ -1230,7 +1291,7 @@ begin
             raise Exception.Create('Подготовленное обновление повреждено: ' + Info.Name);
           // A combined application update must launch with the helper from the
           // same release. A Reader component may contain a newer shared helper.
-          if Info.Name = 'HomeLibRuUpdater.exe' then
+          if IsUpdateHelperName(Info.Name) then
           begin
             if ApplicationUpdater then Continue;
             ApplicationUpdater := Component = '';
@@ -1252,7 +1313,7 @@ begin
     VerifyPreparedProgramUpdateIdentity(Manifest, Stage, Tag, Platform);
     WriteJSON(ChildPath(Job, 'manifest.json'), Manifest);
     Zip.Open(ChildPath(Job, 'release.zip'), zmWrite);
-    Zip.Add(ChildPath(Job, 'manifest.json'), UPDATE_MANIFEST);
+    Zip.Add(ChildPath(Job, 'manifest.json'), CANONICAL_UPDATE_MANIFEST);
     for Info in Files.Values do
     begin
       if Assigned(CheckCanceled) then CheckCanceled();
@@ -1388,7 +1449,7 @@ end;
 
 function ExtractReaderAdapter(const Archive, Job, ID: string): string;
 var Package: TReaderAdapterPackage; Zip: TZipFile; Bytes: TBytes; Index: Integer;
-  Names: TArray<string>; Destination: string;
+  Names: TArray<string>; Destination, Canonical: string;
 begin
   AssertUpdatePath(Archive); AssertUpdatePath(Job);
   if not ReaderAdapterPackage(ID,Package) or (TFile.GetSize(Archive)<>Package.Size) or
@@ -1402,18 +1463,20 @@ begin
     if Zip.FileCount<>Length(Names) then raise Exception.Create('Некорректный состав модуля чтения.');
     for var Name in Names do
     begin
-      Index:=Zip.IndexOf(Name);
+      Canonical:=CanonicalRuntimeName(Name);
+      Index:=Zip.IndexOf(Canonical);
+      if Index<0 then Index:=Zip.IndexOf(Name);
       if (Index<0) or not SafeComponentFile(ID,Name) or
         (Zip.FileInfo[Index].UncompressedSize<1) or (Zip.FileInfo[Index].UncompressedSize>2*1024*1024) then
         raise Exception.Create('В модуле чтения отсутствует нужный файл: '+Name);
-      Zip.Read(Index,Bytes); Destination:=ChildPath(Result,Name);
+      Zip.Read(Index,Bytes); Destination:=ChildPath(Result,Canonical);
       ForceDirectories(ExtractFileDir(Destination)); TFile.WriteAllBytes(Destination,Bytes);
     end;
   finally Zip.Free; end;
 end;
 
 procedure MergePreparedReaderAdapter(const Job, ID, AdapterPath: string);
-var Root: TJSONObject; Files: TJSONArray; Entry: TJSONObject; Stage, Source, Destination: string;
+var Root: TJSONObject; Files: TJSONArray; Entry: TJSONObject; Stage, Source, Destination, Relative: string;
 begin
   if AdapterPath='' then Exit;
   AssertUpdatePath(Job); AssertUpdatePath(AdapterPath);
@@ -1427,13 +1490,16 @@ begin
     Stage:=ChildPath(Job,'payload');
     for var Name in ReaderAdapterFiles(ID) do
     begin
-      Source:=ChildPath(AdapterPath,Name); Destination:=ChildPath(Stage,Name);
-      ForceDirectories(ExtractFileDir(Destination)); TFile.Copy(Source,Destination,True);
+      Source:=RuntimeChildPath(AdapterPath,Name);
+      Relative:=CanonicalRuntimeName(Name);
       Entry:=nil;
       for var Value in Files do
-        if Value.GetValue<string>('path','')=Name then begin Entry:=TJSONObject(Value); Break; end;
+        if LegacyRuntimeName(Value.GetValue<string>('path',''))=Name then
+        begin Entry:=TJSONObject(Value); Relative:=Entry.GetValue<string>('path'); Break; end;
+      Destination:=ChildPath(Stage,Relative);
+      ForceDirectories(ExtractFileDir(Destination)); TFile.Copy(Source,Destination,True);
       if not Assigned(Entry) then
-      begin Entry:=TJSONObject.Create; Entry.AddPair('path',Name); Files.AddElement(Entry); end;
+      begin Entry:=TJSONObject.Create; Entry.AddPair('path',Relative); Files.AddElement(Entry); end;
       Entry.RemovePair('size').Free; Entry.RemovePair('sha256').Free;
       Entry.AddPair('size',TJSONNumber.Create(TFile.GetSize(Destination)));
       Entry.AddPair('sha256',UpdateSHA256(Destination));
@@ -1594,7 +1660,7 @@ begin
         FileExists(TPath.Combine(RuntimePath,'tools/doc/DocSharp.Binary.Xls.dll')) then
         raise Exception.Create('Нужны все четыре согласованных пакета DocSharp: DOC, Common, PPT и XLS.');
       for var Name in ReaderAdapterFiles(ID) do
-        AddFile(Name,TPath.Combine(AdapterRuntime,Name));
+        AddFile(CanonicalRuntimeName(Name),RuntimeChildPath(AdapterRuntime,Name));
       Metadata:=TJSONObject.Create;
       try
         Metadata.AddPair('version',Version); Metadata.AddPair('upstream','https://github.com/manfromarce/DocSharp');
@@ -1602,7 +1668,7 @@ begin
       finally Metadata.Free; end;
       AddFile('tools/doc/DOC_RUNTIME.json',ChildPath(Stage,'tools/doc/DOC_RUNTIME.json'));
       // JIT of the retained converter catches incompatible public API before installation.
-      RunBounded(ChildPath(Stage,'tools/doc/HomeLibDoc.exe'),['--version']);
+      RunBounded(RuntimeChildPath(Stage,'tools/doc/HomeLibDoc.exe'),['--version']);
     end
     else
     begin
@@ -1627,7 +1693,7 @@ begin
       if ID='DjVuLibre' then
       begin
         for var Name in ReaderAdapterFiles(ID) do
-          if Name<>'tools/djvu/COPYING.txt' then AddFile(Name,TPath.Combine(AdapterRuntime,Name));
+          if Name<>'tools/djvu/COPYING.txt' then AddFile(CanonicalRuntimeName(Name),RuntimeChildPath(AdapterRuntime,Name));
         if SecondaryArchive='' then raise Exception.Create('Нет соответствующего исходного кода DjVuLibre.');
         AssertUpdatePath(SecondaryArchive);
         AddFile('tools/djvu/djvulibre-'+Version+'.tar.gz',SecondaryArchive);
@@ -1641,13 +1707,29 @@ begin
         var Probe:=ChildPath(Job,'decoder-probe'); ForceDirectories(Probe);
         for var Name in ['libdjvulibre.dll','libjpeg.dll','libtiff.dll','libz.dll'] do
           TFile.Copy(ChildPath(Stage,'tools/djvu/'+Name),ChildPath(Probe,Name),False);
-        TFile.Copy(TPath.Combine(AdapterRuntime,'tools/djvu/HomeLibDjvu.exe'),ChildPath(Probe,'HomeLibDjvu.exe'),False);
-        RunBounded(ChildPath(Probe,'HomeLibDjvu.exe'),['--self-test']);
+        TFile.Copy(RuntimeChildPath(AdapterRuntime,'tools/djvu/HomeLibDjvu.exe'),ChildPath(Probe,'HomeLibreDjvu.exe'),False);
+        RunBounded(ChildPath(Probe,'HomeLibreDjvu.exe'),['--self-test']);
       end;
     end;
     ManifestFiles(Manifest); VerifyPreparedProgramUpdateIdentity(Manifest,Stage,Version,Platform);
     WriteJSON(ChildPath(Job,'manifest.json'),Manifest);
   finally Manifest.Free; end;
+end;
+
+function IsUpdateManifestName(const Name: string): Boolean;
+begin
+  Result:=SameText(Name,CANONICAL_UPDATE_MANIFEST) or SameText(Name,UPDATE_MANIFEST);
+end;
+
+function UpdateManifestIndex(const Zip: TZipFile): Integer;
+begin
+  Result:=-1;
+  for var Index:=0 to Zip.FileCount-1 do
+    if IsUpdateManifestName(Zip.FileNames[Index]) then
+    begin
+      if Result>=0 then raise Exception.Create('В архиве несколько манифестов обновления.');
+      Result:=Index;
+    end;
 end;
 
 function PrepareProgramUpdate(const Archive, SHA256, Tag, Platform, Job: string;
@@ -1670,13 +1752,13 @@ begin
     for I := 0 to Zip.FileCount - 1 do
     begin
       Name := Zip.FileNames[I];
-      if ((Name <> UPDATE_MANIFEST) and not SafeUpdateName(Name)) or
+      if (not IsUpdateManifestName(Name) and not SafeUpdateName(Name)) or
          Names.ContainsKey(LowerCase(Name)) then
         raise Exception.Create('Недопустимый путь в архиве обновления: ' + Name);
       Names.Add(LowerCase(Name), I);
     end;
-    if not Names.TryGetValue(LowerCase(UPDATE_MANIFEST), Index) or
-       (Zip.FileInfo[Index].UncompressedSize > 1024 * 1024) then
+    Index:=UpdateManifestIndex(Zip);
+    if (Index<0) or (Zip.FileInfo[Index].UncompressedSize64>1024*1024) then
       raise Exception.Create('В архиве нет манифеста обновления. Скачайте выпуск вручную.');
     Zip.Read(Index, Bytes);
     ManifestBytes:=Copy(Bytes);
@@ -1735,7 +1817,7 @@ begin
 end;
 
 procedure VerifyPreparedProgramUpdate(const Job, Tag, Platform: string);
-var Manifest: TJSONObject; Value: string; Bundle: TJSONArray; Zip: TZipFile; PackedBytes, Saved: TBytes;
+var Manifest: TJSONObject; Value: string; Bundle: TJSONArray; Zip: TZipFile; PackedBytes, Saved: TBytes; Index: Integer;
 begin
   Manifest := ReadJSON(ChildPath(Job, 'manifest.json'));
   try
@@ -1747,7 +1829,10 @@ begin
     begin
       Zip := TZipFile.Create;
       try
-        Zip.Open(ChildPath(Job, 'release.zip'), zmRead); Zip.Read(UPDATE_MANIFEST, PackedBytes);
+        Zip.Open(ChildPath(Job, 'release.zip'), zmRead);
+        Index:=UpdateManifestIndex(Zip);
+        if Index<0 then raise Exception.Create('В архиве нет манифеста обновления.');
+        Zip.Read(Index, PackedBytes);
         Saved := TFile.ReadAllBytes(ChildPath(Job, 'manifest.json'));
         if (Length(PackedBytes) <> Length(Saved)) or (Length(Saved) = 0) or
            not CompareMem(@PackedBytes[0], @Saved[0], Length(Saved)) then
@@ -1769,7 +1854,7 @@ begin
   try
     Found:=False;
     for Info in ManifestFiles(Manifest) do
-      if Info.Name='HomeLibRuUpdater.exe' then
+      if IsUpdateHelperName(Info.Name) then
       begin
         Result:=ChildPath(ChildPath(Job,'payload'),Info.Name);
         if (TFile.GetSize(Result)<>Info.Size) or not SameText(UpdateSHA256(Result),Info.SHA256) then
@@ -1782,7 +1867,7 @@ begin
     Zip:=TZipFile.Create;
     try
       Zip.Open(ChildPath(Job,'release.zip'),zmRead);
-      Zip.Read('HomeLibRuUpdater.exe',Bytes);
+      Zip.Read(Info.Name,Bytes);
       PackedHash:=THashSHA2.Create(THashSHA2.TSHA2Version.SHA256); PackedHash.Update(Bytes);
       if not SameText(PackedHash.HashAsString,UpdateSHA256(Result)) then
         raise Exception.Create('Механизм обновления не совпадает с проверенным архивом.');
@@ -1947,8 +2032,100 @@ begin
   end;
 end;
 
+function ExecutableVersionString(const FileName, Field: string): string;
+var Dummy, Size: DWORD; Data: TBytes; Translations, Value: Pointer; Bytes, Length: UINT; Key: string;
+begin
+  Result:='';
+  Size:=GetFileVersionInfoSize(PChar(FileName),Dummy);
+  if (Size=0) or (Size>1024*1024) then Exit;
+  SetLength(Data,Size);
+  if not GetFileVersionInfo(PChar(FileName),0,Size,@Data[0]) or
+    not VerQueryValue(@Data[0],'\VarFileInfo\Translation',Translations,Bytes) then Exit;
+  for var I:=0 to Integer(Bytes div SizeOf(DWORD))-1 do
+  begin
+    var Language:=PCardinal(NativeUInt(Translations)+NativeUInt(I)*SizeOf(DWORD))^;
+    Key:=Format('\StringFileInfo\%.4x%.4x\%s',[LoWord(Language),HiWord(Language),Field]);
+    if VerQueryValue(@Data[0],PChar(Key),Value,Length) and (Length>0) then Exit(PChar(Value));
+  end;
+end;
+
+procedure RetireLegacyUpdateFiles(const Job, Target: string);
+var OldManifest, NewManifest: string; Manifest: TJSONObject;
+  procedure Retire(const Name, Product, Canonical, BackupName: string);
+  var Source, Backup, Original: string;
+  begin
+    Source:=ChildPath(Target,Name); Backup:=ChildPath(Job,BackupName);
+    if not FileExists(Source) or FileExists(Backup) then Exit;
+    // These are product files. A user or another application may have saved a
+    // different executable at the old path; never remove it on the name alone.
+    Original:=ExecutableVersionString(Source,'OriginalFilename');
+    if not SameText(ExecutableVersionString(Source,'ProductName'),Product) or
+      not (SameText(Original,Name) or SameText(Original,Canonical)) then Exit;
+    MoveFileEx(PChar(Source),PChar(Backup),MOVEFILE_COPY_ALLOWED or MOVEFILE_WRITE_THROUGH);
+  end;
+begin
+  if not FileExists(ChildPath(Target,UPDATE_HELPER_NAME)) then Exit;
+  Retire(LEGACY_UPDATE_HELPER_NAME,'HomeLibre',UPDATE_HELPER_NAME,'retired-updater.bak');
+  if FileExists(ChildPath(Target,CATALOGUE_APPLICATION)) then
+    Retire(LEGACY_CATALOGUE_APPLICATION,'HomeLibre',CATALOGUE_APPLICATION,'retired-launcher.bak');
+  if FileExists(ChildPath(Target,READER_APPLICATION)) then
+    Retire(LEGACY_READER_APPLICATION,'HomeLibre Reader',READER_APPLICATION,'retired-reader.bak');
+  var OldLicense:=ChildPath(Target,LEGACY_READER_LICENSE_NAME);
+  var NewLicense:=ChildPath(Target,READER_LICENSE_NAME);
+  if FileExists(OldLicense) and FileExists(NewLicense) and SameText(UpdateSHA256(OldLicense),UpdateSHA256(NewLicense)) then
+    MoveFileEx(PChar(OldLicense),PChar(ChildPath(Job,'retired-reader-license.bak')),
+      MOVEFILE_COPY_ALLOWED or MOVEFILE_WRITE_THROUGH);
+  OldManifest:=ChildPath(Target,UPDATE_MANIFEST); NewManifest:=ChildPath(Target,CANONICAL_UPDATE_MANIFEST);
+  if not FileExists(OldManifest) then Exit;
+  if TFile.GetSize(OldManifest)>1024*1024 then Exit;
+  Manifest:=nil;
+  try
+    try Manifest:=ReadJSON(OldManifest); except on E:Exception do Exit; end;
+    if Manifest.GetValue<Integer>('format',0)<>1 then Exit;
+    if FileExists(NewManifest) then
+      MoveFileEx(PChar(OldManifest),PChar(ChildPath(Job,'retired-installation-manifest.bak')),
+        MOVEFILE_COPY_ALLOWED or MOVEFILE_WRITE_THROUGH)
+    else MoveFileEx(PChar(OldManifest),PChar(NewManifest),MOVEFILE_WRITE_THROUGH);
+  finally Manifest.Free; end;
+end;
+
+procedure RetireLegacyRuntimeFiles(const Job, Target: string; const Files: TUpdateFiles);
+var OldName, Source, Backup, OldManifest, OldHash: string;
+  Previous: TJSONObject; Inventory: TUpdateFiles;
+  function OwnedFile(const Item: TUpdateFile): Boolean;
+  begin
+    Result:=(TFile.GetSize(Source)=Item.Size) and SameText(OldHash,Item.SHA256);
+    if Result then Exit;
+    for var Installed in Inventory do
+      if SameText(Installed.Name,OldName) then
+        Exit((TFile.GetSize(Source)=Installed.Size) and SameText(OldHash,Installed.SHA256));
+  end;
+begin
+  Inventory:=nil;
+  OldManifest:=ChildPath(Target,CANONICAL_UPDATE_MANIFEST);
+  if not FileExists(OldManifest) then OldManifest:=ChildPath(Target,UPDATE_MANIFEST);
+  if FileExists(OldManifest) and (TFile.GetSize(OldManifest)<=1024*1024) then
+  try
+    Previous:=ReadJSON(OldManifest);
+    try Inventory:=ManifestFiles(Previous); finally Previous.Free; end;
+  except on E:Exception do Inventory:=nil; end;
+  for var Info in Files do
+  begin
+    OldName:=LegacyRuntimeName(Info.Name);
+    if Info.Skip or (OldName=Info.Name) then Continue;
+    Source:=ChildPath(Target,OldName);
+    if not FileExists(Source) then Continue;
+    OldHash:=UpdateSHA256(Source);
+    if not OwnedFile(Info) then Continue;
+    Backup:=ChildPath(Job,'retired-runtime/'+OldName);
+    ForceDirectories(ExtractFileDir(Backup));
+    MoveFileEx(PChar(Source),PChar(Backup),MOVEFILE_COPY_ALLOWED or MOVEFILE_WRITE_THROUGH);
+  end;
+  RemoveDir(ChildPath(Target,'tools/djvu/HomeLibDjvu-source'));
+end;
+
 procedure InstallProgramUpdate(const Job, Target: string;
-  const Progress: TUpdateProgress; FailAfter: Integer);
+  const Progress: TUpdateProgress; FailAfter: Integer; UseCanonicalUpdater: Boolean);
 const ComponentNames: array[0..26] of string = ('SQLite', 'AlReader', 'SumatraPDF','DjVuLibre','7-Zip','DocSharp','JPEG XL','WebP','HomeLibReader','PDFium','BookConverter','IBK','MHLMcpServer','Zstandard','BookProcessing','ImageProcessing','Kindle','LegacyBooks','LegacyOffice','XPS','KindleExport','FB2Export','KoboExport','EpubPdfExport','KfxExport','OPDSTls',JPEG_XL_ENCODER_COMPONENT);
 var Manifest, Journal, Entry: TJSONObject; Files: TUpdateFiles; List: TJSONArray; TargetLock: TMutex;
   Info: TUpdateFile; Source, Destination, Backup, Temporary, StageID, State: string;
@@ -2005,6 +2182,35 @@ begin
     for I:=0 to High(Files) do
       if Files[I].Name=CATALOGUE_COMPATIBILITY_PAYLOAD then
       begin Files[I].SourceName:=Files[I].Name; Files[I].Name:='HomeLibre.exe'; end;
+    var HasCanonicalUpdater:=FileExists(ChildPath(Target,UPDATE_HELPER_NAME));
+    var InstallsCatalogue:=Manifest.GetValue<string>('component','')='';
+    for I:=0 to High(Files) do
+      if SameText(Files[I].Name,LEGACY_UPDATE_HELPER_NAME) and
+        ((UseCanonicalUpdater and InstallsCatalogue) or HasCanonicalUpdater) then
+      begin
+        Files[I].SourceName:=Files[I].Name;
+        Files[I].Name:=UPDATE_HELPER_NAME;
+        // An old Reader package must not replace a working modern updater.
+        Files[I].Skip:=HasCanonicalUpdater and not InstallsCatalogue;
+      end;
+    if UseCanonicalUpdater then
+      for I:=0 to High(Files) do
+        if SameText(Files[I].Name,LEGACY_READER_LICENSE_NAME) then
+        begin
+          Files[I].SourceName:=Files[I].Name;
+          Files[I].Name:=READER_LICENSE_NAME;
+        end;
+    if UseCanonicalUpdater and
+      (FileExists(ChildPath(Target,'tools/bookconvert/runtime_names.py')) or
+       FileExists(ChildPath(Job,'payload/tools/bookconvert/runtime_names.py'))) then
+      for I:=0 to High(Files) do
+      begin
+        var Canonical:=CanonicalRuntimeName(Files[I].Name);
+        if (Canonical=Files[I].Name) or Files[I].Name.StartsWith('tools/epub-pdf/') or
+          Files[I].Name.StartsWith('tools/bookconvert/vendor/calibre_legacy/') then Continue;
+        Files[I].SourceName:=Files[I].Name;
+        Files[I].Name:=Canonical;
+      end;
     var RenamesReader:=ManifestRenamesReader(Manifest);
     for Info in Files do
       if SameText(Info.Name,READER_APPLICATION) then RenamesReader:=True;
@@ -2024,7 +2230,7 @@ begin
         Files[CanonicalIndex].SourceName:=Files[CanonicalIndex].Name;
         Files[CanonicalIndex].Name:=READER_APPLICATION;
       end;
-      if (CanonicalIndex>=0) and FileExists(ChildPath(Target,LEGACY_READER_APPLICATION)) then
+      if not UseCanonicalUpdater and (CanonicalIndex>=0) and FileExists(ChildPath(Target,LEGACY_READER_APPLICATION)) then
       begin
         Info:=Files[CanonicalIndex];
         if Info.SourceName='' then Info.SourceName:=Info.Name;
@@ -2138,6 +2344,11 @@ begin
       raise;
     end;
   finally Journal.Free; end;
+  if UseCanonicalUpdater then
+    try
+      RetireLegacyRuntimeFiles(Job,Target,Files);
+      RetireLegacyUpdateFiles(Job,Target);
+    except on E:EOSError do begin end; on E:EInOutError do begin end; end;
   finally
     TargetLock.Release;
     TargetLock.Free;
@@ -2157,7 +2368,7 @@ var Root, Current: string;
   end;
 begin
   Root := UpdateFullPath(Job); Current := ExtractFileName(Root);
-  if not Current.StartsWith('HomeLibRu-update-') then
+  if not IsUpdateJobName(Current) then
     raise Exception.Create('Отказ очистки посторонней папки обновления.');
   AssertUpdatePath(Root);
   if DirectoryExists(UpdateIOPath(Root)) then RemoveOwnedDirectory(Root);

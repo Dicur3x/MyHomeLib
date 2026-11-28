@@ -1,19 +1,26 @@
 """Windows XPS fixed pages via the small MIT HomeLibXps renderer."""
+import importlib.util
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 import zipfile
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 
 def rendered_pages(book, source=None, image_pages=False, report_rendering=True):
     """Yield validated frames while retaining the private renderer job."""
     source = book.source if source is None else source
     kind = 'изображения' if image_pages else 'XPS'
-    tool = book.tools_root / 'xps' / 'HomeLibXps.exe'
+    tool = runtime_file(book.tools_root / 'xps' / 'HomeLibreXps.exe')
     if not tool.is_file():
         book.require('XPS', 'Для чтения XPS нужен модуль чтения XPS (HomeLibXps).')
-    with tempfile.TemporaryDirectory(prefix='homelib-xps-', dir=book.work_root) as directory:
+    with tempfile.TemporaryDirectory(prefix='homelibre-xps-', dir=book.work_root) as directory:
         pages = Path(directory) / 'pages.zip'
         log = Path(directory) / 'render.log'
         with log.open('wb') as output:

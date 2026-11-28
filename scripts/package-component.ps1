@@ -40,24 +40,26 @@ if($Component -eq 'DjVuLibre') {
 if($version -notmatch '^\d+\.\d+(?:\.\d+){0,2}$'){throw 'Component has no valid version'}
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($OutputDirectory)|Out-Null
-$destination=Join-Path $OutputDirectory ('HomeLibRu-'+$Component+'-'+$Platform+'.zip')
+$destination=Join-Path $OutputDirectory ('HomeLibre-'+$Component+'-'+$Platform+'.zip')
 if(Test-Path -LiteralPath $destination){throw "Archive already exists: $destination"}
-$stage=Join-Path $OutputDirectory ('HomeLibRu-component-'+[guid]::NewGuid().ToString('N'))
+$stage=Join-Path $OutputDirectory ('HomeLibre-component-'+[guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($stage)|Out-Null
-[IO.File]::WriteAllText((Join-Path $stage '.component-stage'),'HomeLib Ru component staging v1')
+[IO.File]::WriteAllText((Join-Path $stage '.component-stage'),'HomeLibre component staging v1')
 try {
     $payload=Join-Path $stage 'payload'
     [IO.Directory]::CreateDirectory($payload)|Out-Null
     $entries=@(foreach($name in $files[$Component]) {
-        $source=Join-Path $runtime $name
-        $target=Join-Path $payload $name
+        $canonical=$name -creplace '(^|/)HomeLib(?!re)', '$1HomeLibre'
+        $source=Join-Path $runtime $canonical
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { $source=Join-Path $runtime $name }
+        $target=Join-Path $payload $canonical
         [IO.Directory]::CreateDirectory((Split-Path -Parent $target))|Out-Null
         Copy-Item -LiteralPath $source -Destination $target
-        [ordered]@{path=$name;size=(Get-Item -LiteralPath $source).Length;
+        [ordered]@{path=$canonical;size=(Get-Item -LiteralPath $source).Length;
             sha256=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()}
     })
     $manifest=[ordered]@{format=1;release=$Release;platform=$Platform;component=$Component;version=$version;files=$entries}
-    [IO.File]::WriteAllText((Join-Path $payload 'HomeLibRu.update.json'),
+    [IO.File]::WriteAllText((Join-Path $payload 'HomeLibre.update.json'),
         ($manifest|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $temporaryArchive=Join-Path $stage 'component.zip'
@@ -68,8 +70,8 @@ try {
     $absoluteStage=[IO.Path]::GetFullPath($stage)
     $boundary=$OutputDirectory.TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
     if($absoluteStage.StartsWith($boundary,[StringComparison]::OrdinalIgnoreCase) -and
-        (Split-Path -Leaf $absoluteStage) -like 'HomeLibRu-component-*' -and
-        [IO.File]::ReadAllText((Join-Path $absoluteStage '.component-stage')) -eq 'HomeLib Ru component staging v1') {
+        (Split-Path -Leaf $absoluteStage) -like 'HomeLibre-component-*' -and
+        [IO.File]::ReadAllText((Join-Path $absoluteStage '.component-stage')) -eq 'HomeLibre component staging v1') {
         Remove-Item -LiteralPath $absoluteStage -Recurse -Force
     } else {throw 'Unexpected component staging path; left untouched'}
 }

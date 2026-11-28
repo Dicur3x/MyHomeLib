@@ -16,7 +16,10 @@ class Worker:
     def __init__(self):
         name='Local\\HomeLibRu-Djvu-'+str(uuid.uuid4())
         self.buffer=mmap.mmap(-1,64*1024*1024,tagname=name)
-        self.process=subprocess.Popen([str(runtime/'HomeLibDjvu.exe'),'--worker',name],stdin=subprocess.PIPE,
+        executable = runtime/'HomeLibreDjvu.exe'
+        if not executable.is_file():
+            executable = runtime/'HomeLibDjvu.exe'
+        self.process=subprocess.Popen([str(executable),'--worker',name],stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
         self.pool=ThreadPoolExecutor(max_workers=1)
     def send(self,cmd,index=0,text='',edge=0):

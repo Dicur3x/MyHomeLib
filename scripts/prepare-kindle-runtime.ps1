@@ -9,7 +9,7 @@ $arch = if ($Platform -eq 'Win64') { 'x64' } else { 'x86' }
 $runtime = Join-Path $repository "tools/runtime/$arch/kindle"
 if ($Download) {
     $temporaryBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-    $staging = Join-Path $temporaryBase ('homelibru-kindle-' + [guid]::NewGuid().ToString('N'))
+    $staging = Join-Path $temporaryBase ('homelibre-kindle-' + [guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($staging) | Out-Null
     try {
         foreach ($entry in @(@{Name='python';Spec=$manifest.python.$Platform},@{Name='kindle';Spec=$manifest.kindleunpack})) {
@@ -29,7 +29,7 @@ if ($Download) {
     } finally {
         $resolved = [IO.Path]::GetFullPath($staging)
         if (-not $resolved.StartsWith($temporaryBase,[StringComparison]::OrdinalIgnoreCase) -or
-            -not [IO.Path]::GetFileName($resolved).StartsWith('homelibru-kindle-')) { throw 'Unsafe temporary path' }
+            -not [IO.Path]::GetFileName($resolved).StartsWith('homelibre-kindle-')) { throw 'Unsafe temporary path' }
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

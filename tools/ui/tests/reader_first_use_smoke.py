@@ -91,7 +91,7 @@ def main():
         session_file = None
         if args.session_launch:
             identity = uuid.uuid4().hex
-            session_file = root / ('HomeLibReader-session-' + identity) / 'request.json'
+            session_file = root / ('HomeLibreReader-session-' + identity) / 'request.json'
             session_file.parent.mkdir()
             source = Path(state['source'])
             session_file.write_text(json.dumps(dict(format=1, kind='HomeLibReader-session', id=identity,

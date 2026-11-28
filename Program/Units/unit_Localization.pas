@@ -54,7 +54,7 @@ begin
     FStatus := AMessage + ' [' + AExtra + ']'
   else
     FStatus := AMessage;
-  OutputDebugString(PChar('MyHomeLib ' + FStatus));
+  OutputDebugString(PChar('HomeLibre ' + FStatus));
 end;
 
 function LocalizationStatus: string;

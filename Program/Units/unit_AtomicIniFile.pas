@@ -12,10 +12,26 @@ procedure SaveMemIniFileAtomically(Ini: TMemIniFile);
 // The stream remains owned by the caller; any read failure retains the old file.
 procedure SaveStreamAtomically(Source: TStream; const FileName: string);
 procedure SaveGeneratedTextAtomically(const FileName: string; const Write: TProc<TStreamWriter>);
+function IsAtomicDataTemporaryFile(const FileName: string): Boolean;
 
 implementation
 
 uses Winapi.Windows, unit_ProgramUpdatePaths;
+
+const DATA_TEMP_PREFIX = '.homelibre-data-';
+
+function IsAtomicDataTemporaryFile(const FileName: string): Boolean;
+var Name, Prefix, Extension, Token: string; ID: TGUID;
+begin
+  Name:=ExtractFileName(FileName); Extension:=ExtractFileExt(Name);
+  if (Extension<>'.tmp') and (Extension<>'.bak') then Exit(False);
+  Prefix:=DATA_TEMP_PREFIX;
+  if not Name.StartsWith(Prefix) then Prefix:='.homelib-data-';
+  if not Name.StartsWith(Prefix) then Exit(False);
+  Token:=Copy(Name,Length(Prefix)+1,Length(Name)-Length(Prefix)-Length(Extension));
+  try ID:=StringToGUID(Token); except on E:EConvertError do Exit(False); end;
+  Result:=Token=GUIDToString(ID);
+end;
 
 procedure RaiseIniSaveError(Code: DWORD; const FileName, RecoveryFile: string);
 var Error: EOSError; Details: string;
@@ -45,7 +61,7 @@ begin
   TargetIO := UpdateIOPath(Target);
   // Sibling names do not repeat the destination name, which can already
   // occupy a full Windows filename component.
-  Temporary := UpdateIOPath(ExtractFilePath(Target) + '.homelib-ini-' + GUIDToString(ID) + '.tmp');
+  Temporary := UpdateIOPath(ExtractFilePath(Target) + '.homelibre-ini-' + GUIDToString(ID) + '.tmp');
   Backup := ChangeFileExt(Temporary, '.bak');
   // CREATE_NEW below owns only this file. A pre-existing backup is never ours.
   Attributes := GetFileAttributes(PChar(Backup));
@@ -130,7 +146,7 @@ begin
   if (Position < 0) or (Count < 0) then raise EReadError.Create('Неверное положение или размер сохраняемых данных.');
   if CreateGUID(ID) <> 0 then raise Exception.Create('Не удалось создать имя временного файла данных.');
   TargetIO := UpdateIOPath(Target);
-  Temporary := UpdateIOPath(ExtractFilePath(Target) + '.homelib-data-' + GUIDToString(ID) + '.tmp');
+  Temporary := UpdateIOPath(ExtractFilePath(Target) + DATA_TEMP_PREFIX + GUIDToString(ID) + '.tmp');
   Backup := ChangeFileExt(Temporary, '.bak');
   Attributes := GetFileAttributes(PChar(Backup));
   if Attributes <> INVALID_FILE_ATTRIBUTES then RaiseSaveError(ERROR_FILE_EXISTS, '');

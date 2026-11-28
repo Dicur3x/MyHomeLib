@@ -155,7 +155,7 @@ def convert(source, output, warnings, target_extension, convert_book, detect_inp
              '.doc','.docx','.odt','.mobi','.prc','.lit','.lrf','.chm','.rb','.abw','.sxw','.pdb','.tcr',
              '.ppt','.pptx','.xls','.xlsx','.ods','.odp','.mht','.md','.markdown','.fb3','.xps','.wri'}
     service={'lib.rus.ec.txt','flibusta.net.txt','flibusta.is.txt'}
-    with tempfile.TemporaryDirectory(prefix='homelib-ha-',dir=output.parent) as directory:
+    with tempfile.TemporaryDirectory(prefix='homelibre-ha-',dir=output.parent) as directory:
         candidates=[]
         for index,entry in enumerate(items):
             if Path(entry[0]).name.lower() in service or entry[1] in {14,15} and entry[3]==0:continue

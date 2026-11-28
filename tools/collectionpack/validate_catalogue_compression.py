@@ -422,7 +422,7 @@ def run(binary, runtime, sqlite, icons, genres, stage, platform, mode, real_book
         if images:
             info = json.loads((images / 'RUNTIME.json').read_text(encoding='utf-8-sig'))
             assert info['platform'] == platform
-            assert info['source_sha256'] == digest(repo / 'Utils/HomeLibXps/HomeLibXps.cs')
+            assert info['source_sha256'] == digest(repo / 'Utils/HomeLibreXps/HomeLibreXps.cs')
             assert info['sha256'] == digest(images / 'HomeLibImages.exe')
             assert not (root / 'tools/images/HomeLibImages.exe.config').exists()
             shutil.copytree(images, root / 'tools/images', dirs_exist_ok=True)

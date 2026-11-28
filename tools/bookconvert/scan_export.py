@@ -75,7 +75,7 @@ class ScanExport:
             return
         profile = 'high' if self.profile == 'original' else self.profile
         pictures = [data for data, _ in self.illustrations.values()]
-        with tempfile.TemporaryDirectory(prefix='homelib-illustration-batch-', dir=self.book.work_root) as temporary:
+        with tempfile.TemporaryDirectory(prefix='homelibre-illustration-batch-', dir=self.book.work_root) as temporary:
             encoded = self.codec.run(self.book.c, self.tool, pictures, Path(temporary), profile,
                                      lambda *_: None, storage=self.storage, check=self.check,
                                      grayscale=self.grayscale)[profile]
@@ -263,7 +263,7 @@ class ScanExport:
         indices, weights = self.codec.estimate_image_samples(pictures)
         # Estimate the compression of representative illustrations; scan
         # layout settings only apply to full pages.
-        with tempfile.TemporaryDirectory(prefix='homelib-illustration-estimate-', dir=self.book.work_root) as temporary:
+        with tempfile.TemporaryDirectory(prefix='homelibre-illustration-estimate-', dir=self.book.work_root) as temporary:
             encoded = self.codec.run(self.book.c, self.tool, [pictures[i] for i in indices],
                                      Path(temporary), 'estimate-maximum', self.book.progress,
                                      storage=self.storage, check=self.check, grayscale=self.grayscale)
@@ -345,7 +345,7 @@ class ScanExport:
                          for weight, _scan, body, _pictures in samples)
             text_baseline = 1200 + raw, 1712 + packed
 
-        with tempfile.TemporaryDirectory(prefix='homelib-pdf-estimate-', dir=self.book.work_root) as temp:
+        with tempfile.TemporaryDirectory(prefix='homelibre-pdf-estimate-', dir=self.book.work_root) as temp:
             with ThreadPoolExecutor(max_workers=2) as workers:
                 jobs = []
                 for scan in (False, True):
@@ -415,7 +415,7 @@ class ScanExport:
 
     def flush(self, complete=False):
         if not self.pending: return
-        with tempfile.TemporaryDirectory(prefix='homelib-scan-batch-',dir=self.book.work_root) as temporary:
+        with tempfile.TemporaryDirectory(prefix='homelibre-scan-batch-',dir=self.book.work_root) as temporary:
             directory=Path(temporary); encoded=None
             if self.measure_only:
                 self.measure_batch(directory)

@@ -2,12 +2,21 @@
 
 interface
 
+const
+  UPDATE_JOB_PREFIX = 'HomeLibre-update-';
+
 function UpdateFullPath(const Path: string): string;
 function UpdateIOPath(const Path: string): string;
+function IsUpdateJobName(const Name: string): Boolean;
 
 implementation
 
 uses System.SysUtils, System.IOUtils, Winapi.Windows;
+
+function IsUpdateJobName(const Name: string): Boolean;
+begin
+  Result:=Name.StartsWith(UPDATE_JOB_PREFIX) or Name.StartsWith('HomeLibRu-update-');
+end;
 
 function UpdateFullPath(const Path: string): string;
 var Input: string;

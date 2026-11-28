@@ -154,7 +154,7 @@ begin
   HintLabel.AutoSize:=False;
   HintLabel.WordWrap:=True;
   HintLabel.SetBounds(12,10,516,42);
-  HintLabel.Caption:='Поставьте любимый источник первым. Если в нём нет книги, HomeLibre проверит следующие по списку.';
+  HintLabel.Caption:='Поставьте нужный источник первым. Если в первом подходящем источнике несколько копий, выберите нужную вручную.';
   FList:=TListBox.Create(Self);
   FList.Name:='lbDuplicateSourcePriority';
   FList.Parent:=Self;
@@ -169,7 +169,7 @@ begin
   Button:=AddButton('Ниже',418,91,110);
   Button.Tag:=1;
   Button.OnClick:=MoveSource;
-  Button:=AddButton('Выбрать копии',242,255,170);
+  Button:=AddButton('Отметить лишние копии',223,255,189);
   Button.Default:=True;
   Button.ModalResult:=mrOk;
   Button:=AddButton('Отмена',418,255,110);
@@ -853,7 +853,7 @@ end;
 
 procedure TfrmBookDuplicates.SelectSource(Sender: TObject);
 var Worker: TDuplicateScanWorker; Progress: TImportProgressFormEx;
-  Dialog: TDuplicateSourcePriorityForm; Ranked: Boolean;
+  Dialog: TDuplicateSourcePriorityForm; Ranked: Boolean; Marked: Integer;
 begin
   if not FSelectSource.Enabled then Exit;
   Ranked:=(Assigned(FUnified) and FUnified.Ready) or not FPlan.LinkedMode or (not FDetailed and (Length(FSourcePriority)>=2));
@@ -895,8 +895,17 @@ begin
     RenderPage;
     if Worker.FError<>'' then FDetails.Lines.Text:=Worker.FError
     else if Ranked then
-      FDetails.Lines.Text:='Копии сохраняются по порядку источников: '+string.Join(' → ',FSourcePriority)+'.'+sLineBreak+
-        'HomeLibre отметила копии, для которых удалось выбрать, что оставить. Проверьте выбор и нажмите «Удалить отмеченные копии…».'
+    begin
+      Marked:=FRegularPlan.SelectedRemovedCount;
+      if FLinkedResultsValid then Inc(Marked,FLinkedPlan.SelectedRemovedCount);
+      if Marked>0 then
+        FDetails.Lines.Text:=Format('К удалению отмечено копий: %d. Проверьте список перед удалением.',[Marked])
+      else
+        FDetails.Lines.Text:='По этому порядку источников отметок нет. Например, в первом подходящем '+
+          'источнике может быть несколько копий одной книги или в другой копии могут быть личные данные.'+sLineBreak+
+          'Чтобы оставить другую копию, выберите её справа и нажмите «Оставить выбранную копию». '+
+          'Затем отметьте остальные копии этой книги.';
+    end
     else FDetails.Lines.Text:=Format('Отмечено файлов к удалению: %d.',[FPlan.SelectedRemovedCount]);
   finally Progress.Free; Worker.Free; UpdateStatus; end;
 end;

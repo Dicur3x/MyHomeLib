@@ -26,7 +26,7 @@ begin
   Root:=TJSONObject.Create;
   try
     Servers:=TJSONObject.Create; Root.AddPair('mcpServers',Servers);
-    Server:=TJSONObject.Create; Servers.AddPair('HomeLibRu',Server);
+    Server:=TJSONObject.Create; Servers.AddPair('HomeLibre',Server);
     Server.AddPair('command',Executable);
     Arguments:=TJSONArray.Create; Server.AddPair('args',Arguments);
     // The catalogue's existing "user <name>" profile switch is understood

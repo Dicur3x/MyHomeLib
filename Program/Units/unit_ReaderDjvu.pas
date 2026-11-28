@@ -171,7 +171,7 @@ begin
     IntToStr(Attributes.ftLastWriteTime.dwLowDateTime)+'|'+IntToStr(Index)+'|'+
     IntToStr(ToolAttributes.nFileSizeHigh)+':'+IntToStr(ToolAttributes.nFileSizeLow)+'|'+
     IntToStr(ToolAttributes.ftLastWriteTime.dwHighDateTime)+':'+IntToStr(ToolAttributes.ftLastWriteTime.dwLowDateTime);
-  Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,'homelib-djvu-'+Copy(THashSHA2.GetHashString(Stamp),1,40)+'.tif'));
+  Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'djvu-'+Copy(THashSHA2.GetHashString(Stamp),1,40)+'.tif'));
   if FileExists(Result) then begin RegisterBookCacheFile(Result,BookCacheSource(FileName)); Exit; end;
   ForceDirectories(ExtractFileDir(Result));
   Writer:=TBookCacheWrite.Create(BookCacheSource(FileName)); Log:=TStringStream.Create('',TEncoding.UTF8);

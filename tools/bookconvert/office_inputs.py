@@ -18,6 +18,12 @@ import time
 import os
 import zipfile
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -134,7 +140,7 @@ def rasterize_word_drawing(book, data):
         return None
     if not hasattr(book, '_word_drawing_worker'):
         book._word_drawing_worker = None
-        tool = book.tools_root / 'doc' / 'HomeLibDoc.exe'
+        tool = runtime_file(book.tools_root / 'doc' / 'HomeLibreDoc.exe')
         if os.name != 'nt' or not tool.is_file():
             return None
         try:
@@ -166,7 +172,7 @@ def rasterize_word_drawing(book, data):
 def rasterize_word_frame_pages(book, request, count):
     if os.name != 'nt' or not 1 <= count <= 128 or len(request) > 16 * 1024 * 1024:
         return None
-    tool = book.tools_root / 'doc' / 'HomeLibDoc.exe'
+    tool = runtime_file(book.tools_root / 'doc' / 'HomeLibreDoc.exe')
     if not tool.is_file():
         return None
     writer = load_advanced_output()
@@ -204,7 +210,7 @@ def rasterize_image(book, data):
         import zipfile
         tool=book.c.image_processor_path(book.tools_root)
         if not tool.is_file(): book.require('ImageProcessing', 'Для подготовки этих изображений нужен модуль HomeLibre Images.')
-        with tempfile.TemporaryDirectory(prefix='homelib-picture-',dir=getattr(book,'work_root',None)) as directory:
+        with tempfile.TemporaryDirectory(prefix='homelibre-picture-',dir=getattr(book,'work_root',None)) as directory:
             source=Path(directory)/'image.bin';target=Path(directory)/'pages.zip';source.write_bytes(data)
             try:
                 process=subprocess.run([str(tool),'--image-pages',str(source),str(target)],capture_output=True,timeout=30,
@@ -221,7 +227,7 @@ def rasterize_image(book, data):
               (data[:4] == b'\x01\0\0\0' and data[40:44] == b' EMF'))
     if not legacy:
         raise book.c.UnreadableImage('Не удалось распознать встроенное изображение документа.')
-    tool = book.tools_root / 'doc' / 'HomeLibDoc.exe'
+    tool = runtime_file(book.tools_root / 'doc' / 'HomeLibreDoc.exe')
     if not tool.is_file(): book.require('DocSharp', 'Для этого офисного изображения нужен компонент DocSharp.')
     return rasterize_metafile(book, tool, data)
 
@@ -603,7 +609,7 @@ def read(book, extension, package_factory, read_docx, read_odt, read_html):
             tool = book.tools_root / 'office' / ('wps2html.exe' if extension == '.wps' else 'wpd2html.exe')
             args = [str(tool), str(original)]; suffix = '.html'
         else:
-            tool = book.tools_root / 'doc' / 'HomeLibDoc.exe'
+            tool = runtime_file(book.tools_root / 'doc' / 'HomeLibreDoc.exe')
             suffix = '.docx' if extension in {'.doc','.dot'} else '.pptx' if extension in {'.ppt', '.pps', '.pot'} else '.xlsx'
         if not tool.is_file():
             component = 'LegacyOffice' if extension in {'.wps', '.wpd'} else 'DocSharp'
@@ -615,7 +621,7 @@ def read(book, extension, package_factory, read_docx, read_odt, read_html):
                         'librevenge-generators-0.0.dll', 'libc++.dll', 'libunwind.dll', 'zlib1.dll']:
                 if not (tool.parent / dll).is_file():
                     book.require('LegacyOffice', 'Неполный комплект чтения WPS/WPD: ' + dll)
-        with tempfile.TemporaryDirectory(prefix='homelib-office-', dir=book.work_root) as work:
+        with tempfile.TemporaryDirectory(prefix='homelibre-office-', dir=book.work_root) as work:
             prepared = Path(work) / ('prepared' + suffix)
             args = args if suffix == '.html' else [str(tool), str(original), str(prepared)]
             try:

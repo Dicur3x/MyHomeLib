@@ -3,7 +3,7 @@
 interface
 
 uses Winapi.Windows, Winapi.Messages, System.Classes, System.Types, Vcl.Controls,
-  Vcl.StdCtrls, Vcl.Forms, Vcl.Graphics, Vcl.ExtCtrls;
+  Vcl.StdCtrls, Vcl.Forms, Vcl.Graphics, Vcl.ExtCtrls, Vcl.ComCtrls;
 
 type
   TReaderCommandIcon = (rciNone, rciPrevious, rciNext, rciSmaller,
@@ -47,6 +47,14 @@ type
     procedure WndProc(var Message: TMessage); override;
   public constructor Create(AOwner: TComponent); override;
   end;
+  TReaderPaletteMemo = class(TMemo)
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  end;
+  TReaderPaletteTree = class(TTreeView)
+  protected
+    procedure WndProc(var Message: TMessage); override;
+  end;
   TReaderPaletteColorBox = class(TColorBox)
   private
     FBeforeDropDown: Integer;
@@ -73,7 +81,7 @@ procedure ApplyReaderPalette(Form: TCustomForm; Background, Foreground: TColor; 
 
 implementation
 
-uses System.SysUtils, System.Math, Vcl.Menus, Vcl.ComCtrls, Vcl.Dialogs, Winapi.Dwmapi;
+uses System.SysUtils, System.Math, Vcl.Menus, Vcl.Dialogs, Winapi.Dwmapi, Winapi.CommCtrl;
 
 type TControlAccess = class(TControl);
   TReaderMenuPalette = class(TComponent)
@@ -100,6 +108,69 @@ end;
 function ReaderThemeBackground(Index: Integer): TColor;
 const Colors: array[0..5] of TColor = ($00F4F7FB,$00DDECF5,$00C5DBEC,$00E4E4E4,$002B2927,$00222222);
 begin Result:=Colors[EnsureRange(Index,0,5)]; end;
+
+procedure PaintReaderScroll(Handle: HWND; PPI: Integer; Background, Foreground: TColor; ObjectID: Longint);
+var Info: TScrollBarInfo; WindowBounds, Track, Thumb: TRect; DC: HDC; Thickness: Integer;
+  procedure Fill(const Bounds: TRect; Shade: TColor);
+  var Brush: HBRUSH;
+  begin
+    Brush:=CreateSolidBrush(ColorToRGB(Shade));
+    try Winapi.Windows.FillRect(DC,Bounds,Brush); finally DeleteObject(Brush); end;
+  end;
+begin
+  if not IsWindowVisible(Handle) then Exit;
+  Info:=Default(TScrollBarInfo); Info.cbSize:=SizeOf(Info);
+  if not GetScrollBarInfo(Handle,ObjectID,Info) or
+    ((Info.rgstate[0] and STATE_SYSTEM_INVISIBLE)<>0) or not GetWindowRect(Handle,WindowBounds) then Exit;
+  Track:=Info.rcScrollBar;
+  OffsetRect(Track,-WindowBounds.Left,-WindowBounds.Top);
+  if Track.IsEmpty then Exit;
+  DC:=GetWindowDC(Handle);
+  if DC=0 then Exit;
+  try
+    Fill(Track,ReaderBlendColor(Background,Foreground,17));
+    Thickness:=Max(2,MulDiv(5,PPI,96));
+    if ObjectID=Longint(OBJID_VSCROLL) then
+    begin
+      Thickness:=Min(Track.Width,Thickness);
+      Thumb:=Rect(Track.Left+(Track.Width-Thickness) div 2,Track.Top+Info.xyThumbTop,
+        Track.Left+(Track.Width+Thickness) div 2,Track.Top+Info.xyThumbBottom);
+    end
+    else
+    begin
+      Thickness:=Min(Track.Height,Thickness);
+      Thumb:=Rect(Track.Left+Info.xyThumbTop,Track.Top+(Track.Height-Thickness) div 2,
+        Track.Left+Info.xyThumbBottom,Track.Top+(Track.Height+Thickness) div 2);
+    end;
+    if IntersectRect(Thumb,Thumb,Track) then Fill(Thumb,ReaderBlendColor(Background,Foreground,126));
+  finally ReleaseDC(Handle,DC); end;
+end;
+
+procedure TReaderPaletteMemo.WndProc(var Message: TMessage);
+begin
+  inherited;
+  // The edit still handles scrolling, selection and the native scroll hit areas.
+  case Message.Msg of
+    WM_NCPAINT,WM_NCACTIVATE,WM_NCMOUSEMOVE,WM_NCLBUTTONDOWN,WM_VSCROLL,WM_MOUSEWHEEL,
+    WM_KEYDOWN,EM_LINESCROLL,EM_SCROLLCARET,CM_COLORCHANGED,CM_FONTCHANGED:
+      if HandleAllocated and (ScrollBars=ssVertical) then
+        PaintReaderScroll(Handle,CurrentPPI,Color,Font.Color,Longint(OBJID_VSCROLL));
+  end;
+end;
+
+procedure TReaderPaletteTree.WndProc(var Message: TMessage);
+begin
+  inherited;
+  case Message.Msg of
+    WM_PAINT,WM_NCPAINT,WM_NCACTIVATE,WM_NCMOUSEMOVE,WM_NCLBUTTONDOWN,WM_VSCROLL,WM_HSCROLL,
+    WM_MOUSEWHEEL,WM_KEYDOWN,TVM_ENSUREVISIBLE,TVM_EXPAND,CM_COLORCHANGED,CM_FONTCHANGED:
+      if HandleAllocated then
+      begin
+        PaintReaderScroll(Handle,CurrentPPI,Color,Font.Color,Longint(OBJID_VSCROLL));
+        PaintReaderScroll(Handle,CurrentPPI,Color,Font.Color,Longint(OBJID_HSCROLL));
+      end;
+  end;
+end;
 
 function ReaderThemeText(Index: Integer): TColor;
 const Colors: array[0..5] of TColor = ($00202020,$002E343A,$00353B44,$00252525,$00B8C3CE,$00DCE1E8);

@@ -74,4 +74,4 @@ def convert(api, source, output, writer, tools, warnings, check, run_writer):
     if fields := omitted_publication_fields(api, source):
         format_name = output.suffix[1:].upper()
         warnings.add(f'{api.KFX_METADATA_LOSS} {format_name} — {", ".join(fields)}. '
-                     'Чтобы сохранить эти сведения, выберите EPUB или AZW3.')
+                     'Чтобы сохранить эти сведения в файле, выберите AZW3 для переноса по USB или EPUB для отправки через Send to Kindle.')

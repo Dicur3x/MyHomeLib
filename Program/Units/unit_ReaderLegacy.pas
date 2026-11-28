@@ -168,7 +168,7 @@ begin
     Stamp:=Stamp+'|'+IntToStr(Attributes.nFileSizeHigh)+':'+IntToStr(Attributes.nFileSizeLow)+'|'+
       IntToStr(Attributes.ftLastWriteTime.dwHighDateTime)+':'+IntToStr(Attributes.ftLastWriteTime.dwLowDateTime);
     Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,
-      'homelib-b1-'+Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.payload'));
+      BOOK_CACHE_FILE_PREFIX+'b1-'+Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.payload'));
     StampFile:=Result+'.source';
     if FileExists(Result) and FileExists(StampFile) then
       try
@@ -271,17 +271,23 @@ begin
     Stamp:='legacy-reflow-v3|'+BookCacheInputStamp(SourceFile,OriginalSource);
     Dependencies:=TStringList.Create;
     try
-      for Dependency in ['convert_book.py','text_inputs.py','epub_recovery.py','legacy_inputs.py','legacy_helper.py','rgo_input.py','rgo_outline.py','isilo_input.py','isilo_image.py','ibk_input.py','ibk_crypto.py','ibk_parameters.json','ibk_tables.bin','jutoh_input.py','pages_input.py', 'cr3_input.py', 'b1_input.py','xps_input.py','image_input.py','tiff_jpeg.py','office_inputs.py','kindle_input.py','fixed_layout.py','ha_input.py'] do
+      for Dependency in ['convert_book.py','runtime_names.py','text_inputs.py','epub_recovery.py','legacy_inputs.py','legacy_helper.py','rgo_input.py','rgo_outline.py','isilo_input.py','isilo_image.py','ibk_input.py','ibk_crypto.py','ibk_parameters.json','ibk_tables.bin','jutoh_input.py','pages_input.py', 'cr3_input.py', 'b1_input.py','xps_input.py','image_input.py','tiff_jpeg.py','office_inputs.py','kindle_input.py','fixed_layout.py','ha_input.py'] do
         if FileExists(Settings.AppPath+'tools\bookconvert\'+Dependency) then
           Dependencies.Add(Settings.AppPath+'tools\bookconvert\'+Dependency);
       if Extension='.ibk' then
         for Dependency in ['ibk\Rus.key'] do
-          if FileExists(Settings.AppPath+'tools\'+Dependency) then Dependencies.Add(Settings.AppPath+'tools\'+Dependency);
+        begin
+        var Runtime:=RuntimeFilePath(Settings.AppPath+'tools\'+Dependency);
+        if FileExists(Runtime) then Dependencies.Add(Runtime);
+      end;
       if DirectoryExists(Settings.AppPath+'tools\bookconvert\vendor\calibre_legacy') then
         for Dependency in TDirectory.GetFiles(Settings.AppPath+'tools\bookconvert\vendor\calibre_legacy','*',TSearchOption.soAllDirectories) do
           if SameText(ExtractFileExt(Dependency),'.py') or SameText(ExtractFileExt(Dependency),'.dll') then Dependencies.Add(Dependency);
       for Dependency in ['images\HomeLibImages.exe','xps\HomeLibXps.exe','webp\libwebp.dll','doc\HomeLibDoc.exe'] do
-        if FileExists(Settings.AppPath+'tools\'+Dependency) then Dependencies.Add(Settings.AppPath+'tools\'+Dependency);
+      begin
+        var Runtime:=RuntimeFilePath(Settings.AppPath+'tools\'+Dependency);
+        if FileExists(Runtime) then Dependencies.Add(Runtime);
+      end;
       Dependencies.Sort;
       for Dependency in Dependencies do
       begin
@@ -292,7 +298,7 @@ begin
           IntToStr(Attributes.ftLastWriteTime.dwHighDateTime)+':'+IntToStr(Attributes.ftLastWriteTime.dwLowDateTime);
       end;
     finally Dependencies.Free; end;
-    if Extension='.epub' then CachePrefix:='homelib-epub-recovered-' else CachePrefix:='homelib-legacy-';
+    if Extension='.epub' then CachePrefix:=BOOK_CACHE_FILE_PREFIX+'epub-recovered-' else CachePrefix:=BOOK_CACHE_FILE_PREFIX+'legacy-';
     Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,
       CachePrefix+Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.epub'));
     StampFile:=Result+'.source';

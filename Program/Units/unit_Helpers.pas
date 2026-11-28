@@ -241,12 +241,12 @@ type
 
 resourcestring
    rstrGenreListDlgTitle = 'Выбор списка жанров';
-   rstrGenreListDlgFilter = 'Список жанров MyHomeLib (*.glst)|*.glst|Все типы|*.*';
+   rstrGenreListDlgFilter = 'Список жанров HomeLibre (*.glst)|*.glst|Все типы|*.*';
    rstrGenreListDlgDefaultExt = GENRELIST_EXTENSION_SHORT;
 
    rstrOpenCollectionDlgTitle = 'Открыть файл коллекции';
    rstrSaveCollectionDlgTitle = 'Сохранить файл коллекции';
-   rstrCollectionDlgFilter = 'Коллекция MyHomeLib (*.hlc2)|*.hlc2|Все типы|*.*';
+   rstrCollectionDlgFilter = 'Коллекция HomeLibre (*.hlc2)|*.hlc2|Все типы|*.*';
    rstrCollectionDlgDefaultExt = COLLECTION_EXTENSION_SHORT;
 
    rstrSelectReaderDlgTitle = 'Выбор программы для просмотра';
@@ -263,19 +263,19 @@ resourcestring
    rstrSaveLogDlgFilter = 'Файл протокола (*.log)|*.log|Все типы|*.*';
    rstrSaveLogDlgDefaultExt = 'log';
    rstrOpenINPXDlgTitle = 'Выбор файла списков';
-   rstrOpenINPXDlgFilter = 'Список книг MyHomeLib (*.inpx)|*.inpx|Все типы|*.*';
+   rstrOpenINPXDlgFilter = 'Список книг HomeLibre (*.inpx)|*.inpx|Все типы|*.*';
    rstrOpenINPXDlgDefaultExt = 'inpx';
 
    rstrSaveINPXDlgTitle = 'Выбор файла списков';
-   rstrSaveINPXDlgFilter = 'Список книг MyHomeLib (*.inpx)|*.inpx|Все типы|*.*';
+   rstrSaveINPXDlgFilter = 'Список книг HomeLibre (*.inpx)|*.inpx|Все типы|*.*';
    rstrSaveINPXDlgDefaultExt = 'inpx';
 
    rstrOpenUDDlgTitle = 'Импорт пользовательских данных';
-   rstrOpenUDDlgFilter = 'Дополнительные данные MyHomeLib (mhlud, mhlud2)|*.mhlud2;*.mhlud|Все типы|*.*';
+   rstrOpenUDDlgFilter = 'Дополнительные данные HomeLibre (mhlud, mhlud2)|*.mhlud2;*.mhlud|Все типы|*.*';
    rstrOpenUDDlgDefaultExt = 'mhlud2';
 
    rstrSaveUDDlgTitle = 'Экспорт пользовательских данных';
-   rstrSaveUDDlgFilter = 'Дополнительные данные MyHomeLib (mhlud2)|*.mhlud2|Все типы|*.*';
+   rstrSaveUDDlgFilter = 'Дополнительные данные HomeLibre (mhlud2)|*.mhlud2|Все типы|*.*';
    rstrSaveUDDlgDefaultExt = 'mhlud2';
 
    rstrOpenCIDlgTitle = 'Загрузка файла обложки';

@@ -72,7 +72,7 @@ def run(args):
             assert image_manifest['platform'] == args.platform
             assert identity(image)['sha256'] == image_manifest['sha256']
             if args.images:
-                assert image_manifest['source_sha256'] == identity(repo / 'Utils/HomeLibXps/HomeLibXps.cs')['sha256']
+                assert image_manifest['source_sha256'] == identity(repo / 'Utils/HomeLibreXps/HomeLibreXps.cs')['sha256']
                 assert not (image.parent / 'HomeLibImages.exe.config').exists(), 'The legacy installer allows only the original image component paths'
             seven = root / 'tools/7zip/7za.exe'
             binaries = [image, seven, root / 'tools/python/python.exe']

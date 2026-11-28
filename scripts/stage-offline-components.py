@@ -22,6 +22,7 @@ COMPONENTS = frozenset(('AlReader', 'SumatraPDF', 'DjVuLibre', '7-Zip', 'DocShar
     'XPS', 'KindleExport', 'FB2Export', 'KoboExport', 'KfxExport', 'EpubPdfExport',
     'OPDSTls', 'JpegXLEncoder'))
 OWNER = 'HomeLibre release packaging v1'
+package_names = runpy.run_path(str(Path(__file__).resolve().with_name('runtime-package-names.py')))
 
 
 def sha(path):
@@ -48,7 +49,7 @@ def safe_member(name):
 def stage(payload, definition, native, *, required=COMPONENTS):
     payload = payload.resolve(strict=True)
     parent = payload.parent
-    if payload.name != 'payload' or not parent.name.startswith('homelibru-package-') or \
+    if payload.name != 'payload' or not parent.name.startswith(('homelibre-package-', 'homelibru-package-')) or \
             (parent / '.package-stage').read_text(encoding='utf-8') != OWNER or parent.is_symlink() or parent.is_junction():
         raise ValueError('An owned package-release staging directory is required.')
     plan = json.loads(definition.read_bytes())
@@ -93,9 +94,11 @@ def stage(payload, definition, native, *, required=COMPONENTS):
             if not re.fullmatch(r'\d+(?:\.\d+){1,3}', row['version']):
                 raise ValueError('Invalid offline component version.')
             with zipfile.ZipFile(source) as archive:
-                if archive.getinfo('HomeLibRu.update.json').file_size > 1024**2:
-                    raise ValueError('Oversized component manifest.')
-                manifest = json.loads(archive.read('HomeLibRu.update.json'))
+                manifests = [entry for entry in archive.infolist()
+                             if entry.filename.casefold() in ('homelibre.update.json', 'homelibru.update.json')]
+                if len(manifests) != 1 or manifests[0].file_size > 1024**2:
+                    raise ValueError('Missing, ambiguous or oversized component manifest.')
+                manifest = json.loads(archive.read(manifests[0]))
             if (manifest.get('component'), manifest.get('version')) != (row['id'], row['version']) or \
                     manifest.get('platform') not in (plan['platform'], 'AnyWindows') or \
                     (manifest.get('platform') == 'AnyWindows' and row['id'] != 'AlReader'):
@@ -124,13 +127,16 @@ def stage(payload, definition, native, *, required=COMPONENTS):
                 packaging['verify_epub_pdf_source'](verified)
             for item in verified['files']:
                 original = item['path']
-                target_name = 'HomeLibreReader.exe' if row['id'] == 'HomeLibReader' and \
-                    original in ('HomeLibReader.exe', 'HomeLibreReader.exe') else original
+                target_name = package_names['canonical_runtime_name'](original)
                 if not safe_member(original) or not safe_member(target_name):
                     raise ValueError('Unsafe component member.')
                 staged = job / 'payload' / original
                 if staged.stat().st_size != item['size'] or sha(staged) != item['sha256']:
                     raise ValueError('Prepared component member changed: ' + original)
+                if row['id'] == 'HomeLibReader' and original in ('HomeLibRuUpdater.exe', 'HomeLibreUpdater.exe'):
+                    # The catalogue already supplied the verified updater for this release.
+                    if (payload / 'HomeLibreUpdater.exe').is_file():
+                        continue
                 canonical = existing.get(target_name.casefold())
                 if canonical is not None and canonical != target_name:
                     raise ValueError('Case-colliding distribution members: ' + target_name)
@@ -147,7 +153,10 @@ def stage(payload, definition, native, *, required=COMPONENTS):
                         raise ValueError('Conflicting component notices.')
                 target.parent.mkdir(parents=True, exist_ok=True)
                 disk_guard(parent, item['size'])
-                shutil.copy2(staged, target)
+                if target_name.startswith('tools/djvu/HomeLibreDjvu-source/'):
+                    target.write_bytes(package_names['canonical_runtime_content'](target_name, staged.read_bytes()))
+                else:
+                    shutil.copy2(staged, target)
                 existing[target_name.casefold()] = target_name
             part = dict(component=row['id'], version=row['version'], official=manifest.get('official', False))
             if row['id'] == 'HomeLibReader':

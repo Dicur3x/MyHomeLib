@@ -11,9 +11,13 @@ import hashlib
 import json
 import pathlib
 import re
+import runpy
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
+
+canonical_runtime_name = runpy.run_path(str(pathlib.Path(__file__).with_name(
+    "runtime-package-names.py")))["canonical_runtime_name"]
 
 COMPONENT_RELEASE_TAG = "optional-alreader-2.5.1009.25"
 
@@ -106,8 +110,8 @@ def package(repo, platform, component, tag, converter_version, output):
     if component == "HomeLibReader":
         reader = repo / f"Utils/HomeLibreReader/Out/{platform}/HomeLibreReader.exe"
         verify_reader_manifest(reader)
-        payload = {"HomeLibReader.exe": reader.read_bytes(),
-                   "HomeLibReader-LICENSE.txt": (repo / "LICENSE").read_bytes()}
+        payload = {"HomeLibreReader.exe": reader.read_bytes(),
+                   "HomeLibreReader-LICENSE.txt": (repo / "LICENSE").read_bytes()}
         # Do not ship the marker inside the shared component ZIP: installing
         # the reader beside a catalogue must not switch that catalogue's mode.
         reader_note = (
@@ -119,7 +123,9 @@ def package(repo, platform, component, tag, converter_version, output):
             "Существующие данные автоматически между папками не переносятся.\n"
             "Декодеры дополнительных форматов устанавливаются только при необходимости.\n"
         ).encode("utf-8")
-        for name in ("HomeLibRuUpdater.exe", "sqlite3.dll", "NOTICE"):
+        updater = runtime / "HomeLibreUpdater.exe"
+        payload["HomeLibreUpdater.exe"] = updater.read_bytes()
+        for name in ("sqlite3.dll", "NOTICE"):
             payload[name] = (runtime / name).read_bytes()
         payload["NOTICE"] += b"\n\n" + reader_note
         payload["tools/fonts/manifest.json"] = (runtime / "tools/fonts/manifest.json").read_bytes()
@@ -127,9 +133,9 @@ def package(repo, platform, component, tag, converter_version, output):
 
         version = file_version(reader)
         identity = json.loads((repo / "Installer/Release.json").read_text(encoding="utf-8-sig"))
-        if version != identity["version"] or file_version(runtime / "HomeLibRuUpdater.exe") != version:
+        if version != identity["version"] or file_version(updater) != version:
             raise ValueError("Rebuild Reader and updater with the current release version before packaging")
-        for name in ("HomeLibReader.exe", "HomeLibRuUpdater.exe", "sqlite3.dll"):
+        for name in ("HomeLibreReader.exe", "HomeLibreUpdater.exe", "sqlite3.dll"):
             binary_platform(payload[name], platform)
         components = json.loads((repo / "Installer/Components.json").read_bytes())["components"]
         reader_entry = next(entry for entry in components if entry["id"] == component
@@ -141,7 +147,10 @@ def package(repo, platform, component, tag, converter_version, output):
         root = runtime / "tools/pdfium"
         names = ("pdfium.dll", "HomeLibPDF.exe", "RUNTIME.json", "WORKER_RUNTIME.json",
                  "HomeLibPDF-LICENSE.txt", "LICENSE", "NOTICE.txt", "VERSION", "args.gn")
-        payload = {"tools/pdfium/" + name: (root / name).read_bytes() for name in names}
+        payload = {}
+        for name in names:
+            current = root / canonical_runtime_name(name)
+            payload["tools/pdfium/" + name] = (current if current.is_file() else root / name).read_bytes()
         for path in sorted((root / "licenses").rglob("*")):
             if path.is_file():
                 payload["tools/pdfium/" + path.relative_to(root).as_posix()] = path.read_bytes()
@@ -172,17 +181,19 @@ def package(repo, platform, component, tag, converter_version, output):
         notes = "Подготовка и конвертация книг, включая Kindle, старые Office и редкие форматы. PDF, DjVu и декодеры иллюстраций устанавливаются отдельно по необходимости."
     if not re.fullmatch(r"\d+\.\d+(?:\.\d+){0,2}", version):
         raise ValueError("Invalid component version")
+    canonical_payload = {canonical_runtime_name(name): data for name, data in payload.items()}
+    if len(canonical_payload) != len(payload):
+        raise ValueError("Two component files map to the same installed name")
+    payload = canonical_payload
     manifest = {"format": 1, "release": tag, "platform": platform, "component": component,
                 "version": version, "files": [{"path": name, "size": len(value), "sha256": digest(value)}
                                                for name, value in sorted(payload.items())]}
     if component == "HomeLibReader":
-        # Keep the legacy component transport accepted by beta 13. The new
-        # helper publishes this payload under its canonical executable name.
         manifest["reader_application"] = "HomeLibreReader.exe"
-    payload["HomeLibRu.update.json"] = json_bytes(manifest)
+    payload["HomeLibre.update.json"] = json_bytes(manifest)
     output.mkdir(parents=True, exist_ok=True)
-    filename = (f"HomeLibRu-{component}-{version}-{platform}.zip" if component == "HomeLibReader"
-                else f"HomeLibRu-{component}-{platform}.zip")
+    filename = (f"HomeLibreReader-{version}-{platform}.zip" if component == "HomeLibReader"
+                else f"HomeLibre-{component}-{platform}.zip")
     destination = output / filename
     with destination.open("xb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, value in sorted(payload.items()):
@@ -195,24 +206,8 @@ def package(repo, platform, component, tag, converter_version, output):
             raise ValueError("Component ZIP failed CRC verification")
     portable_info = {}
     if component == "HomeLibReader":
-        portable = output / f"HomeLibreReader-{version}-{platform}.zip"
-        standalone = dict(payload)
-        standalone["HomeLibreReader.exe"] = standalone.pop("HomeLibReader.exe")
-        standalone_manifest = dict(manifest)
-        standalone_manifest["files"] = [{"path": name, "size": len(value), "sha256": digest(value)}
-            for name, value in sorted(standalone.items()) if name != "HomeLibRu.update.json"]
-        standalone["HomeLibRu.update.json"] = json_bytes(standalone_manifest)
-        with portable.open("xb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for name, value in sorted(standalone.items()):
-                info = zipfile.ZipInfo(name, (2026, 10, 25, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.external_attr = 0o644 << 16
-                archive.writestr(info, value)
-        with zipfile.ZipFile(portable) as archive:
-            if archive.testzip() is not None:
-                raise ValueError("Portable Reader ZIP failed CRC verification")
-        portable_info = {"portable_archive": str(portable), "portable_sha256": digest(portable.read_bytes()),
-                         "portable_size": portable.stat().st_size}
+        portable_info = {"portable_archive": str(destination), "portable_sha256": digest(destination.read_bytes()),
+                         "portable_size": destination.stat().st_size}
     date = datetime.now(timezone.utc).date().isoformat()
     if component == "HomeLibReader":
         history = [{"date": date, **history[0]}, *history[1:]]
@@ -244,7 +239,7 @@ if __name__ == "__main__":
             entry, result = package(repo, platform, component, args.release, args.converter_version, args.output.resolve())
             feed.append(entry)
             report.append(result)
-    for name, value in (("HomeLibRu.components.json", {"format": 1, "components": feed}),
+    for name, value in (("HomeLibre.components.json", {"format": 1, "components": feed}),
                         ("reader-component-report.json", report)):
         with (args.output / name).open("xb") as stream:
             stream.write(json_bytes(value))

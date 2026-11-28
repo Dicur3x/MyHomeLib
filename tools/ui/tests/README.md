@@ -262,7 +262,7 @@ DjVu/CBR/CBZ/TIFF. Они требуют `--books-root <папка-архиво�
 `djvu_worker_tests.py <tools/djvu> <многостраничный-DjVu>` сравнивает пиксели с
 официальным ddjvu, проверяет Unicode, границы, неверную страницу, повреждённый
 файл и 12 прерываний декодера. Требуется Pillow. Сам помощник собирается через
-RAD Studio из `Utils/HomeLibDjvu/HomeLibDjvu.dproj`, Release/Win32.
+RAD Studio из `Utils/HomeLibreDjvu/HomeLibDjvu.dproj`, Release/Win32.
 
 `native_collection_tests.js` и стандартный `CollectionViewsTest.dproj` включают:
 

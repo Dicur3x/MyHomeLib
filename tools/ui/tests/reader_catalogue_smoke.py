@@ -156,7 +156,7 @@ def main():
             saved = None
             while app.poll() is None and time.monotonic() - started < args.timeout:
                 for path in folder.rglob('request.json'):
-                    if path.parent.name.startswith('HomeLibReader-session-'):
+                    if path.parent.name.startswith('HomeLibreReader-session-'):
                         value = json.loads(path.read_text('utf-8-sig'))
                         if value.get('kind') == 'HomeLibReader-session':
                             saved, request_path = value, path
@@ -193,7 +193,7 @@ def main():
             if request_path is None:
                 try:
                     for path in folder.rglob('request.json'):
-                        if not path.parent.name.startswith('HomeLibReader-session-'):
+                        if not path.parent.name.startswith('HomeLibreReader-session-'):
                             continue
                         value = json.loads(path.read_text('utf-8-sig'))
                         if value.get('kind') == 'HomeLibReader-session':

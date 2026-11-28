@@ -41,7 +41,7 @@ begin Result:=(Length(IDs)>0) and (Length(Blockers)=0); end;
 
 function ComponentRemovalCoreFile(const Name: string): Boolean;
 begin
-  Result:=SameText(Name,'HomeLibre.exe') or SameText(Name,'HomeLibRu.exe') or SameText(Name,'HomeLibRuUpdater.exe') or
+  Result:=SameText(Name,'HomeLibre.exe') or SameText(Name,'HomeLibRu.exe') or IsUpdateHelperName(Name) or
     SameText(Name,'sqlite3.dll') or SameText(Name,'LICENSE') or SameText(Name,'NOTICE') or
     Name.StartsWith('tools/fonts/',True);
 end;
@@ -96,7 +96,7 @@ begin
     raise Exception.Create('В выбранной папке нет HomeLibre или HomeLibre Reader.');
   Result.ManifestSources:=Copy(ManifestSources);
   Result.ManifestSources:=Result.ManifestSources+TArray<string>.Create(
-    CheckedUpdateChildPath(AppPath,UPDATE_MANIFEST));
+    CheckedUpdateChildPath(AppPath,CANONICAL_UPDATE_MANIFEST),CheckedUpdateChildPath(AppPath,UPDATE_MANIFEST));
   Requested:=TDictionary<string,Boolean>.Create(TIStringComparer.Ordinal);
   Names:=TDictionary<string,Integer>.Create(TIStringComparer.Ordinal);
   Retained:=TDictionary<string,string>.Create(TIStringComparer.Ordinal);

@@ -27,7 +27,7 @@ class PublicationContract(unittest.TestCase):
         header[64:68] = b'PE\0\0'
         struct.pack_into('<H', header, 68, 0x14c if platform == 'Win32' else 0x8664)
         (reader / 'HomeLibreReader.exe').write_bytes(header)
-        for name in ('HomeLibRuUpdater.exe', 'sqlite3.dll'):
+        for name in ('HomeLibreUpdater.exe', 'sqlite3.dll'):
             (runtime / name).write_bytes(header)
         for path, data in {
                 repo / 'LICENSE': b'fixture licence',
@@ -65,15 +65,15 @@ class PublicationContract(unittest.TestCase):
                         patch.object(packages, 'verify_reader_manifest'):
                     entry, report = packages.package(repo, platform, 'HomeLibReader',
                         packages.COMPONENT_RELEASE_TAG, 'unused', root / 'output')
-                expected = f'HomeLibRu-HomeLibReader-3.0.0.1-{platform}.zip'
+                expected = f'HomeLibreReader-3.0.0.1-{platform}.zip'
                 self.assertEqual(entry['archive'], expected)
                 self.assertEqual(Path(report['archive']).name, entry['archive'])
                 with zipfile.ZipFile(report['archive']) as archive:
-                    manifest = json.loads(archive.read('HomeLibRu.update.json'))
+                    manifest = json.loads(archive.read('HomeLibre.update.json'))
                     self.assertEqual(manifest['version'], entry['version'])
                     self.assertEqual(manifest['reader_application'], 'HomeLibreReader.exe')
-                    self.assertIn('HomeLibReader.exe', archive.namelist())
-                    self.assertNotIn('HomeLibreReader.exe', archive.namelist())
+                    self.assertIn('HomeLibreReader.exe', archive.namelist())
+                    self.assertNotIn('HomeLibReader.exe', archive.namelist())
                     self.assertEqual(manifest['platform'], platform)
                     self.assertEqual(manifest['release'], packages.COMPONENT_RELEASE_TAG)
                     self.assertNotIn('libzstd.dll', archive.namelist())
@@ -83,13 +83,15 @@ class PublicationContract(unittest.TestCase):
                 with zipfile.ZipFile(report['portable_archive']) as archive:
                     names = archive.namelist()
                     self.assertIn('HomeLibreReader.exe', names)
-                    self.assertNotIn('HomeLibReader.exe', names)
-                    manifest = json.loads(archive.read('HomeLibRu.update.json'))
-                    self.assertEqual({item['path'] for item in manifest['files']}, set(names) - {'HomeLibRu.update.json'})
+                    self.assertIn('HomeLibreUpdater.exe', names)
+                    self.assertIn('HomeLibreReader-LICENSE.txt', names)
+                    self.assertFalse(any(name.startswith('HomeLib') and not name.startswith('HomeLibre') for name in names))
+                    manifest = json.loads(archive.read('HomeLibre.update.json'))
+                    self.assertEqual({item['path'] for item in manifest['files']}, set(names) - {'HomeLibre.update.json'})
                     self.assertEqual(archive.read('HomeLibreReader.exe'),
                                      (repo / 'Utils/HomeLibreReader/Out' / platform / 'HomeLibreReader.exe').read_bytes())
                 with zipfile.ZipFile(report['archive']) as archive:
-                    compatible = json.loads(archive.read('HomeLibRu.update.json'))
+                    compatible = json.loads(archive.read('HomeLibre.update.json'))
                     payload = {item['path']: archive.read(item['path']) for item in compatible['files']}
                 asset = publication['portable_reader_asset'](root / 'output', entry, payload, compatible)
                 self.assertEqual(asset['path'], report['portable_archive'])

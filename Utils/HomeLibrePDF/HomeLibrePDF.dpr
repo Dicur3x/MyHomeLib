@@ -1,4 +1,4 @@
-﻿program HomeLibPDF;
+﻿program HomeLibrePDF;
 
 {$APPTYPE CONSOLE}
 

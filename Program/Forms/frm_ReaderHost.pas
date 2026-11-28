@@ -464,7 +464,7 @@ begin
     Dialog.Position:=poOwnerFormCenter; Dialog.Font.Assign(ParentForm.Font);
     Dialog.ClientWidth:=650; Dialog.ClientHeight:=420;
     Dialog.Constraints.MinWidth:=460; Dialog.Constraints.MinHeight:=300;
-    Text:=TMemo.Create(Dialog); Text.Parent:=Dialog; Text.Name:='ReaderFormatsText';
+    Text:=TReaderPaletteMemo.Create(Dialog); Text.Parent:=Dialog; Text.Name:='ReaderFormatsText';
     Text.ReadOnly:=True; Text.ScrollBars:=ssVertical; Text.WordWrap:=True; Text.BorderStyle:=bsNone;
     Text.SetBounds(16,16,618,340); Text.Anchors:=[akLeft,akTop,akRight,akBottom];
     Text.Text:=Formats;

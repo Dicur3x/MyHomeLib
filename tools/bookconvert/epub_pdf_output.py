@@ -373,7 +373,9 @@ def write_pdf_metadata(writer, fields, make_xmp):
 
 
 def convert(api, prepared, output, module_root, check):
-    renderer = module_root / 'runtime' / 'HomeLibEpubPdf.exe'
+    renderer = module_root / 'runtime' / 'HomeLibreEpubPdf.exe'
+    if not renderer.is_file():
+        renderer = renderer.with_name('HomeLibEpubPdf.exe')
     if not renderer.is_file():
         raise api.ComponentRequired('EpubPdfExport', 'Установите модуль вёрстки EPUB в PDF.')
     # Large real books can finish pagination just before four minutes, then

@@ -111,7 +111,7 @@ begin
     if Pos('|'+LowerCase(ExtractFileExt(SourceFile)).TrimLeft(['.'])+'|','|wps|wpd|')>0 then
       AddStamp(TPath.Combine(Settings.AppPath,'tools\office\RUNTIME.json'),'LegacyOffice');
     Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,
-      'homelib-office-'+Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.epub'));
+      BOOK_CACHE_FILE_PREFIX+'office-'+Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.epub'));
     StampFile:=Result+'.source';
     if FileExists(Result) and FileExists(StampFile) then
       try

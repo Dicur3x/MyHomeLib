@@ -59,7 +59,7 @@ uses
   System.Math,
   System.IOUtils,
   unit_FB2Utils,
-  unit_Interfaces, unit_MHLExternalTools;
+  unit_Consts, unit_Interfaces, unit_MHLExternalTools;
 
 resourcestring
   rstrIndexPublisherSeriesProgress = 'Проверено книг: %u из %u';
@@ -81,7 +81,7 @@ begin
   FForceRescan := ForceRescan;
   CreateGUID(ID);
   FErrorLogFileName := TPath.Combine(TPath.GetTempPath,
-    'HomeLibRu-publisher-errors-' + GUIDToString(ID) + '.log');
+    'HomeLibre-publisher-errors-' + GUIDToString(ID) + '.log');
 end;
 
 destructor TIndexPublisherSeriesThread.Destroy;
@@ -290,8 +290,8 @@ begin
         else
         begin
           SourceKey := FSource.GetSourceKey(BookRecord);
-          if not FForceRescan and (SourceKey <> '') and
-             (SourceKey = IndexedKeys[BookIndex]) then
+          if (IndexedKeys[BookIndex]=MANUAL_PUBLISHER_SERIES_KEY) or
+            (not FForceRescan and (SourceKey<>'') and (SourceKey=IndexedKeys[BookIndex])) then
             Inc(FCachedCount)
           else if ReadPublisherSeries(BookRecord, Series, Publisher) then
           begin

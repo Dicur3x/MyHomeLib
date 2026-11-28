@@ -181,7 +181,7 @@ begin
   try
     Dialog.Title:='Сохранить результаты оценки размера'; Dialog.DefaultExt:='txt';
     Dialog.Filter:='Текстовый отчёт (*.txt)|*.txt'; Dialog.Options:=[ofOverwritePrompt,ofPathMustExist,ofEnableSizing,ofNoChangeDir];
-    Dialog.FileName:='HomeLib-size-estimate-'+FormatDateTime('yyyymmdd-hhnnss',Now)+'.txt';
+    Dialog.FileName:='HomeLibre-size-estimate-'+FormatDateTime('yyyymmdd-hhnnss',Now)+'.txt';
     if Dialog.Execute then
       try SaveBookEstimateReport(Dialog.FileName,FReport,True);
       except on E: Exception do MessageDlg('Не удалось сохранить отчёт: '+E.Message,mtError,[mbOK],0); end;

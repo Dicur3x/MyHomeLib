@@ -256,7 +256,7 @@ begin
           Item.Options.OutputBytes[0,0]:=Pin.Size;
           Item.Options.ZipOutputBytes[0,0]:=PackedBytes(Pin);
         end;
-        Token:=TGUID.NewGuid.ToString; Work:=TPath.Combine(FTempRoot,'homelib-save-estimate-'+Token);
+        Token:=TGUID.NewGuid.ToString; Work:=TPath.Combine(FTempRoot,'homelibre-save-estimate-'+Token);
         if DirectoryExists(Work) then raise Exception.Create('Временная папка оценки уже существует.');
         ForceDirectories(Work); TFile.WriteAllText(TPath.Combine(Work,'owned-save-estimate.marker'),Token,TEncoding.UTF8);
         Candidate:=TPath.Combine(Work,'estimate'+Item.TargetExtension);

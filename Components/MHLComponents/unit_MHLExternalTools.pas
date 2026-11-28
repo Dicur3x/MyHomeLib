@@ -27,6 +27,9 @@ type
   end;
 
 function FindExternalTool(const ToolName, ToolSubFolder: string): string;
+function CanonicalRuntimeName(const Name: string): string;
+function LegacyRuntimeName(const Name: string): string;
+function RuntimeFilePath(const Path: string): string;
 // Full 7-Zip supports the author installers as well as ordinary 7z books.
 function FindFullSevenZip(const AppPath: string): string;
 function QuoteCommandLineArgument(const Value: string): string;
@@ -105,6 +108,57 @@ begin
     SetString(Result, Buffer, Required);
 end;
 
+function RenameRuntimePath(const Path: string; ToCanonical: Boolean): string;
+const LegacyNames: array[0..18] of string = (
+  'HomeLibLegacyDoc.exe', 'HomeLibLegacyDoc.exe.config', 'HomeLibLegacyDocRich.exe', 'HomeLibLegacy.dll',
+  'HomeLibDjvu.exe', 'HomeLibDjvu-source', 'HomeLibDjvu.dpr', 'HomeLibDjvu.dproj',
+  'HomeLibDoc.exe', 'HomeLibDoc-MIT.txt', 'HomeLibEpubPdf.exe',
+  'HomeLibImages.exe', 'HomeLibImages.exe.config', 'HomeLibImages-MIT.txt', 'HomeLibPDF.exe',
+  'HomeLibPDF-LICENSE.txt', 'HomeLibXps.exe', 'HomeLibXps.exe.config', 'HomeLibXps-MIT.txt');
+  function RenamePart(const Value: string): string;
+    function Convert(const Legacy: string): string;
+    var Canonical: string;
+    begin
+      Canonical:='HomeLibre'+Copy(Legacy,8,MaxInt);
+      if ToCanonical and SameText(Value,Legacy) then Exit(Canonical);
+      if not ToCanonical and SameText(Value,Canonical) then Exit(Legacy);
+      Result:='';
+    end;
+  begin
+    if not Value.StartsWith('HomeLib',True) then Exit(Value);
+    for var Legacy in LegacyNames do
+    begin
+      Result:=Convert(Legacy);
+      if Result<>'' then Exit;
+    end;
+    Result:=Value;
+  end;
+var Start: Integer;
+begin
+  Result:=''; Start:=1;
+  for var I:=1 to Length(Path) do
+    if CharInSet(Path[I],['/','\']) then
+    begin
+      Result:=Result+RenamePart(Copy(Path,Start,I-Start))+Path[I];
+      Start:=I+1;
+    end;
+  Result:=Result+RenamePart(Copy(Path,Start,MaxInt));
+end;
+
+function CanonicalRuntimeName(const Name: string): string;
+begin Result:=RenameRuntimePath(Name,True); end;
+
+function LegacyRuntimeName(const Name: string): string;
+begin Result:=RenameRuntimePath(Name,False); end;
+
+function RuntimeFilePath(const Path: string): string;
+var Legacy: string;
+begin
+  Result:=CanonicalRuntimeName(Path);
+  Legacy:=LegacyRuntimeName(Result);
+  if (Legacy<>Result) and not FileExists(Result) and FileExists(Legacy) then Result:=Legacy;
+end;
+
 function FindExternalTool(const ToolName, ToolSubFolder: string): string;
 var
   AppFolder: string;
@@ -113,12 +167,12 @@ var
 begin
   AppFolder := ExtractFilePath(ParamStr(0));
 
-  Candidate := TPath.Combine(AppFolder,
-    TPath.Combine('tools', TPath.Combine(ToolSubFolder, ToolName)));
+  Candidate := RuntimeFilePath(TPath.Combine(AppFolder,
+    TPath.Combine('tools', TPath.Combine(ToolSubFolder, ToolName))));
   if FileExists(Candidate) then
     Exit(Candidate);
 
-  Candidate := TPath.Combine(AppFolder, ToolName);
+  Candidate := RuntimeFilePath(TPath.Combine(AppFolder, ToolName));
   if FileExists(Candidate) then
     Exit(Candidate);
 

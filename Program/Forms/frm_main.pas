@@ -816,6 +816,7 @@ type
     FPublisherListLoaded: Boolean;
     FBookInfoUpdateCount: Integer;
     FBookPreviews: array[0..6] of TBookInfoPreview;
+    FSearchPreviewBook: TBookKey;
     FBookReviews: array[0..6] of TBookReviewPreview;
     FBookListCancel: TButton;
     FBookListLoading, FBookListCancelled: Boolean;
@@ -900,7 +901,7 @@ type
 
     procedure RefreshBookInfo(const Tree: TBookTree);
     procedure RefreshActiveBookInfo;
-    procedure EnsureActiveBookViewLoaded;
+    procedure EnsureActiveBookViewLoaded(KeepSearchPreview: Boolean = False);
     procedure SetHideDeletedMode(Value: Boolean; RefreshCurrent: Boolean = True);
     procedure SearchDeletedClick(Sender: TObject);
     procedure ReloadAppliedSearch;
@@ -923,6 +924,7 @@ type
     procedure OpenArchiveExecute(Sender: TObject);
     procedure OpenArchiveUpdate(Sender: TObject);
     procedure BookLocationUpdate(Sender: TObject);
+    procedure EditBookMetadataUpdate(Sender: TObject);
     procedure BookLocationExecute(Sender: TObject);
     procedure ChooseReaderExecute(Sender: TObject);
     function CanRelinkMissingBook(const Book: TBookRecord; const Collection: IBookCollection): Boolean;
@@ -932,8 +934,11 @@ type
     procedure ReadPreparedBook(const BookRecord: TBookRecord; UseBuiltin: Boolean; ChooseReader: Boolean = False; ForceChoice: Boolean = False;
       const ReaderPathOverride: string = ''; KeepKindlePreparation: Boolean = False; FromNotes: Boolean = False);
     procedure OnSelectBookHandler(MoveForward: Boolean);
+    procedure OnSelectMetadataBookHandler(MoveForward: Boolean);
+    procedure SelectAdjacentBook(MoveForward, ForMetadataEdit: Boolean);
     procedure OnGetBookHandler(var BookRecord: TBookRecord);
-    procedure OnUpdateBookHandler(const BookRecord: TBookRecord);
+    procedure OnUpdateBookHandler(const Original, Edited: TBookRecord;
+      const Cycles: TBookSeries; CyclesChanged: Boolean);
     procedure OnChangeBook2ZipHandler(const BookRecord: TBookRecord);
     function OnHelpHandler(Command: Word; Data: NativeInt; var CallHelp: Boolean): Boolean;
     procedure OnImportUserDataHandler(const UserDataSource: TUserData);
@@ -2563,6 +2568,7 @@ begin
   if Assigned(FCompressionOffer) then FCompressionOffer.Visible:=False;
   SaveBookViewSession;
   FBookViewSessionCollection := 0;
+  FSearchPreviewBook.Clear;
   for I:=Low(FBookPreviews) to High(FBookPreviews) do
     if Assigned(FBookPreviews[I]) then FBookPreviews[I].Cancel;
   for I:=Low(FBookReviews) to High(FBookReviews) do
@@ -6274,7 +6280,7 @@ begin
   {$IFDEF MHL_SQL_PROFILE}ProfileMark('image scale + tree controllers');{$ENDIF}
   acBookRead.OnUpdate := BookLocationUpdate;
   acEditBook.OnUpdate := BookLocationUpdate;
-  acEditBookMetadata.OnUpdate := BookLocationUpdate;
+  acEditBookMetadata.OnUpdate := EditBookMetadataUpdate;
 
   InitFormFileds;
   {$IFDEF MHL_SQL_PROFILE}ProfileMark('alphabet + initial controls');{$ENDIF}
@@ -7429,6 +7435,7 @@ begin
         RequestOptionalComponent(ID,'Для предпросмотра этой обложки нужен декодер JPEG XL.');
       end;
   end;
+  if Tree=tvBooksSR then FSearchPreviewBook.Clear;
   FBookPreviews[Tree.Tag].Cancel;
   InfoPanel.BeginUpdate;
   try
@@ -7524,6 +7531,7 @@ begin
     LocalReadable:=(bpIsLocal in Data^.BookProps) and CatalogBookAvailable(Data^,False);
     FBookPreviews[Tree.Tag].Load(Data^, LocalReadable and Settings.ShowBookCover,
       Settings.ShowBookAnnotation, LocalReadable and Settings.Fb2InfoPriority,LocalReadable);
+    if Tree=tvBooksSR then FSearchPreviewBook:=Data^.BookKey;
 
   end;
 
@@ -8105,16 +8113,18 @@ begin
 end;
 
 procedure TfrmMain.BookLocationUpdate(Sender: TObject);
-var Data: PBookRecord; BookCollection: IBookCollection;
+var Data: PBookRecord;
 begin
   Data:=SelectedBookForFileAction;
   TAction(Sender).Enabled:=Assigned(Data) and CatalogBookAvailable(Data^, False);
-  if (Sender=acEditBookMetadata) and acEditBookMetadata.Enabled then
-  begin
-    BookCollection:=FSystemData.GetCollection(Data^.BookKey.DatabaseID);
-    acEditBookMetadata.Enabled:=Assigned(BookCollection) and
-      (not isExternalCollection(BookCollection.CollectionCode) or (BookCollection.GetEditURL(Data^.LibID)=''));
-  end;
+end;
+
+procedure TfrmMain.EditBookMetadataUpdate(Sender: TObject);
+var Data: PBookRecord;
+begin
+  Data:=SelectedBookForFileAction;
+  acEditBookMetadata.Enabled:=Assigned(Data) and (Data^.BookKey.BookID>0) and
+    (Data^.BookKey.DatabaseID>0);
 end;
 
 procedure TfrmMain.BookLocationExecute(Sender: TObject);
@@ -9168,10 +9178,11 @@ end;
 // Build only the book list that has actually become visible. Large imported
 // collections can contain tens of thousands of books in the default genre, so
 // eagerly building the hidden Genres page used to dominate application startup.
-procedure TfrmMain.EnsureActiveBookViewLoaded;
+procedure TfrmMain.EnsureActiveBookViewLoaded(KeepSearchPreview: Boolean);
 var
   View: TView;
   Tree: TBookTree;
+  FocusedSearchBook: PBookRecord;
   LangSelector: TComboBox;
   PendingLangIndex: Integer;
   PendingBookID: Integer;
@@ -9319,6 +9330,12 @@ begin
   finally
     Dec(FBookInfoUpdateCount);
   end;
+  if KeepSearchPreview and (View=SearchView) and AlreadyLoaded and (FSearchPreviewBook.BookID>0) then
+  begin
+    FocusedSearchBook:=tvBooksSR.GetNodeData(tvBooksSR.FocusedNode);
+    if Assigned(FocusedSearchBook) and (FocusedSearchBook^.NodeType=ntBookInfo) and
+      FocusedSearchBook^.BookKey.IsSameAs(FSearchPreviewBook) and ipnlSearch.DetailsButton.Visible then Exit;
+  end;
   RefreshActiveBookInfo;
 end;
 
@@ -9378,6 +9395,16 @@ begin
 end;
 
 procedure TfrmMain.OnSelectBookHandler(MoveForward: Boolean);
+begin
+  SelectAdjacentBook(MoveForward,False);
+end;
+
+procedure TfrmMain.OnSelectMetadataBookHandler(MoveForward: Boolean);
+begin
+  SelectAdjacentBook(MoveForward,True);
+end;
+
+procedure TfrmMain.SelectAdjacentBook(MoveForward, ForMetadataEdit: Boolean);
 var
   Tree: TBookTree; Node, OldNode: PVirtualNode;
   Data: PBookRecord; Attempts: Cardinal;
@@ -9397,7 +9424,9 @@ begin
     end;
     if not Assigned(Node) then Exit;
     Data := Tree.GetNodeData(Node);
-    if (Data.nodeType = ntBookInfo) and not Tree.IsEffectivelyFiltered[Node] then
+    if (Data.nodeType = ntBookInfo) and not Tree.IsEffectivelyFiltered[Node] and
+      (not ForMetadataEdit or (CatalogBookAvailable(Data^,False) and
+        ((Tree<>tvBooksF) or CatalogBookMatchesSaved(Data^,False)))) then
     begin
       if Assigned(OldNode) then Tree.Selected[OldNode] := False;
       Tree.Selected[Node] := True; Tree.FocusedNode := Node; Exit;
@@ -10831,7 +10860,6 @@ begin
     ShowBookInfoPage(Sender, Data);
     Exit;
   end;
-  if isExternalCollection(BookCollection.CollectionCode) and (BookCollection.GetEditURL(Data^.LibID) <> '') then Exit;
 
   frmEditBook := TfrmEditBookInfo.Create(Application);
   try
@@ -10845,11 +10873,12 @@ begin
 
     frmEditBook.OnReadBook := OnReadBookHandler;
     frmEditBook.OnGetBook := OnGetBookHandler;
-    frmEditBook.OnSelectBook := OnSelectBookHandler;
+    frmEditBook.OnSelectBook := OnSelectMetadataBookHandler;
     frmEditBook.OnUpdateBook := OnUpdateBookHandler;
     frmEditBook.OnHelp := OnHelpHandler;
 
-    if frmEditBook.ShowModal = mrOk then
+    frmEditBook.ShowModal;
+    if frmEditBook.SavedChanges then
     begin
       UpdatePositions;
       InitCollection;
@@ -11733,7 +11762,9 @@ begin
   if not acCatalogSearch.Enabled then Exit;
   if ActiveView<>SearchView then
   begin
-    ActivateView(SearchView);
+    Inc(FBookInfoUpdateCount);
+    try ActivateView(SearchView);
+    finally Dec(FBookInfoUpdateCount); end;
     pgControlChange(nil);
   end;
   ctpBook.Collapsed:=False;
@@ -14557,7 +14588,7 @@ begin
   UpdateActions;
   BookViewResize(nil);
 
-  EnsureActiveBookViewLoaded;
+  EnsureActiveBookViewLoaded(True);
   UpdateBookToolbarForView;
   miGoToAuthor.Visible := ActiveView in [SeriesView, PublisherSeriesView, GenresView, SearchView, FavoritesView];
 
@@ -14604,7 +14635,7 @@ begin
 
   // The tab being shown was filled while another one was active, so its panel
   // has never been filled for the book it has focused.
-  RefreshActiveBookInfo;
+  if ActiveView<>SearchView then RefreshActiveBookInfo;
 
 
   Settings.ActivePage := Ord(ActiveView);
@@ -15281,26 +15312,18 @@ begin
   BookCollection.GetBookRecord(Data^.BookKey, BookRecord, True);
 end;
 
-procedure TfrmMain.OnUpdateBookHandler;
+procedure TfrmMain.OnUpdateBookHandler(const Original, Edited: TBookRecord;
+  const Cycles: TBookSeries; CyclesChanged: Boolean);
 var
   BookCollection: IBookCollection;
 begin
-  Assert(BookRecord.nodeType = ntBookInfo);
-
-  Assert(Assigned(FCollection));
-  if (BookRecord.BookKey.DatabaseID <> FCollection.CollectionID) then
-    BookCollection := FSystemData.GetCollection(BookRecord.BookKey.DatabaseID)
-  else
-    BookCollection := FCollection;
-
-  BookCollection.BeginBulkOperation;
-  try
-    BookCollection.UpdateBook(BookRecord);
-    BookCollection.EndBulkOperation(True);
-  except
-    BookCollection.EndBulkOperation(False);
-  end;
-
+  if CompressionBlocksCatalogChange then
+    raise EInvalidOperation.Create(StatusMessage);
+  BookCollection:=FSystemData.GetCollection(Original.BookKey.DatabaseID);
+  if not Assigned(BookCollection) then
+    raise EInvalidOperation.Create('Коллекция больше недоступна.');
+  BookCollection.SaveCatalogMetadata(Original,Edited,Cycles,CyclesChanged);
+  NotifyFavoriteCatalogChanged([Original.BookKey.DatabaseID]);
 end;
 
 // A raw file just became a zip archive (FBD + raw)

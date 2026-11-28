@@ -323,7 +323,7 @@ def convert(api, source, output, target, warnings):
         Path(output).write_bytes(data)
     else:
         import tempfile
-        with tempfile.TemporaryDirectory(prefix='HomeLibRu-cr3-') as folder:
+        with tempfile.TemporaryDirectory(prefix='HomeLibre-cr3-') as folder:
             restored = Path(folder) / 'restored.fb2'
             restored.write_bytes(data)
             api.fb2_to_epub(restored, output, warnings, maximum=MAX_TOTAL)

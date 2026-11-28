@@ -3,7 +3,7 @@
 interface
 
 const MAX_NATIVE_RTF_SOURCE = 64*1024*1024;
-  KFX_READER_CACHE_PREFIX = 'homelib-kfx-view-';
+  KFX_READER_CACHE_PREFIX = 'homelibre-kfx-view-';
 
 // Content inspection uses a bounded prefix and never changes source files.
 function DetectReaderExtension(const FileName: string): string;
@@ -480,7 +480,7 @@ begin
     // Stable dependency/content identity ignores only the owned cache's LRU Touch.
     Stamp:='format-v4|'+BookCacheInputStamp(InputName,Source);
     Key:=Copy(THashSHA2.GetHashString(Stamp),1,40);
-    Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,'homelib-detected-'+Key+Extension));
+    Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'detected-'+Key+Extension));
     StampFile:=Result+'.source';
     if FileExists(Result) and FileExists(StampFile) and (TFile.ReadAllText(StampFile,TEncoding.UTF8)=Stamp) then
     begin RegisterBookCacheFile(Result,Source); KeepResult:=True; Exit; end;

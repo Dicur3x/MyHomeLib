@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     pin = json.loads((ROOT / 'Installer/SQLITE_RUNTIME.json').read_text(encoding='utf-8-sig'))
     target = pin[args.platform]
-    cache = args.cache or Path(tempfile.gettempdir()) / ('HomeLibRu-SQLite-' + pin['version'])
+    cache = args.cache or Path(tempfile.gettempdir()) / ('HomeLibre-SQLite-' + pin['version'])
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / target['url'].rsplit('/', 1)[1]
     if archive.exists():

@@ -392,7 +392,8 @@ end;
 procedure TSeriesAliasPlan.Apply(const BackupFolder: string; const Progress: TMergeStageProgress;
   const Canceled: TMergeCanceled);
 var DB: TSQLiteDatabase; TargetFile, SystemFile, BackupRoot, TargetSnapshot, ReportName: string; Pair: TSeriesAliasPair;
-  I: Integer; TargetCommitted, SystemStarted, KeepBackup, KeepRecovery: Boolean; ReportFile: TStreamWriter;
+  I: Integer; TargetCommitted, SystemStarted, KeepBackup, KeepRecovery, NeedsSystemChanges, NeedsFavorites: Boolean;
+  ReportFile: TStreamWriter;
   Renamed: TDictionary<Integer, Boolean>;
   Favorites: TAuthorFavorites;
   procedure CheckCanceled;
@@ -412,20 +413,35 @@ begin
   if not FReady then raise Exception.Create('Сначала выполните предпросмотр объединения.');
   CheckRevision; CheckCanceled;
   KeepBackup := BackupFolder <> '';
-  KeepRecovery := False;
+  KeepRecovery := False; SystemStarted := False; NeedsSystemChanges := False; NeedsFavorites := False;
   BackupRoot := BackupFolder;
-  if not KeepBackup then
-    BackupRoot := TPath.Combine(TPath.GetTempPath, 'HomeLibre-series-' + TGUID.NewGuid.ToString);
-  if DirectoryExists(BackupRoot) then raise Exception.Create('Для резервной копии требуется новая папка.');
-  if not ForceDirectories(BackupRoot) then raise Exception.Create('Не удалось создать папку: ' + BackupRoot);
-  TargetSnapshot := TPath.Combine(BackupRoot, 'destination.hlc2');
+  TargetSnapshot := ''; Favorites := nil;
   Renamed := TDictionary<Integer, Boolean>.Create;
   try
-    TargetFile := Settings.ExpandCollectionFileName(VarToStr(FCollection.GetProperty(PROP_DATAFILE)));
-    if KeepBackup then
-      Backup(TargetFile, 'destination.hlc2', 'Резервная копия коллекции')
+    if Length(FMergedAuthors)>0 then
+    begin
+      Favorites:=TAuthorFavorites.Create(TPath.Combine(Settings.DataPath,AUTHOR_FAVORITES_FILE_NAME));
+      NeedsFavorites:=Favorites.NeedsMergedAuthorUpdate(FSourceAuthors,FTargetAuthor);
+    end
     else
-      Backup(TargetFile, 'destination.hlc2', 'Подготовка к безопасному изменению коллекции');
+    begin
+      // Keep the system catalogue stable from the reference check until commit.
+      FSystem.BeginDataUpdate(True); SystemStarted:=True;
+      var OldIDs: TArray<Integer>;
+      SetLength(OldIDs,FPairs.Count);
+      for I:=0 to High(OldIDs) do OldIDs[I]:=FPairs[I].OldID;
+      NeedsSystemChanges:=FSystem.HasBookSeriesReferences(FCollection.CollectionID,OldIDs);
+    end;
+    if KeepBackup or NeedsSystemChanges or NeedsFavorites then
+    begin
+      TargetFile:=Settings.ExpandCollectionFileName(VarToStr(FCollection.GetProperty(PROP_DATAFILE)));
+      if not KeepBackup then BackupRoot:=TPath.Combine(Settings.TempPath,'HomeLibre-series-'+TGUID.NewGuid.ToString);
+      if DirectoryExists(BackupRoot) then raise Exception.Create('Для резервной копии требуется новая папка.');
+      if not ForceDirectories(BackupRoot) then raise Exception.Create('Не удалось создать папку: '+BackupRoot);
+      TargetSnapshot:=TPath.Combine(BackupRoot,'destination.hlc2');
+      if KeepBackup then Backup(TargetFile,'destination.hlc2','Резервная копия коллекции')
+      else Backup(TargetFile,'destination.hlc2','Резервная копия для связанных данных');
+    end;
     if KeepBackup then
     begin
       SystemFile := Settings.SystemFileName[sfSystemDB];
@@ -450,10 +466,11 @@ begin
           [Pair.OldID,Pair.FinalID,Pair.OldTitle,Pair.NewTitle]));
       finally ReportFile.Free; end;
     end;
-    CheckRevision; CheckCanceled; TargetCommitted := False; SystemStarted := False;
-    FCollection.BeginBulkOperation;
+    CheckRevision; CheckCanceled; TargetCommitted := False;
+    if Assigned(Progress) then Progress('Объединение записей коллекции',0,0);
     try
-      FSystem.BeginDataUpdate; SystemStarted := True; I := 0;
+      FCollection.BeginBulkOperation;
+      I := 0;
       if Length(FMergedAuthors)>0 then
         FCollection.MergeSelectedAuthors(FMergedAuthors,FTargetAuthor);
       for Pair in FPairs do
@@ -470,23 +487,22 @@ begin
           Renamed.Add(Pair.FinalID, True);
         end;
       CheckCanceled; FCollection.EndBulkOperation(True); TargetCommitted := True;
-      FSystem.EndDataUpdate(True); SystemStarted := False;
-      if Length(FMergedAuthors)>0 then
+      if SystemStarted then
       begin
-        Favorites:=TAuthorFavorites.Create(TPath.Combine(Settings.DataPath,AUTHOR_FAVORITES_FILE_NAME));
-        try Favorites.CarryMergedAuthor(FCollection.CollectionID,FSourceAuthors,FTargetAuthor);
-        finally Favorites.Free; end;
+        FSystem.EndDataUpdate(NeedsSystemChanges); SystemStarted := False;
       end;
+      if NeedsFavorites then Favorites.CarryMergedAuthor(FCollection.CollectionID,FSourceAuthors,FTargetAuthor);
     except
-      KeepRecovery := TargetCommitted;
+      KeepRecovery := TargetCommitted and (TargetSnapshot<>'');
       try
         if FCollection.InBulkOperation then FCollection.EndBulkOperation(False);
-        if SystemStarted then FSystem.EndDataUpdate(False);
-        if TargetCommitted then FCollection.RestoreCollectionBackup(TargetSnapshot);
+        if SystemStarted then begin FSystem.EndDataUpdate(False); SystemStarted:=False; end;
+        if KeepRecovery then FCollection.RestoreCollectionBackup(TargetSnapshot);
         KeepRecovery := False;
       except
         on E: Exception do
-          raise Exception.Create(E.Message + sLineBreak + 'Копия для восстановления: ' + TargetSnapshot);
+          if KeepRecovery then raise Exception.Create(E.Message+sLineBreak+'Копия для восстановления: '+TargetSnapshot)
+          else raise;
       end;
       if KeepBackup then
         try TFile.WriteAllText(TPath.Combine(BackupRoot,'status.txt'),'Отменено',TEncoding.UTF8); except end;
@@ -496,15 +512,19 @@ begin
     if KeepBackup then
       try TFile.WriteAllText(TPath.Combine(BackupRoot,'status.txt'),'Завершено',TEncoding.UTF8); except end;
   finally
-    Renamed.Free;
-    if not KeepBackup and not KeepRecovery then
-      try
-        if FileExists(TargetSnapshot) then TFile.Delete(TargetSnapshot);
-        TDirectory.Delete(BackupRoot, False);
-      except
-        on E: Exception do
-          if Assigned(Progress) then Progress('Не удалось убрать временную копию: ' + BackupRoot, 0, 0);
-      end;
+    try
+      if SystemStarted then FSystem.EndDataUpdate(False);
+    finally
+      Favorites.Free; Renamed.Free;
+      if (TargetSnapshot<>'') and not KeepBackup and not KeepRecovery then
+        try
+          if FileExists(TargetSnapshot) then TFile.Delete(TargetSnapshot);
+          TDirectory.Delete(BackupRoot, False);
+        except
+          on E: Exception do
+            if Assigned(Progress) then Progress('Не удалось убрать временную копию: ' + BackupRoot, 0, 0);
+        end;
+    end;
   end;
 end;
 constructor TSeriesAliasWorker.CreatePreview(CollectionID: Integer);

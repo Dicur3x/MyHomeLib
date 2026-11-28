@@ -14,7 +14,10 @@ class Worker:
     def __init__(self):
         name='Local\\HomeLibRu-PDF-'+str(uuid.uuid4())
         self.buffer=mmap.mmap(-1,64*1024*1024,tagname=name)
-        self.process=subprocess.Popen([str(runtime/'HomeLibPDF.exe'),'--worker',name],
+        executable = runtime/'HomeLibrePDF.exe'
+        if not executable.is_file():
+            executable = runtime/'HomeLibPDF.exe'
+        self.process=subprocess.Popen([str(executable),'--worker',name],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW)
         self.pool=ThreadPoolExecutor(max_workers=1)

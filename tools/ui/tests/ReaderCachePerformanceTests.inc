@@ -88,3 +88,59 @@ begin
   Writeln('PASS held managed input avoids repeated full payload scans');
   Flush(Output);
 end;
+procedure TestReaderCacheNames;
+var Source, Folder, OldName, NewName, LockedName, LockedNew, Conflict, Existing: string;
+  ReadLock: TFileStream;
+  SavedHistoryName: string;
+  Book: TBookRecord;
+  procedure WriteEntry(const Path, Body: string);
+  begin
+    TFile.WriteAllText(Path,Body,TEncoding.UTF8);
+    TFile.WriteAllText(Path+'.origin',Source,TEncoding.UTF8);
+    TFile.WriteAllText(Path+'.source','Verified dependencies',TEncoding.UTF8);
+  end;
+begin
+  RequireIsolatedRegression;
+  Settings.ClearBookCacheOnExit:=False;
+  Source:=TPath.Combine(Settings.AppPath,'cache-rename-original.fb2');
+  TFile.WriteAllText(Source,'Original book',TEncoding.UTF8);
+  Folder:=BookCachePath;
+  Require(ForceDirectories(Folder),'Could not create the cache');
+  RefreshBookCache(True);
+  OldName:=TPath.Combine(Folder,'homelib-metadata-rename.fb2');
+  NewName:=TPath.Combine(Folder,'homelibre-metadata-rename.fb2');
+  WriteEntry(OldName,'Unchanged cache payload');
+  LockedName:=TPath.Combine(Folder,'homelib-detected-locked.fb2');
+  LockedNew:=TPath.Combine(Folder,'homelibre-detected-locked.fb2');
+  WriteEntry(LockedName,'Open cache entry');
+  Conflict:=TPath.Combine(Folder,'homelib-metadata-conflict.fb2');
+  Existing:=TPath.Combine(Folder,'homelibre-metadata-conflict.fb2');
+  WriteEntry(Conflict,'Older cache copy');
+  WriteEntry(Existing,'Newer cache copy');
+  ReadLock:=TFileStream.Create(LockedName,fmOpenRead or fmShareDenyWrite);
+  try
+    RefreshBookCache(True);
+    Require(FileExists(LockedName) and FileExists(LockedName+'.source') and FileExists(LockedName+'.origin'),
+      'A locked entry or its metadata was lost');
+    Require(not FileExists(LockedNew+'.source'),'A failed rename published a stray stamp');
+    Require(TFile.ReadAllText(NewName,TEncoding.UTF8)='Unchanged cache payload','The migrated cache payload changed');
+    Require(TFile.ReadAllText(NewName+'.source',TEncoding.UTF8)='Verified dependencies','The dependency stamp changed');
+    Require(not FileExists(OldName) and not FileExists(OldName+'.origin') and not FileExists(OldName+'.source'),
+      'An old filename remained after moving the cache entry');
+    Require(SameFileName(ExistingBookCacheFile(OldName),NewName),'An older cache reference did not resolve');
+    Require(SameFileName(BookCacheSource(NewName),Source),'The cache no longer points to its book');
+    Require(TFile.ReadAllText(Existing,TEncoding.UTF8)='Newer cache copy','The existing canonical file was replaced');
+    var Previous:=TDirectory.GetFiles(Folder,'homelibre-previous-*.fb2');
+    Require((Length(Previous)=1) and not FileExists(Conflict),'The older colliding copy was not retained');
+    Require(TFile.ReadAllText(Previous[0],TEncoding.UTF8)='Older cache copy','The older colliding copy changed');
+  finally ReadLock.Free; end;
+  RefreshBookCache(True);
+  Require(FileExists(LockedNew) and not FileExists(LockedName),'The cache did not retry after closing the entry');
+  Book:=Default(TBookRecord); Book.LibID:='123'; Book.FileExt:='.fb2';
+  SavedHistoryName:=ReaderCopyName(Book);
+  Require(SavedHistoryName.StartsWith('homelib-0-') and
+    not SameFileName(SavedHistoryName,CanonicalBookCacheName(SavedHistoryName)),
+    'The cache rename changed the stored reader identity');
+  Require(TFile.ReadAllText(Source,TEncoding.UTF8)='Original book','The migration modified a source book');
+  Writeln('PASS cache names, locked retry, collision, dependency stamps and saved history identity');
+end;

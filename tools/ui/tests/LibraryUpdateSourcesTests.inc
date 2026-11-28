@@ -106,6 +106,9 @@ begin
   finally Editor.Free; end;
   Dialog:=TfrmLibraryUpdateSources.CreateForCollection(frmMain,Target);
   try
+    Require(Dialog.ClientHeight<=MulDiv(400,Dialog.CurrentPPI,96),'Empty update sources window is too tall');
+    Require(TListView(Dialog.FindComponent('lvLibraryUpdateSources')).Height>=MulDiv(100,Dialog.CurrentPPI,96),
+      'Empty update sources list has no room for new entries');
     Dialog.AppendSource(Source); Dialog.SaveSources;
     Require(not TButton(Dialog.FindComponent('btnApplyUpdateSource')).Enabled,'Unreviewed source can be applied');
     Require(not TButton(Dialog.FindComponent('btnCopyNeededUpdateArchives')).Enabled,'Unreviewed source can clear the clipboard');

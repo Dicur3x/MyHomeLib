@@ -72,6 +72,7 @@ begin
               end;
               Require(Controls.Count>=10,'Toolbar unexpectedly hides primary commands');
               Navigation:=Reader.FindComponent('ReaderContentsRow') as TPanel;
+              Require(Navigation.Caption='','Navigation row shows its component name');
               ChapterPath:=Reader.FindComponent('ReaderChapterPath') as TLabel;
               Require((Navigation.Height>=MulDiv(34,PPI,96)) and (Navigation.Top>=Row.Top+Row.Height) and
                 (Navigation.Top+Navigation.Height<=Toolbar.ClientHeight),'Navigation row is clipped by its parent');

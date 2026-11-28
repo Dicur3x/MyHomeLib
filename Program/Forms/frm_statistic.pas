@@ -153,7 +153,7 @@ begin
     TextBounds:=Bounds; InflateRect(TextBounds,-Padding,0);
     Saved:=SaveDC(DC); FittedFont:=0;
     try
-      Brush:=CreateSolidBrush(ColorToRGB(lvInfo.Color));
+      Brush:=CreateSolidBrush(ColorToRGB(MHLThemeField));
       try FillRect(DC,Bounds,Brush); finally DeleteObject(Brush); end;
       SelectObject(DC,lvInfo.Font.Handle);
       // Native group geometry can lag a programmatic DPI/font change. Keep

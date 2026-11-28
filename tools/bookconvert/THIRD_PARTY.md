@@ -15,7 +15,7 @@ wheel checksum before including it in the component.
 For Word 6/95, HomeLibre builds `HomeLibLegacyDocRich.exe` with **Docboss
 0.2.1**, pinned to commit
 [`373b563`](https://github.com/4thel00z/docboss/tree/373b563b7a60d97f875a733da5635d0d15c4839e)
-in [`Utils/HomeLibLegacyDocRich/Cargo.lock`](../../Utils/HomeLibLegacyDocRich/Cargo.lock).
+in [`Utils/HomeLibreLegacyDocRich/Cargo.lock`](../../Utils/HomeLibreLegacyDocRich/Cargo.lock).
 Build this worker with `scripts/build-legacy-doc-rich.py`. The script applies
 HomeLibre's `docboss-drawings.patch` to the pinned source so curve adjustments
 from binary Word drawings reach the export renderer.

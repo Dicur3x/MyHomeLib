@@ -101,7 +101,7 @@ begin
   if not ForceDirectories(BookOutputPath(Folder)) then
     raise EInOutError.Create('Не удалось создать папку сохранения: '+Folder+sLineBreak+
       'Выберите папку, в которую можно записывать.');
-  Result:=BookOutputPath(TPath.Combine(Folder,'.homelib-book-'+
+  Result:=BookOutputPath(TPath.Combine(Folder,'.homelibre-book-'+
     TGUID.NewGuid.ToString.Replace('{','').Replace('}','').Replace('-','')+'.tmp'));
   Handle:=CreateFile(PChar(Result),GENERIC_WRITE,0,nil,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,0);
   if Handle=INVALID_HANDLE_VALUE then RaiseLastOSError;
@@ -124,7 +124,7 @@ end;
 
 procedure DeleteBookOutputStage(const Stage: string);
 begin
-  if (Stage<>'') and ExtractFileName(Stage).StartsWith('.homelib-book-') and
+  if (Stage<>'') and ExtractFileName(Stage).StartsWith('.homelibre-book-') and
     SameText(ExtractFileExt(Stage),'.tmp') then Winapi.Windows.DeleteFile(PChar(Stage));
 end;
 

@@ -30,7 +30,7 @@ def guard(folder, incoming=0):
 def stage(payload, inputs, native):
     payload = payload.resolve(strict=True)
     parent = payload.parent
-    if payload.name != 'payload' or not parent.name.startswith('homelibru-package-') or \
+    if payload.name != 'payload' or not parent.name.startswith(('homelibre-package-', 'homelibru-package-')) or \
             (parent / '.package-stage').read_text(encoding='utf-8') != 'HomeLibre release packaging v1' or \
             payload.is_symlink() or payload.is_junction() or parent.is_symlink() or parent.is_junction():
         raise ValueError('Owned release packaging stage required.')

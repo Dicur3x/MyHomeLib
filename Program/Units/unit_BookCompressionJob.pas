@@ -98,16 +98,6 @@ begin
     (Name=JobPrefix+GUIDToString(ID));
 end;
 
-function IsAtomicPreparationFile(const Name:string):Boolean;
-const Prefix='.homelib-data-';
-var ID:TGUID; Extension,Token:string;
-begin
-  Result:=False; Extension:=ExtractFileExt(Name);
-  if not Name.StartsWith(Prefix) or not ((Extension='.tmp') or (Extension='.bak')) then Exit;
-  Token:=Copy(Name,Length(Prefix)+1,Length(Name)-Length(Prefix)-Length(Extension));
-  Result:=TryGUID(Token,ID) and (Token=GUIDToString(ID));
-end;
-
 constructor TBookCompressionJob.CreateEmpty;
 begin inherited Create; end;
 
@@ -557,7 +547,7 @@ begin
     for var Path in Files do
     begin
       Name:=ExtractFileName(Path);
-      if not ((Name='active.lock') or (Name='receipt.json') or IsAtomicPreparationFile(Name)) then Exit;
+      if not ((Name='active.lock') or (Name='receipt.json') or IsAtomicDataTemporaryFile(Name)) then Exit;
       if Name='active.lock' then Continue; // OpenLease already pins and validates it.
       Handle:=CreateFile(PChar(Path),FILE_READ_ATTRIBUTES,FILE_SHARE_READ or FILE_SHARE_WRITE,
         nil,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,0);

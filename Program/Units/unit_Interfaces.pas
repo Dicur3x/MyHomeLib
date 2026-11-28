@@ -319,6 +319,7 @@ type
     procedure ExportUserData(data: TUserData; const DatabaseID: Integer);
 
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
+    function HasBookSeriesReferences(DatabaseID: Integer; const SeriesIDs: array of Integer): Boolean;
 
     function GetBookIterator(const GroupID: Integer; const DatabaseID: Integer = INVALID_COLLECTION_ID): IBookIterator;
     function GetGroupIterator: IGroupIterator;
@@ -326,7 +327,7 @@ type
     function GetCollectionInfoIterator: ICollectionInfoIterator;
 
     function GetDataRevision: string;
-    procedure BeginDataUpdate;
+    procedure BeginDataUpdate(Immediate: Boolean = False);
     procedure EndDataUpdate(Commit: Boolean);
     procedure ClearCollectionCache;
     procedure RemoveUnusedBooks;
@@ -378,6 +379,8 @@ type
     procedure SetCatalogBookCopy(const SourceKey, SourceName: string; const Book: TBookRecord);
     procedure SetCatalogBookPreferredSource(const BookKey: TBookKey; const SourceName: string);
     function GetCatalogBookCopies(const BookKey: TBookKey): TArray<TBookRecord>;
+    procedure SaveCatalogMetadata(const Original, Edited: TBookRecord;
+      const Cycles: TBookSeries; CyclesChanged: Boolean);
     procedure UpdateBook(BookRecord: TBookRecord);
     procedure DeleteBook(const BookKey: TBookKey);
     procedure AddBookToGroup(const BookKey: TBookKey; const GroupID: Integer);

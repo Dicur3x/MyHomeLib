@@ -167,6 +167,7 @@ var Prefix, Extension, FileName, Style: string;
 begin
   if LoadedFamilies.IndexOf(Name)>=0 then Exit(Screen.Fonts.IndexOf(Name)>=0);
   Prefix:=ExtractFilePath(ParamStr(0))+'tools\fonts\'; Extension:='.ttf';
+  var CachedRoot:=ReaderFontFamilyCacheRoot(Name);
   if Name='PT Serif' then Prefix:=Prefix+'ptserif\PT_Serif-Web-'
   else if Name='PT Sans' then Prefix:=Prefix+'ptsans\PT_Sans-Web-'
   else if Name.StartsWith('Noto Serif CJK') or Name.StartsWith('Noto Sans CJK') then
@@ -179,8 +180,8 @@ begin
   for Style in Styles do
   begin
     FileName:=Prefix+Style+Extension;
-    if not FileExists(FileName) and (ReaderFontPrefix(Name)<>'') and ReaderFontFamilyCached(Name) then
-      FileName:=TPath.Combine(ReaderFontCachePath,ReaderFontPrefix(Name).Replace('/',PathDelim)+Style+Extension);
+    if not FileExists(FileName) and (CachedRoot<>'') then
+      FileName:=TPath.Combine(CachedRoot,ReaderFontPrefix(Name).Replace('/',PathDelim)+Style+Extension);
     // Private resources require neither installation nor Windows settings.
     if FileExists(FileName) then RegisterPrivateFont(FileName);
   end;

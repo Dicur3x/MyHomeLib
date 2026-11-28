@@ -3,6 +3,7 @@ from collections import Counter
 from email import policy
 from email.parser import BytesParser
 from html.parser import HTMLParser
+import importlib.util
 from pathlib import Path, PureWindowsPath
 import json
 import posixpath
@@ -17,6 +18,12 @@ import zlib
 import zipfile
 import xml.etree.ElementTree as ET
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 SUPPORTED = {'.mht', '.mhtml', '.wri', '.pdb', '.tcr', '.chm', '.lit', '.lrf', '.rb'}
 CHM_HTML_TOPICS = {'.htm', '.html', '.xhtml', '.shtml'}
 CHM_LINKED_IMAGES = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.gif', '.bmp',
@@ -28,7 +35,7 @@ CHM_LETTER_INDEX_ANCHOR = re.compile(r'(?:idd[0-9]+e[0-9]+|ch[0-9]+index[0-9]+)'
 
 def read_lit_lrf(book, read_html):
     helper=Path(__file__).with_name('legacy_helper.py')
-    native=book.tools_root/'bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll'
+    native=runtime_file(book.tools_root / 'bookconvert/vendor/calibre_legacy/native/HomeLibreLegacy.dll')
     if not native.is_file():
         book.require('LegacyBooks', 'Для чтения LIT/LRF нужен модуль старых книжных форматов (calibre).')
     with tempfile.TemporaryDirectory(prefix='legacy-',dir=book.work_root) as directory:

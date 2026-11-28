@@ -29,7 +29,7 @@ def main():
     source = vendor/'native'
     destination = ROOT/'Program/Out'/('Bin' if options.platform=='Win32' else 'Bin64')/'tools/bookconvert/vendor/calibre_legacy/native'
     compiler_arch, expected = COMPILERS[options.platform]
-    with tempfile.TemporaryDirectory(prefix='HomeLibRu-legacy-build-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='HomeLibre-legacy-build-') as temporary:
         work = Path(temporary)
         url = 'https://download.savannah.nongnu.org/releases/tinycc/tcc-0.9.27-'+compiler_arch+'-bin.zip'
         with urllib.request.urlopen(url,timeout=60) as response: data=response.read(16*1024*1024+1)
@@ -41,7 +41,7 @@ def main():
                 if name.startswith(('/','\\')) or ':' in name or '..' in Path(name).parts:
                     raise RuntimeError('Unexpected compiler member')
             package.extractall(work/'compiler')
-        output = work/'HomeLibLegacy.dll'
+        output = work/'HomeLibreLegacy.dll'
         command = [str(work/'compiler/tcc/tcc.exe'),'-shared','-D_MSC_VER=1900','-I'+str(source),'-o',str(output)]
         command += [str(source/name) for name in ['bridge.c','lzxd.c','des.c']]
         compiled=subprocess.run(command,cwd=work,capture_output=True,timeout=120,creationflags=0x08000000)
@@ -51,7 +51,7 @@ def main():
         if struct.unpack_from('<H',data,offset+4)[0] != (0x14c if options.platform=='Win32' else 0x8664):
             raise RuntimeError('Decoder architecture mismatch')
         destination.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(output,destination/'HomeLibLegacy.dll')
+        shutil.copyfile(output,destination/'HomeLibreLegacy.dll')
         report={'platform':options.platform,'source':json.loads((vendor/'SOURCE.json').read_text(encoding='utf-8'))['commit'],
                 'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data),
                 'compiler_url':url,'compiler_sha256':expected,

@@ -275,7 +275,7 @@ begin
       Partial:=True;
       Exit(TextName);
     end;
-    RichTool:=TPath.Combine(AppPath,LEGACY_DOC_RICH_WORKER);
+    RichTool:=RuntimeFilePath(TPath.Combine(AppPath,LEGACY_DOC_RICH_WORKER));
     if FileExists(RichTool) then
     begin
       // The destination is private to this operation. Discard a partial
@@ -318,7 +318,7 @@ begin
     end;
     if not Legacy then
       raise Exception.Create('Не удалось прочитать DOC. Возможно, файл повреждён или использует неподдерживаемый вариант формата.');
-    TextTool:=TPath.Combine(AppPath,LEGACY_DOC_WORKER);
+    TextTool:=RuntimeFilePath(TPath.Combine(AppPath,LEGACY_DOC_WORKER));
     if not FileExists(TextTool) then
       raise EMHLComponentRequired.Create('BookProcessing','Для обработки DOC формата Word 6/95 обновите модуль обработки книг.');
     if not RunWorker(TextTool,TextName) then
@@ -333,7 +333,7 @@ function PreparedDOCWarning(const FileName: string): string;
 var Stamp, StampFile: string;
 begin
   Result:='';
-  if not ExtractFileName(FileName).StartsWith('homelib-doc-') then Exit;
+  if not CanonicalBookCacheName(ExtractFileName(FileName)).StartsWith(BOOK_CACHE_FILE_PREFIX+'doc-',True) then Exit;
   StampFile:=FileName+'.source';
   if not FileExists(StampFile) then Exit;
   try
@@ -402,9 +402,9 @@ begin
     Stamp:=DOCStampVersion+BookCacheInputStamp(SourceFile,OriginalSource); AddStamp(Tool);
     for Dependency in ['DocSharp.Binary.Doc.dll','DocSharp.Binary.Common.dll'] do
       AddStamp(TPath.Combine(ExtractFilePath(Tool),Dependency));
-    AddStamp(TPath.Combine(AppPath,LEGACY_DOC_RICH_WORKER));
-    AddStamp(TPath.Combine(AppPath,LEGACY_DOC_WORKER));
-    var CacheBase:=TPath.Combine(BookCachePath,'homelib-doc-'+Copy(THashSHA2.GetHashString(SourceFile),1,32));
+    AddStamp(RuntimeFilePath(TPath.Combine(AppPath,LEGACY_DOC_RICH_WORKER)));
+    AddStamp(RuntimeFilePath(TPath.Combine(AppPath,LEGACY_DOC_WORKER)));
+    var CacheBase:=TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'doc-'+Copy(THashSHA2.GetHashString(SourceFile),1,32));
     DocxName:=ExistingBookCacheFile(CacheBase+'.docx');
     TextName:=ExistingBookCacheFile(CacheBase+'.txt');
     Warning:='';

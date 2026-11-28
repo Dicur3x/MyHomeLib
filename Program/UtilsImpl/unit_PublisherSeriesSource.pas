@@ -270,7 +270,7 @@ begin
   SetLength(Names, Count);
   CreateGUID(ID);
   FBatchDirectory := TPath.Combine(TPath.GetTempPath,
-    'homelib-publisher-' + GUIDToString(ID));
+    'homelibre-publisher-' + GUIDToString(ID));
   if not CreateDir(FBatchDirectory) then
     RaiseLastOSError;
   for Name in Names do

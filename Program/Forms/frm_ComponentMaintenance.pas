@@ -71,7 +71,7 @@ function OfferUnusedComponents(Owner: TCustomForm; const AppPath: string; Reader
 implementation
 
 uses System.IOUtils, System.Math, System.StrUtils, System.DateUtils, System.JSON, System.Zip, Winapi.Windows,
-  Vcl.Graphics, Vcl.Dialogs, unit_ProgramUpdateInstaller, unit_ComponentUsage, unit_HelpTopics,
+  Vcl.Graphics, Vcl.Dialogs, unit_ProgramUpdateInstaller, unit_ProgramUpdatePaths, unit_ComponentUsage, unit_HelpTopics,
   unit_MHLTheme, unit_Diagnostics, unit_Globals, unit_Errors;
 
 function InstalledOptionalComponents(const AppPath: string; ReaderOnly: Boolean): TArray<string>;
@@ -400,7 +400,7 @@ begin
   ID := InventorySelection; if ID = '' then Exit;
   Info:=Default(TProgramRelease); Installed:=InstalledComponentVersion(FAppPath,ID);
   for var I:=Low(UPDATE_COMPONENTS) to High(UPDATE_COMPONENTS) do if UPDATE_COMPONENTS[I].ID=ID then Info:=FAvailable[I];
-  FJob:=CheckedUpdateChildPath(FAppPath,'tools/component-state/HomeLibRu-update-inventory-'+TGUID.NewGuid.ToString);
+  FJob:=CheckedUpdateChildPath(FAppPath,'tools/component-state/'+UPDATE_JOB_PREFIX+'inventory-'+TGUID.NewGuid.ToString);
   FJobs:=FJobs+TArray<string>.Create(FJob);
   if Assigned(FFactory) and (Info.ComponentID=ID) and (Info.ComponentVersion=Installed) and (Installed<>'') and
     (Info.Size>0) and (Info.DownloadURL<>'') then
@@ -436,10 +436,10 @@ begin
         Zip:=TZipFile.Create; Root:=nil;
         try
           if TFile.GetSize(Archive)>UPDATE_MAX_ARCHIVE then raise Exception.Create('Архив слишком велик для пакета модуля.');
-          Zip.Open(Archive,zmRead); Index:=Zip.IndexOf(UPDATE_MANIFEST);
+          Zip.Open(Archive,zmRead); Index:=UpdateManifestIndex(Zip);
           if (Index<0) or (Zip.FileInfo[Index].UncompressedSize64>1024*1024) then
             raise Exception.Create('В архиве нет подходящего списка файлов модуля.');
-          Zip.Read(UPDATE_MANIFEST,Bytes); Root:=TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Bytes));
+          Zip.Read(Index,Bytes); Root:=TJSONObject.ParseJSONValue(TEncoding.UTF8.GetString(Bytes));
           if not Assigned(Root) or (Root.GetValue<string>('component','')<>ID) then raise Exception.Create('Архив относится к другому модулю.');
           Tag:=Root.GetValue<string>('release'); Version:=Root.GetValue<string>('version');
         finally Root.Free; Zip.Free; end;

@@ -7,6 +7,7 @@ uses Winapi.Windows, Winapi.Messages, System.SysUtils;
 const WM_READER_FONTS_READY = WM_APP + $0541;
 
 function ReaderFontCachePath: string;
+function ReaderFontFamilyCacheRoot(const Family: string): string;
 function ReaderFontPrefix(const Family: string): string;
 function ReaderFontLanguage(const Family: string): string;
 function ReaderFontDownloadBytes(const Family: string): Int64;
@@ -33,11 +34,25 @@ var Gate: TCriticalSection; Wake: TEvent; Pending: TQueue<string>;
   Worker: TThread; NextCookie: Cardinal;
 
 function ReaderFontCachePath: string;
-var Base: string;
+var Base, OldRoot, OldFonts, NewRoot: string;
+  function PlainFolder(const Path: string): Boolean;
+  var Attr: DWORD;
+  begin
+    Attr:=GetFileAttributes(PChar(Path));
+    Result:=(Attr<>INVALID_FILE_ATTRIBUTES) and
+      (Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)=FILE_ATTRIBUTE_DIRECTORY);
+  end;
 begin
   Base:=GetEnvironmentVariable('LOCALAPPDATA');
   if Base='' then Base:=TPath.GetTempPath;
-  Result:=TPath.Combine(Base,'HomeLibRu\Fonts');
+  OldRoot:=TPath.Combine(Base,'HomeLibRu');
+  NewRoot:=TPath.Combine(Base,'HomeLibre');
+  Result:=TPath.Combine(NewRoot,'Fonts');
+  OldFonts:=TPath.Combine(OldRoot,'Fonts');
+  if DirectoryExists(Result) or not PlainFolder(OldRoot) or not PlainFolder(OldFonts) then Exit;
+  if GetFileAttributes(PChar(NewRoot))=INVALID_FILE_ATTRIBUTES then CreateDirectory(PChar(NewRoot),nil);
+  if PlainFolder(NewRoot) and MoveFileEx(PChar(OldFonts),PChar(Result),MOVEFILE_WRITE_THROUGH) then
+    RemoveDir(OldRoot);
 end;
 
 function ReaderFontPrefix(const Family: string): string;
@@ -50,16 +65,25 @@ begin
   Result:='';
 end;
 
-function ReaderFontFamilyCached(const Family: string): Boolean;
-var Prefix, Marker: string;
+function ReaderFontFamilyCacheRoot(const Family: string): string;
+var Prefix, Marker, Root, Canonical: string;
 begin
-  Result:=False; Prefix:=ReaderFontPrefix(Family); if Prefix='' then Exit;
-  Marker:=TPath.Combine(ReaderFontCachePath,Prefix.Replace('/',PathDelim)+'ready');
-  try
-    Result:=FileExists(Marker) and (TFile.GetSize(Marker)=Length(FONT_MANIFEST_SHA256)) and
-      (TFile.ReadAllText(Marker,TEncoding.ASCII)=FONT_MANIFEST_SHA256);
-  except Result:=False; end;
+  Result:=''; Prefix:=ReaderFontPrefix(Family); if Prefix='' then Exit;
+  Canonical:=ReaderFontCachePath;
+  for Root in [Canonical,TPath.Combine(ExtractFileDir(ExtractFileDir(Canonical)),'HomeLibRu\Fonts')] do
+  begin
+    Marker:=TPath.Combine(Root,Prefix.Replace('/',PathDelim)+'ready');
+    try
+      if FileExists(Marker) and (TFile.GetSize(Marker)=Length(FONT_MANIFEST_SHA256)) and
+        (TFile.ReadAllText(Marker,TEncoding.ASCII)=FONT_MANIFEST_SHA256) then Exit(Root);
+    except
+      // Try the other cache when a concurrent font download changes the marker.
+    end;
+  end;
 end;
+
+function ReaderFontFamilyCached(const Family: string): Boolean;
+begin Result:=ReaderFontFamilyCacheRoot(Family)<>''; end;
 
 function ReaderFontLanguage(const Family: string): string;
 const Scripts: array[0..20] of string = ('Armenian','Hebrew','Arabic','Syriac','Thaana',

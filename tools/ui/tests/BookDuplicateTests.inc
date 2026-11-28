@@ -125,7 +125,7 @@ end;
 
 procedure TestBookDuplicateSourcePreference;
 var C: IBookCollection; DB: TSQLiteDatabase; Plan: TBookDuplicatePlan;
-  CID, BaseID, Preferred, PersonalPreferred, ManualID, ManualGroup, BookmarkID, ThirdID, Calls: Integer;
+  CID, BaseID, Preferred, PersonalPreferred, ManualID, ManualGroup, BookmarkID, ThirdID, LowerTieWinner, Calls: Integer;
   Name, ReaderFile, Before: string; Failed: Boolean;
   BookmarkBook: TBookRecord; Ini: TMemIniFile;
   Dialog: TfrmBookDuplicates; ChoosePriority, MoveUp: TButton;
@@ -154,7 +154,7 @@ begin
     ManualID:=AddCopy('7',''); AddCopy('7','preferred');
     BookmarkID:=AddCopy('8',''); AddCopy('8','preferred');
     AddCopy('9',''); AddCopy('9','preferred'); ThirdID:=AddCopy('9','third');
-    AddCopy('10',''); AddCopy('10','preferred'); AddCopy('10','same-base');
+    AddCopy('10',''); LowerTieWinner:=AddCopy('10','preferred'); AddCopy('10','same-base');
   finally DB.Free; end;
   ReaderFile:=TPath.Combine(Settings.AppPath,'source-duplicate-reader\reader.ini');
   ForceDirectories(ExtractFilePath(ReaderFile));
@@ -188,8 +188,8 @@ begin
       'Canceled source preference changed choices or retained its cancellation callback');
     Require(Plan.SelectSource('Источник ''Б''')=3,'Source preference failed to restart after cancellation');
     Plan.ClearSelection;
-    Require(Plan.SelectSourcePriority(['Источник ''Б''','Base source'])=3,
-      'Ranked source selection accepted a group with an unranked source');
+    Require(Plan.SelectSourcePriority(['Источник ''Б''','Base source'])=4,
+      'Ranked source selection should allow tied lower sources and skip unranked copies');
     Plan.ClearSelection;
     Plan.Choose(ManualGroup,ManualID,True);
     Calls:=0; Failed:=False;
@@ -198,17 +198,18 @@ begin
     except on E: Exception do Failed:=True; end;
     Require(Failed and (Plan.SelectedCount=1) and not Assigned(SQLiteCancelCallback),
       'Canceling ranked selection changed manual choices or retained the cancellation callback');
-    Require(Plan.SelectSourcePriority(['Third source','Источник ''Б''','Base source'])=3,
-      'Ranked source selection did not add the safe triple and pairs');
-    Require((Plan.SelectedCount=4) and (Plan.SelectedRemovedCount=5) and (Length(Plan.Groups(0,50,True))=6),
+    Require(Plan.SelectSourcePriority(['Third source','Источник ''Б''','Base source'])=4,
+      'Ranked source selection did not add safe triples and pairs');
+    Require((Plan.SelectedCount=5) and (Plan.SelectedRemovedCount=7) and (Length(Plan.Groups(0,50,True))=5),
       'Ranked source selection or unmarked filter returned incorrect counts');
     for var Group in Plan.Groups(0,50) do
       if Group.Selected then
         Require((Group.KeepID=ThirdID) or (Group.KeepID=Preferred) or (Group.KeepID=PersonalPreferred) or
-          ((Group.ID=ManualGroup) and (Group.KeepID=ManualID)),'Ranked source selection kept the wrong copy');
+          (Group.KeepID=LowerTieWinner) or ((Group.ID=ManualGroup) and (Group.KeepID=ManualID)),
+          'Ranked source selection kept the wrong copy');
     for var Group in Plan.Groups(0,50) do
       if Group.KeepID=ThirdID then Plan.Choose(Group.ID,Group.KeepID,False);
-    Require(Plan.SelectSourcePriority(['Base source','Third source','Источник ''Б'''])=3,
+    Require(Plan.SelectSourcePriority(['Base source','Third source','Источник ''Б'''])=4,
       'Changing priority did not recalculate automatic choices and exclusions');
     var BaseSelected:=False;
     for var Group in Plan.Groups(0,50) do
@@ -217,7 +218,7 @@ begin
       if Group.KeepID=ThirdID then Require(not Group.Selected,'Explicitly unmarked group was selected again');
       Require(Group.KeepID<>PersonalPreferred,'A newly excluded automatic choice was left in place');
     end;
-    Require(BaseSelected and (Plan.SelectedCount=4) and (Plan.SelectedRemovedCount=4),
+    Require(BaseSelected and (Plan.SelectedCount=5) and (Plan.SelectedRemovedCount=6),
       'Changing priority did not keep the new first source and preserve manual marks');
     Require(THashSHA2.GetHashStringFromFile(Name)=Before,'Source selection modified the source catalog');
   finally Plan.Free; end;
@@ -589,6 +590,15 @@ begin
         PriorityFirst:='';
       end
       else Dialog.ModalResult:=mrCancel;
+      Exit;
+    end;
+    if Dialog.Name='DuplicateSelectionConfirmation' then
+    begin
+      Inc(Count);
+      var CancelButton:=TButton(Dialog.FindComponent('DuplicateCancelAction'));
+      DefaultNo:=CancelButton.Default and (Dialog.ActiveControl=CancelButton);
+      if Accept then TButton(Dialog.FindComponent('DuplicateConfirmAction')).Click
+      else CancelButton.Click;
       Exit;
     end;
     if Dialog.ClassName<>'TMessageForm' then Continue;

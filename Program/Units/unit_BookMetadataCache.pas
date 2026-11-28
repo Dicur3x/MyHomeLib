@@ -26,7 +26,7 @@ begin
     IntToStr(Attributes.ftLastWriteTime.dwHighDateTime)+':'+IntToStr(Attributes.ftLastWriteTime.dwLowDateTime);
   Ext := '.'+Book.GetFileType;
   if (Pos(' ',Ext)>0) or (Length(Ext)>11) then Ext := '.book';
-  Result := ExistingBookCacheFile(TPath.Combine(BookCachePath,'homelib-metadata-'+Copy(THashSHA2.GetHashString(Key),1,40)+Ext));
+  Result := ExistingBookCacheFile(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'metadata-'+Copy(THashSHA2.GetHashString(Key),1,40)+Ext));
 end;
 
 function CachedSource(const Book: TBookRecord; Writer: TBookCacheWrite = nil;

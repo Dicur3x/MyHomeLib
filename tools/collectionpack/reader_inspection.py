@@ -105,7 +105,7 @@ def inspect(root, runtime, platform, report_path, environment, timeout=600, reco
             assert sha(root / name) == sha(root / 'CollectionViewsTest.exe')
         shutil.copy2(source, root / name)
         binaries[name] = sha(source)
-    for name in ('HomeLibRuUpdater.exe', 'HomeLibReader-LICENSE.txt', 'NOTICE',
+    for name in ('HomeLibreUpdater.exe', 'HomeLibreReader-LICENSE.txt', 'NOTICE',
                  'tools/fonts/manifest.json'):
         source, target = runtime / name, root / name
         if target.exists():
@@ -185,7 +185,7 @@ def inspect(root, runtime, platform, report_path, environment, timeout=600, reco
         while app.poll() is None and time.monotonic() - started < timeout:
             if shutil.disk_usage('C:/').free < 8 * 1024**3:
                 raise OSError('Inspection stopped: keep at least 8 GiB free on the system drive')
-            for request_file in root.glob('**/HomeLibReader-session-*/request.json'):
+            for request_file in root.glob('**/HomeLibreReader-session-*/request.json'):
                 try:
                     request = json.loads(request_file.read_text('utf-8-sig'))
                     reply = json.loads(request_file.with_name('response.json').read_text('utf-8-sig'))

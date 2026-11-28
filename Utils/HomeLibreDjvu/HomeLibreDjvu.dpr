@@ -1,4 +1,4 @@
-﻿program HomeLibDjvu;
+﻿program HomeLibreDjvu;
 
 {$APPTYPE CONSOLE}
 

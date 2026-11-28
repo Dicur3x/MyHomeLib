@@ -5,9 +5,10 @@
 {$R '..\..\..\Program\lang.res'}
 
 uses NativeRegressionGuard, Winapi.PsAPI, System.SysUtils, System.Classes, System.IOUtils,
-  System.JSON, System.RegularExpressions, System.Win.ComObj, System.Variants, System.Diagnostics, System.Character, System.Math, System.StrUtils, System.Hash, System.IniFiles, System.SyncObjs, System.NetEncoding, System.Zip, System.Generics.Collections, Winapi.Windows, Winapi.Messages, Winapi.ActiveX, Winapi.RichEdit,
+  System.JSON, System.RegularExpressions, System.Win.ComObj, System.Variants, System.Diagnostics, System.Character, System.Math, System.StrUtils, System.Hash, System.IniFiles, System.SyncObjs, System.NetEncoding, System.Zip, System.Generics.Collections, Winapi.Windows, Winapi.Messages, Winapi.ActiveX, Winapi.RichEdit, Winapi.CommCtrl,
   Vcl.Themes, Vcl.ExtCtrls, Vcl.Menus, Vcl.ComCtrls, Vcl.Clipbrd, Vcl.Forms, Vcl.Controls, Vcl.StdCtrls, Vcl.Graphics, System.Types, unit_ReaderDocument, unit_ReaderPDF, unit_ReaderCSS, unit_ReaderAnnotations, frm_BuiltinReader,
-  unit_ReaderFonts, unit_ReaderFontDownloads, unit_ReaderFormats, unit_ReaderRaster, unit_ReaderDOC, unit_ReaderRTF, unit_ReaderPageSelection, unit_ReaderRichEdit, unit_ReaderLookup, unit_ReaderBookSkin, unit_ReaderPalette, unit_ReaderOffice, unit_Globals, unit_ReaderCache, unit_BookCache, dm_user, unit_MHLTheme, unit_MHLExternalTools, unit_ReaderPDFAsync;
+  unit_ReaderFonts, unit_ReaderFontDownloads, unit_ReaderFormats, unit_ReaderRaster, unit_ReaderDOC, unit_ReaderRTF, unit_ReaderPageSelection, unit_ReaderRichEdit, unit_ReaderLookup, unit_ReaderBookSkin, unit_ReaderPalette, unit_ReaderOffice, unit_Globals, unit_ReaderCache, unit_BookCache, dm_user, unit_MHLTheme, unit_MHLExternalTools, unit_ReaderPDFAsync,
+  BookInfoPanel, unit_BookInfoPreview, Vcl.Imaging.pngimage;
 
 type
   TReaderRegressionExceptionHandler = class
@@ -1226,6 +1227,448 @@ begin
     Require(Document.PlainText.TrimRight([#13])='Visible prose.','HTML CSS or script content leaks into reading text');
   finally Document.Free; end;
   Writeln('PASS FB2 named styles preserve exact Unicode prose and separating whitespace while HTML CSS and scripts stay hidden');
+end;
+
+procedure AuditSplitFB2Chapter;
+const FileName='split-chapter.fb2';
+var Document: TReaderDocument; Reader: TfrmBuiltinReader; Before: string; Found: Boolean;
+begin
+  TFile.WriteAllText(FileName,'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body>'+
+    '<section><title>'+sLineBreak+'<p>Глава III. Целый заголовок</p></title><p>Начало.</p></section>'+
+    '<section id="split"><title>'+sLineBreak+'<p>Глава</p>'+sLineBreak+'</title>'+sLineBreak+
+    '<p>IV</p>'+sLineBreak+'<p>. Полный заголовок</p><p><strong>Эпиграф.</strong></p><p>Основной текст.</p></section>'+
+    '<section><title><p>Глава</p></title><p id="roman">VI</p><p>. Обычный текст.</p></section>'+
+    '</body></FictionBook>',TEncoding.UTF8);
+  Before:=THashSHA2.GetHashStringFromFile(FileName);
+  Document:=TReaderDocument.Create;
+  try
+    Document.Load(FileName);
+    Require((Length(Document.Chapters)=3) and (Document.Chapters[0].Title='Глава III. Целый заголовок') and
+      (Document.Chapters[1].Title='Глава IV. Полный заголовок') and (Document.Chapters[2].Title='Глава'),
+      'Split chapter navigation or original headings changed');
+    Require(TRegEx.Replace(Document.PlainText,'[ \t]*\r(?:[ \t]*\r)*',#13)
+      .Contains('Глава IV. Полный заголовок'+#13+'Эпиграф.'+#13+'Основной текст.'),
+      'The heading, epigraph and prose were not laid out as separate paragraphs');
+    Require(Document.PlainText.Contains('VI'+#13+'. Обычный текст.'),'Paragraphs with anchors must be preserved');
+    if ParamCount>1 then
+    begin
+      Document.Load(ParamStr(2));
+      for var Caption in TArray<string>.Create('Глава III. Продолжение поиска','Глава IV. Доказательность идеи о смысле') do
+      begin
+        Found:=False;
+        for var Chapter in Document.Chapters do
+          if Chapter.Title=Caption then begin Found:=True; Break; end;
+        Require(Found and Document.PlainText.Contains(Caption),'Reported chapter remained fragmented: '+Caption);
+      end;
+    end;
+    Reader:=TfrmBuiltinReader.Create(nil);
+    try
+      Reader.Show; Reader.OpenBook(FileName,FileName,FileName,'split-chapter.ini','pdfium.dll'); WaitReady(Reader);
+      Require(Reader.ChapterTitle(1).Contains('Глава IV. Полный заголовок'),'Reader selector does not show full chapter');
+    finally Reader.Free; end;
+    Require(THashSHA2.GetHashStringFromFile(FileName)=Before,'Reader changed the source FB2');
+  finally Document.Free; end;
+  Writeln('PASS split FB2 chapter title backed by source markup is restored in text and navigation');
+end;
+
+procedure AuditPictureZoom;
+const FileName='zoom-picture.fb2'; Ink=TColor($005CBD10);
+var Reader: TfrmBuiltinReader; Bitmap: TBitmap; Stream: TMemoryStream; Bytes: TBytes;
+  Surface: TWinControl; Bounds: TRect; Start: Integer;
+  procedure PressCtrl(Active: TWinControl; Key: Word; ShiftPressed: Boolean = False);
+  var Previous, Keys: TKeyboardState;
+  begin
+    Win32Check(GetKeyboardState(Previous));
+    Keys:=Previous;
+    Keys[VK_CONTROL]:=$80; Keys[VK_LCONTROL]:=$80;
+    Keys[VK_SHIFT]:=Ord(ShiftPressed)*$80;
+    Win32Check(SetKeyboardState(Keys));
+    try
+      if SendMessage(Active.Handle,CN_KEYDOWN,Key,1)=0 then
+        SendMessage(Active.Handle,WM_KEYDOWN,Key,1);
+    finally Win32Check(SetKeyboardState(Previous)); end;
+  end;
+  procedure VerifyClick(At: TPoint);
+  var Overlay: TPanel; LabelControl: TLabel; Picture: TWinControl; Vertical, Horizontal: TScrollBar;
+    Initial, Larger, Scroll, FontSize: Integer; Key: Word; PicturePosition: TRect;
+    function Scale: Integer;
+    begin Result:=StrToInt(string(LabelControl.Caption).TrimRight(['%'])); end;
+    procedure VerifyPaintDuringDrag;
+    var Before, After: TBitmap; Compared, Matching, X, Y, DX, DY: Integer;
+      procedure Capture(Frame: TBitmap);
+      var DC: HDC;
+      begin
+        RedrawWindow(Picture.Handle,nil,0,RDW_INVALIDATE or RDW_UPDATENOW);
+        Frame.SetSize(Picture.ClientWidth,Picture.ClientHeight);
+        DC:=GetDC(Picture.Handle);
+        Win32Check(DC<>0);
+        try Win32Check(BitBlt(Frame.Canvas.Handle,0,0,Frame.Width,Frame.Height,DC,0,0,SRCCOPY));
+        finally ReleaseDC(Picture.Handle,DC); end;
+      end;
+    begin
+      Before:=TBitmap.Create; After:=TBitmap.Create;
+      try
+        Capture(Before);
+        Picture.Perform(WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(180,180));
+        Picture.Perform(WM_MOUSEMOVE,MK_LBUTTON,MakeLParam(140,140));
+        DX:=Horizontal.Position; DY:=Vertical.Position;
+        Capture(After);
+        Matching:=0; Compared:=0;
+        for Y:=4 to (After.Height-DY-5) div 7 do
+          for X:=4 to (After.Width-DX-5) div 11 do
+          begin
+            Inc(Compared);
+            if After.Canvas.Pixels[X*11,Y*7]=Before.Canvas.Pixels[X*11+DX,Y*7+DY] then Inc(Matching);
+          end;
+        Require((Compared>100) and (Matching*100>=Compared*99),
+          Format('Native drag painted displaced scan bands (%d/%d matching pixels)',[Matching,Compared]));
+      finally After.Free; Before.Free; end;
+    end;
+  begin
+    Start:=Reader.TextPosition;
+    SendMessage(Surface.Handle,WM_MOUSEMOVE,0,MakeLParam(At.X,At.Y));
+    Require(Surface.Hint.Contains('Открыть иллюстрацию'),Format('No picture hit at %d,%d',[At.X,At.Y]));
+    SendMessage(Surface.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(At.X,At.Y));
+    SendMessage(Surface.Handle,WM_LBUTTONUP,0,MakeLParam(At.X,At.Y));
+    Application.ProcessMessages;
+    Overlay:=Reader.FindComponent('ReaderPictureViewer') as TPanel;
+    Require(Assigned(Overlay) and (Overlay.Parent=Surface),'The picture did not open inside the reading surface. '+Reader.ReaderStatus.Caption);
+    LabelControl:=Overlay.FindComponent('ReaderPictureScale') as TLabel;
+    Initial:=Scale;
+    FontSize:=Reader.ReaderFontSize;
+    (Overlay.FindComponent('ReaderPictureLarger') as TButton).Click;
+    Larger:=Scale;
+    Require(Larger>Initial,'Picture zoom-in did not increase the shown scale');
+    (Overlay.FindComponent('ReaderPictureSmaller') as TButton).Click;
+    Require(Scale<Larger,'Picture zoom-out did not decrease the shown scale');
+    PressCtrl(Overlay,VK_OEM_PLUS,True); Larger:=Scale;
+    Require(Larger>Initial,'Ctrl+Shift+= on the main keyboard did not zoom in');
+    PressCtrl(Overlay,VK_OEM_MINUS);
+    Require(Scale<Larger,'Ctrl+- on the main keyboard did not zoom out');
+    PressCtrl(Overlay,VK_ADD); Larger:=Scale;
+    PressCtrl(Overlay,VK_SUBTRACT);
+    Require((Scale<Larger) and (Reader.ReaderFontSize=FontSize),'Ctrl+keypad zoom changed the book font or was intercepted');
+    Vertical:=Overlay.FindComponent('ReaderPictureVerticalScroll') as TScrollBar;
+    Horizontal:=Overlay.FindComponent('ReaderPictureHorizontalScroll') as TScrollBar;
+    for var I:=1 to 7 do (Overlay.FindComponent('ReaderPictureLarger') as TButton).Click;
+    Vertical.Position:=0; Horizontal.Position:=0;
+    Scroll:=Vertical.Position;
+    Key:=VK_DOWN; Reader.OnKeyDown(Reader,Key,[]);
+    Require(Vertical.Position>Scroll,'Cannot pan the magnified picture');
+    Vertical.Position:=0;
+    Picture:=Overlay.FindComponent('ReaderPictureSurface') as TWinControl;
+    PicturePosition:=Picture.BoundsRect;
+    VerifyPaintDuringDrag;
+    Picture.Perform(WM_MOUSEMOVE,MK_LBUTTON,MakeLParam(90,100));
+    Picture.Perform(WM_LBUTTONUP,0,MakeLParam(90,100));
+    Require((Vertical.Position=Min(80,Vertical.Max)) and (Horizontal.Position=Min(90,Horizontal.Max)) and
+      EqualRect(Picture.BoundsRect,PicturePosition),'Dragging moved the paint surface instead of scrolling the original image');
+    (Overlay.FindComponent('ReaderPictureReset') as TButton).Click;
+    Require((Scale=Initial) and (Vertical.Position=0) and (Horizontal.Position=0),'Picture reset did not restore the fitted zoom');
+    Key:=VK_ESCAPE; Reader.OnKeyDown(Reader,Key,[]);
+    Require(not Assigned(Reader.FindComponent('ReaderPictureViewer')),'Escape did not close the picture');
+    Require(Reader.TextPosition=Start,'Closing the picture changed the reading position');
+    PressCtrl(Surface,VK_OEM_PLUS,True);
+    Require(Reader.ReaderFontSize=FontSize+1,'Ctrl+plus did not return to text zoom after closing the picture');
+    PressCtrl(Surface,VK_OEM_MINUS);
+  end;
+begin
+  Bitmap:=TBitmap.Create; Stream:=TMemoryStream.Create; Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Bitmap.PixelFormat:=pf24bit; Bitmap.SetSize(260,210);
+    Bitmap.Canvas.Brush.Color:=Ink; Bitmap.Canvas.FillRect(Rect(0,0,260,210));
+    for var Y:=0 to 8 do
+      for var X:=0 to 10 do
+        if Odd(X+Y) then
+        begin
+          Bitmap.Canvas.Brush.Color:=RGB(215,230,240);
+          Bitmap.Canvas.FillRect(Rect(X*24,Y*24,X*24+24,Y*24+24));
+        end;
+    var PNG:=Vcl.Imaging.pngimage.TPngImage.Create;
+    try PNG.Assign(Bitmap); PNG.SaveToStream(Stream); finally PNG.Free; end;
+    SetLength(Bytes,Stream.Size);
+    Stream.Position:=0; Stream.ReadBuffer(Bytes[0],Length(Bytes));
+    TFile.WriteAllText(FileName,'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '+
+      'xmlns:l="http://www.w3.org/1999/xlink"><body><section><p>Текст перед иллюстрацией.</p>'+
+      '<image l:href="#image"/><p>Текст после иллюстрации.</p></section></body>'+
+      '<binary id="image" content-type="image/png">'+TNetEncoding.Base64.EncodeBytesToString(Bytes)+'</binary></FictionBook>',TEncoding.UTF8);
+    Reader.SetBounds(30,30,1000,820); Reader.Show;
+    Reader.OpenBook(FileName,FileName,FileName,'zoom-picture.ini',''); WaitReady(Reader);
+    Require((Reader.ChapterCount=0) and ((Reader.FindComponent('ReaderContentsRow') as TPanel).Caption=''),
+      'The navigation row displays an internal component name in a book without chapters');
+    Reader.SetPageAppearance(rpaFlat);
+    Surface:=Reader.ReadingSurface;
+    for var Layout in [rplSingle,rplDouble,rplContinuous] do
+    begin
+      Reader.SetPageLayout(Layout);
+      var Positions:=ReaderPicturePositions(ReaderFormattingBuffer(Reader));
+      Require(Length(Positions)=1,'Fixture picture missing from the Reader layout');
+      Reader.GoToPosition(Positions[0]);
+      Bitmap.SetSize(Surface.ClientWidth,Surface.ClientHeight);
+      Surface.PaintTo(Bitmap.Canvas.Handle,0,0);
+      Bounds:=Rect(Bitmap.Width,Bitmap.Height,0,0);
+      for var Y:=0 to (Bitmap.Height-1) div 4 do
+        for var X:=0 to (Bitmap.Width-1) div 4 do
+          if ColorToRGB(Bitmap.Canvas.Pixels[X*4,Y*4])=Ink then
+          begin
+            Bounds.Left:=Min(Bounds.Left,X*4); Bounds.Top:=Min(Bounds.Top,Y*4);
+            Bounds.Right:=Max(Bounds.Right,X*4+1); Bounds.Bottom:=Max(Bounds.Bottom,Y*4+1);
+          end;
+      if Bounds.IsEmpty then Bitmap.SaveToFile(Format('zoom-fixture-layout-%d.bmp',[Ord(Layout)]));
+      Require(not Bounds.IsEmpty,Format('Visible illustration missing in layout %d (%d source pictures)',[Ord(Layout),Reader.PictureCount]));
+      VerifyClick(Bounds.CenterPoint);
+    end;
+    if ParamCount>1 then
+    begin
+      FreeAndNil(Reader);
+      Reader:=TfrmBuiltinReader.Create(nil); Reader.Show;
+      Reader.OpenBook(ParamStr(2),'Reported scan','reported-scan','zoom-picture.ini',''); WaitReady(Reader);
+      Reader.SetPageLayout(rplSingle); Reader.SetPageAppearance(rpaFlat); Surface:=Reader.ReadingSurface;
+      var Positions:=ReaderPicturePositions(ReaderFormattingBuffer(Reader));
+      Require(Length(Positions)>=2,Format('Only %d of %d pictures in the reported layout',[Length(Positions),Reader.PictureCount]));
+      if ParamStr(3)='last-picture' then
+      begin
+        Reader.GoToPosition(Positions[High(Positions)]);
+        var Hit:=Point(Surface.ClientWidth div 2,Surface.ClientHeight div 2);
+        SendMessage(Surface.Handle,WM_MOUSEMOVE,0,MakeLParam(Hit.X,Hit.Y));
+        if not Surface.Hint.Contains('Открыть иллюстрацию') then
+          for var Y:=1 to 9 do
+          begin
+            Hit.Y:=Surface.ClientHeight*Y div 10;
+            SendMessage(Surface.Handle,WM_MOUSEMOVE,0,MakeLParam(Hit.X,Hit.Y));
+            if Surface.Hint.Contains('Открыть иллюстрацию') then Break;
+          end;
+        VerifyClick(Hit);
+      end
+      else
+      begin
+        Reader.GoToPosition(Positions[High(Positions)-1]);
+        Bitmap.SetSize(Surface.ClientWidth,Surface.ClientHeight);
+        Surface.PaintTo(Bitmap.Canvas.Handle,0,0);
+        Bitmap.SaveToFile('reported-scan-view.bmp');
+        if ParamCount=4 then VerifyClick(Point(StrToInt(ParamStr(3)),StrToInt(ParamStr(4))));
+      end;
+    end;
+  finally Reader.Free; Stream.Free; Bitmap.Free; end;
+  Writeln('PASS visible pictures open in single, spread and continuous layouts, with independent zoom, reset and reading position');
+end;
+
+procedure AuditReaderFormatsScrollbar;
+var Reader: TfrmBuiltinReader; Dialog: TForm; Memo: TReaderPaletteMemo;
+  Info: TScrollBarInfo; Bounds: TRect; DC: HDC; First, SampleX, SampleY: Integer;
+begin
+  Reader:=TfrmBuiltinReader.Create(nil);
+  Dialog:=TForm.CreateNew(nil);
+  try
+    Dialog.SetBounds(20,20,440,300);
+    Memo:=TReaderPaletteMemo.Create(Dialog);
+    Memo.Parent:=Dialog; Memo.Align:=alClient; Memo.ReadOnly:=True;
+    Memo.ScrollBars:=ssVertical; Memo.BorderStyle:=bsNone;
+    for var I:=1 to 70 do Memo.Lines.Add('A scrollable line '+IntToStr(I));
+    Dialog.Show;
+    for var Theme in [0,4,5] do
+    begin
+      Reader.SetTheme(Theme); Reader.ApplyWindowPalette(Dialog);
+      Application.ProcessMessages;
+      Memo.Perform(WM_NCPAINT,1,0);
+      Info:=Default(TScrollBarInfo); Info.cbSize:=SizeOf(Info);
+      Win32Check(GetScrollBarInfo(Memo.Handle,Longint(OBJID_VSCROLL),Info));
+      Win32Check(GetWindowRect(Memo.Handle,Bounds));
+      SampleX:=Info.rcScrollBar.Left-Bounds.Left+1;
+      SampleY:=Info.rcScrollBar.Top-Bounds.Top+Info.dxyLineButton+1;
+      DC:=GetWindowDC(Memo.Handle);
+      Win32Check(DC<>0);
+      try
+        Require(GetPixel(DC,SampleX,SampleY)=ColorToRGB(ReaderBlendColor(Memo.Color,Memo.Font.Color,17)),
+          'The formats scrollbar track does not use the reading palette');
+      finally ReleaseDC(Memo.Handle,DC); end;
+      First:=Memo.Perform(EM_GETFIRSTVISIBLELINE,0,0);
+      Memo.Perform(WM_VSCROLL,SB_PAGEDOWN,0);
+      Require(Memo.Perform(EM_GETFIRSTVISIBLELINE,0,0)>First,'The themed formats scrollbar cannot scroll');
+    end;
+  finally Dialog.Free; Reader.Free; end;
+  Writeln('PASS native formats scrollbar follows paper and both dark reading palettes');
+end;
+
+procedure AuditFlatFB2Outline;
+var Document: TReaderDocument; Reader: TfrmBuiltinReader; FoundInitial: Boolean; DatePosition, PartCount: Integer;
+begin
+  Document:=TReaderDocument.Create; Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Document.Load(ParamStr(2));
+    PartCount:=0;
+    for var Chapter in Document.Chapters do
+    begin
+      Require(not MatchText(Chapter.Title,['I','II','III','IV','V','VI']),
+        'A standalone part number still occupies a separate chapter');
+      if Chapter.Title='II. СИТУАЦИЯ ВО ФРАНЦИИ' then
+      begin
+        Inc(PartCount);
+        Require((Chapter.Depth=0) and
+          (Copy(Document.PlainText,Chapter.Position+1,Length(Chapter.Title))=Chapter.Title),
+          'The merged chapter does not point to the heading in the reading text');
+      end;
+      if Chapter.Title='I. ФЕВРАЛЬСКИЕ СОБЫТИЯ ИЛИ КАЧЕЛИ' then Require(Chapter.Depth=1,'Roman chapter is flat');
+      if Chapter.Title='1. Два типа правых' then Require(Chapter.Depth=2,'Numbered subchapter is flat');
+    end;
+    Require(PartCount=1,'The original roman part and title were not combined exactly once');
+    var DateMatch:=TRegEx.Match(Document.PlainText,'12 февраля[^\r]{1,12}очень важный факт');
+    DatePosition:=DateMatch.Index-1;
+    FoundInitial:=False;
+    for var Style in Document.Styles do
+      if (Style.Kind in [rbInitial,rbParagraphInitial]) and (Style.Start=DatePosition) and (Style.Count=1) then FoundInitial:=True;
+    Require(DateMatch.Success and FoundInitial,
+      Format('The initial style did not stay on the first digit in the original date (match %s, offset %d)',
+        [BoolToStr(DateMatch.Success,True),DatePosition]));
+
+    Reader.Show; Reader.OpenBook(ParamStr(2),'Reported outline','reported-outline','outline.ini',''); WaitReady(Reader);
+    for var Theme in [0,4,5] do
+    begin
+      Reader.SetTheme(Theme);
+      QueueReaderDialog(
+        procedure
+        var Dialog: TForm; Tree: TTreeView; PartNode, ChapterNode, SubchapterNode, First: TTreeNode;
+          Info: TScrollBarInfo; Bounds: TRect; DC: HDC;
+        begin
+          Dialog:=Screen.ActiveForm; Tree:=nil;
+          for var Item in Dialog do if Item is TTreeView then Tree:=TTreeView(Item);
+          Require(Assigned(Tree),'The actual contents dialog does not have its outline');
+          Dialog.ClientHeight:=400;
+          PartNode:=nil; ChapterNode:=nil; SubchapterNode:=nil;
+          for var Node in Tree.Items do
+          begin
+            if Node.Text='II. СИТУАЦИЯ ВО ФРАНЦИИ' then PartNode:=Node;
+            if Node.Text='I. ФЕВРАЛЬСКИЕ СОБЫТИЯ ИЛИ КАЧЕЛИ' then ChapterNode:=Node;
+            if Node.Text='1. Два типа правых' then SubchapterNode:=Node;
+          end;
+          Require(Assigned(PartNode) and Assigned(ChapterNode) and Assigned(SubchapterNode) and
+            (ChapterNode.Parent=PartNode) and (SubchapterNode.Parent=ChapterNode),'Tree lost the recovered hierarchy');
+          PartNode.Expand(True); PartNode.MakeVisible; SubchapterNode.MakeVisible;
+          Require(SubchapterNode.DisplayRect(True).Left>ChapterNode.DisplayRect(True).Left,
+            'Contents did not indent the subchapter text');
+          Tree.Perform(WM_NCPAINT,1,0);
+          Info:=Default(TScrollBarInfo); Info.cbSize:=SizeOf(Info);
+          Win32Check(GetScrollBarInfo(Tree.Handle,Longint(OBJID_VSCROLL),Info));
+          Win32Check(GetWindowRect(Tree.Handle,Bounds));
+          DC:=GetWindowDC(Tree.Handle); Win32Check(DC<>0);
+          try
+            Require(GetPixel(DC,Info.rcScrollBar.Left-Bounds.Left+1,
+              Info.rcScrollBar.Top-Bounds.Top+Info.dxyLineButton+1)=
+              ColorToRGB(ReaderBlendColor(Tree.Color,Tree.Font.Color,17)),
+              'The contents scrollbar still uses the system background');
+          finally ReleaseDC(Tree.Handle,DC); end;
+          First:=Tree.TopItem;
+          Tree.Perform(WM_VSCROLL,SB_PAGEDOWN,0);
+          Require(Tree.TopItem<>First,'The contents scrollbar does not scroll the chapter tree');
+          Tree.Selected:=PartNode; Dialog.ModalResult:=mrOk;
+        end);
+      (Reader.FindComponent('ReaderContents') as TButton).Click;
+      Require(Reader.PageText.Contains('СИТУАЦИЯ ВО ФРАНЦИИ'),'The merged chapter did not navigate to its title');
+    end;
+  finally Reader.Free; Document.Free; end;
+  Writeln('PASS original split FB2 headings, readable hierarchy, themed contents scrolling and first digit styling');
+end;
+
+procedure AuditInlinePageJump;
+const FileName='inline-page-jump.txt';
+var Reader: TfrmBuiltinReader; Text: TStringList; Edit: TEdit; Total: TLabel; Panel: TPanel;
+  OriginalCount, NextCount: Integer; Key: Word;
+  function WaitForTotal: Integer;
+  var Deadline: UInt64;
+  begin
+    Deadline:=GetTickCount64+15000;
+    while not Reader.GlobalPaginationReady and (GetTickCount64<Deadline) do
+    begin Application.ProcessMessages; CheckSynchronize(5); end;
+    Require(Reader.GlobalPaginationReady and string(Total.Caption).StartsWith('из '),
+      'Inline page count is missing');
+    Result:=StrToInt(Copy(Total.Caption,4,MaxInt));
+  end;
+begin
+  Text:=TStringList.Create; Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    for var I:=1 to 260 do Text.Add(Format('Строка %d. Нумерация текста в текущем оформлении.',[I]));
+    Text.SaveToFile(FileName,TEncoding.UTF8);
+    Reader.Show; Reader.OpenBook(FileName,FileName,FileName,'page-jump.ini',''); WaitReady(Reader);
+    Reader.SetBounds(30,30,1100,780); Reader.SetPageLayout(rplSingle);
+    (Reader.FindComponent('ReaderContents') as TButton).Click;
+    Panel:=Reader.FindComponent('ReaderPageJumpPanel') as TPanel;
+    Edit:=Reader.FindComponent('ReaderPageNumber') as TEdit;
+    Total:=Reader.FindComponent('ReaderPageTotal') as TLabel;
+    Require(Panel.Visible and Edit.Focused,'Page number does not receive focus in the navigation row');
+    OriginalCount:=WaitForTotal;
+    Require(OriginalCount>=3,'Page counting fixture is too short');
+    Edit.Text:='99999';
+    if Edit.Perform(CN_KEYDOWN,VK_RETURN,1)=0 then Edit.Perform(WM_KEYDOWN,VK_RETURN,1);
+    Require(string(Total.Caption).StartsWith('От 1 до ') and (Reader.TextPosition=0),
+      'Invalid page did not keep the reading position and show the allowed range');
+    Edit.Text:='2';
+    if Edit.Perform(CN_KEYDOWN,VK_RETURN,1)=0 then Edit.Perform(WM_KEYDOWN,VK_RETURN,1);
+    Require((Reader.GlobalPageAt(Reader.TextPosition)=2) and Panel.Visible,'Enter did not jump to the requested page');
+    Reader.ChangeSize(8);
+    NextCount:=WaitForTotal;
+    Require(NextCount>OriginalCount,'Page total was not recalculated after changing the font size');
+    Reader.SetPageLayout(rplDouble);
+    Require((Reader.VisiblePageCount=2) and (WaitForTotal>=3),'Spread did not count separate visible pages');
+    Edit.Text:='2'; (Reader.FindComponent('ReaderPageJumpApply') as TButton).Click;
+    Require(Reader.GlobalPageAt(Reader.TextPosition)=2,'Jump missed the second page of the spread');
+    Key:=VK_ESCAPE; Reader.OnKeyDown(Reader,Key,[]);
+    Require(not Panel.Visible and (Reader.FindComponent('ReaderContents') as TButton).Visible,
+      'Escape did not restore the navigation command');
+  finally Reader.Free; Text.Free; end;
+  Writeln('PASS inline page jump, validation and recalculated page totals in single and spread layouts');
+end;
+
+procedure AuditPersistentFootnotePreference;
+const FileName='notes-preference.txt'; Profile='notes-preference.ini';
+var Primary, Earlier, Reopened: TfrmBuiltinReader;
+  procedure OpenSample(Reader: TfrmBuiltinReader; const Identity: string);
+  begin
+    Reader.Show; Reader.OpenBook(FileName,FileName,Identity,Profile,''); WaitReady(Reader);
+  end;
+begin
+  TFile.WriteAllText(FileName,'A reading preference fixture.',TEncoding.UTF8);
+  Primary:=TfrmBuiltinReader.Create(nil); Earlier:=TfrmBuiltinReader.Create(nil);
+  Reopened:=TfrmBuiltinReader.Create(nil);
+  try
+    OpenSample(Earlier,'earlier'); Require(Earlier.ShowFootnotes,'Footnotes should start enabled for a new profile');
+    OpenSample(Primary,'edited'); Primary.SetShowFootnotes(False);
+    OpenSample(Reopened,'reopened'); Require(not Reopened.ShowFootnotes,'Footnote change was not persisted until close');
+    Earlier.Close;
+    var Ini:=TMemIniFile.Create(Profile,TEncoding.UTF8);
+    try Require(not Ini.ReadBool('Reader','ShowFootnotes',True),'An older reading window rewrote the footnote preference');
+    finally Ini.Free; end;
+    Reopened.SetShowFootnotes(True);
+    Primary.Close;
+    Ini:=TMemIniFile.Create(Profile,TEncoding.UTF8);
+    try Require(Ini.ReadBool('Reader','ShowFootnotes',False),'The later explicit selection was lost');
+    finally Ini.Free; end;
+  finally Reopened.Free; Earlier.Free; Primary.Free; end;
+  Writeln('PASS lower footnote display is saved immediately and survives closing a stale reading window');
+end;
+
+procedure AuditSplitFB2Preview;
+var Host: TForm; Panel: TInfoPanel; Preview: TBookInfoPreview; Image: TImage;
+  Book: TBookRecord; Limit: UInt64;
+begin
+  Application.CreateForm(TDMUser,DMUser);
+  Host:=TForm.CreateNew(nil);
+  try
+    DMUser.Init;
+    Panel:=TInfoPanel.Create(Host); Panel.Parent:=Host; Panel.Align:=alClient; Host.Show;
+    Preview:=TBookInfoPreview.CreateFor(Host,Panel);
+    Image:=nil;
+    for var I:=0 to Panel.ControlCount-1 do if Panel.Controls[I] is TImage then Image:=TImage(Panel.Controls[I]);
+    Require(Assigned(Image),'No cover preview control');
+    Book:=Default(TBookRecord); Book.CollectionRoot:=IncludeTrailingPathDelimiter(ParamStr(2));
+    Book.Folder:='fb2-393000-395999.7z'; Book.FileName:='394376'; Book.FileExt:='.fb2';
+    Preview.Load(Book,True,False,False); Limit:=GetTickCount64+20000;
+    while Preview.Busy and (GetTickCount64<Limit) do
+    begin Application.ProcessMessages; CheckSynchronize(5); Sleep(5); end;
+    Require(not Preview.Busy and Assigned(Image.Picture.Graphic),'Missing FLibrary preview. '+Panel.PreviewStatusText);
+    Require(ContainsText(Panel.PreviewStatusText,'Иллюстрация с первой страницы') and
+      (Image.Picture.Width=170) and (Image.Picture.Height=48),'Expected the first restored illustration. '+Panel.PreviewStatusText);
+  finally Host.Free; DMUser.Free; DMUser:=nil; end;
+  Writeln('PASS FLibrary preview restores the first-page image from the reported FB2 sidecar');
 end;
 
 procedure AuditHeadingLevels;
@@ -2797,6 +3240,103 @@ begin
   Writeln('PASS five real EPUB books keep headings, local styles, images and exact Unicode text through opening, page turns, search, wheel and themes');
 end;
 
+procedure AuditReportedEpub;
+var Reader: TfrmBuiltinReader; Doc: TReaderDocument; Buffer: TRichEdit;
+  Position, First, Last: Integer; Content: string;
+  Character: TCharFormat2; Selection: TCharRange;
+begin
+  Doc:=TReaderDocument.Create; Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Doc.Load(ParamStr(2)); Content:=Doc.PlainText;
+    First:=Content.IndexOf('loving companion');
+    Last:=Content.IndexOf('The book is dedicated to her.',First)+Length('The book is dedicated to her.');
+    Require(Doc.HasTables and (First>=0) and (Last>First),'Missing reported contents table or prose');
+    Reader.SetBounds(30,30,2470,1250); Reader.Show;
+    Reader.OpenBook(ParamStr(2),'EPUB regression','epub-regression','epub-regression.ini','',nil,0);
+    WaitReady(Reader); Reader.SetBounds(30,30,2470,1250);
+    Reader.SetPageLayout(rplDouble); Reader.SetInitialsMode(rimParagraph);
+    Reader.GoToPosition(First-50); Reader.FindText('Beyond the Blockbuster');
+    Buffer:=nil;
+    for var I:=0 to Reader.ComponentCount-1 do
+    begin
+      var C:=Reader.Components[I];
+      if (C is TRichEdit) and not TRichEdit(C).WordWrap then Buffer:=TRichEdit(C);
+    end;
+    Require(Assigned(Buffer),'Missing native formatting buffer');
+    Require((Reader.VisiblePageCount=2) and ContainsText(Reader.PageText,'loving companion'),
+      'The reported prose is not visible in the spread');
+    for Position:=First to Last-1 do
+    begin
+      if not TCharacter.IsLetter(Content[Position+1]) then Continue;
+      Selection.cpMin:=Position; Selection.cpMax:=Position+1;
+      SendMessage(Buffer.Handle,EM_EXSETSEL,0,LPARAM(@Selection));
+      Character:=Default(TCharFormat2); Character.cbSize:=SizeOf(Character);
+      SendMessage(Buffer.Handle,EM_GETCHARFORMAT,SCF_SELECTION,LPARAM(@Character));
+      Require(Character.yHeight=Reader.ReaderFontSize*20,'Unexpected font size within body prose at '+IntToStr(Position));
+    end;
+    Reader.Close;
+  finally Reader.Free; Doc.Free; end;
+  Writeln('PASS the reported EPUB keeps its table and regular body typography in spread view');
+end;
+
+procedure AuditReportedCovers;
+var Reader: TfrmBuiltinReader; Doc: TReaderDocument; Host: TForm; Panel: TInfoPanel;
+  Preview: TBookInfoPreview; Image: TImage; Book: TBookRecord;
+  Bitmap: TBitmap; Bounds: TRect; BaseColor: TColor; Limit: UInt64;
+begin
+  Application.CreateForm(TDMUser,DMUser); DMUser.Init;
+  try
+    for var ID in TArray<string>.Create('505651','505129') do
+    begin
+      Doc:=TReaderDocument.Create; Reader:=TfrmBuiltinReader.Create(nil); Bitmap:=TBitmap.Create;
+      try
+        Doc.Load(ID+'.epub'); Require(Doc.OpeningCoverEnd>0,'Opening cover not recognized: '+ID);
+        Reader.SetBounds(30,30,1200,1050); Reader.Show;
+        Reader.OpenBook(ID+'.epub','Cover sample',ID,ID+'.ini','',nil,0);
+        WaitReady(Reader); Reader.SetPageLayout(rplSingle); Reader.SetPageAppearance(rpaFlat);
+        Reader.GoToPosition(0);
+        Bitmap.SetSize(Reader.ReadingSurface.ClientWidth,Reader.ReadingSurface.ClientHeight);
+        Reader.ReadingSurface.PaintTo(Bitmap.Canvas.Handle,0,0);
+        BaseColor:=ColorToRGB(Reader.PageBackground);
+        Bounds:=Rect(Bitmap.Width,Bitmap.Height,0,0);
+        for var Y:=0 to (Bitmap.Height-1) div 4 do
+          for var X:=0 to (Bitmap.Width-1) div 4 do
+            if ColorToRGB(Bitmap.Canvas.Pixels[X*4,Y*4])<>BaseColor then
+            begin
+              Bounds.Left:=Min(Bounds.Left,X*4); Bounds.Right:=Max(Bounds.Right,X*4+1);
+              Bounds.Top:=Min(Bounds.Top,Y*4); Bounds.Bottom:=Max(Bounds.Bottom,Y*4+1);
+            end;
+        Require(not Bounds.IsEmpty and (Abs(Bounds.Left+Bounds.Right-Bitmap.Width)<=8) and
+          (Abs(Bounds.Top+Bounds.Bottom-Bitmap.Height)<=8),'Cover not centred: '+ID);
+        Require(Reader.PageText='','Opening image shares the page with prose: '+ID);
+        Reader.Close;
+      finally Bitmap.Free; Reader.Free; Doc.Free; end;
+    end;
+    Host:=TForm.CreateNew(nil);
+    try
+      Panel:=TInfoPanel.Create(Host); Panel.Parent:=Host; Panel.Align:=alClient; Host.Show;
+      Preview:=TBookInfoPreview.CreateFor(Host,Panel);
+      Image:=nil;
+      for var I:=0 to Panel.ControlCount-1 do if Panel.Controls[I] is TImage then Image:=TImage(Panel.Controls[I]);
+      Require(Assigned(Image),'No cover preview control');
+      for var ID in TArray<string>.Create('505129','504085') do
+      begin
+        Panel.Clear;
+        Book:=Default(TBookRecord); Book.CollectionRoot:=TDirectory.GetCurrentDirectory+PathDelim;
+        Book.Folder:='epub-'+IfThen(ID='505129','505000','500000')+'.7z';
+        Book.FileName:=ID; Book.FileExt:='.epub';
+        Preview.Load(Book,True,False,False); Limit:=GetTickCount64+15000;
+        while Preview.Busy and (GetTickCount64<Limit) do
+        begin Application.ProcessMessages; CheckSynchronize(5); Sleep(5); end;
+        Require(not Preview.Busy and Assigned(Image.Picture.Graphic),'No catalogue preview: '+ID+' '+Panel.PreviewStatusText);
+        if ID='505129' then Require((Image.Picture.Width=450) and (Image.Picture.Height=600),'Unexpected guide cover dimensions')
+        else Require(ContainsText(Panel.PreviewStatusText,'Предпросмотр первой страницы'),'No first-page fallback');
+      end;
+    finally Host.Free; end;
+    Writeln('PASS the reported archived EPUB covers and text-only preview');
+  finally DMUser.Free; DMUser:=nil; end;
+end;
+
 procedure AuditLargeBook;
 var Reader: TfrmBuiltinReader; Doc: TReaderDocument; Ini: TMemIniFile;
   Probe: TReaderMessageProbe; Buffer: TRichEdit; Watch: TStopwatch;
@@ -3060,6 +3600,8 @@ begin
       else if ParamStr(1)='word-footnotes' then AuditWordFootnotes
       else if ParamStr(1)='large-book' then AuditLargeBook
       else if ParamStr(1)='real-epub' then AuditRealEPUB
+      else if ParamStr(1)='reported-epub' then AuditReportedEpub
+      else if ParamStr(1)='reported-epub-covers' then AuditReportedCovers
       else if ParamStr(1)='epub-outline' then AuditEPUBOutline
       else if ParamStr(1)='doc-reader' then AuditDirectDOC
       else if ParamStr(1)='word-selection' then AuditWordSelection
@@ -3078,7 +3620,15 @@ begin
       else if ParamStr(1)='unspaced-history' then AuditUnspacedHistory
       else if ParamStr(1)='reader-note-ui' then begin AuditNoteDialogs; AuditDirectTextSelection; end
       else if ParamStr(1)='feedback16-reader' then begin AuditDirectTextSelection; AuditFeedbackPDF; AuditAsyncPDF; end
-      else if ParamStr(1)='reader-additions' then begin AuditContentsAndProgress; AuditReaderNavigationAndNotes; end
+      else if ParamStr(1)='reader-additions' then
+      begin
+        Application.CreateForm(TDMUser,DMUser);
+        try
+          DMUser.Init;
+          AuditContentsAndProgress;
+          AuditReaderNavigationAndNotes;
+        finally FreeAndNil(DMUser); end;
+      end
       else if ParamStr(1)='epub-styles' then AuditEPUBStyles
       else if ParamStr(1)='oct11-reader' then
       begin
@@ -3093,6 +3643,13 @@ begin
       else if ParamStr(1)='raster-reader' then AuditRasterReader
       else if ParamStr(1)='release-pagination' then AuditReleasePagination
       else if ParamStr(1)='chapter-pages' then AuditChapterPages
+      else if ParamStr(1)='split-fb2-chapter' then AuditSplitFB2Chapter
+      else if ParamStr(1)='picture-zoom' then AuditPictureZoom
+      else if ParamStr(1)='reader-formats-scrollbar' then AuditReaderFormatsScrollbar
+      else if ParamStr(1)='flat-fb2-outline' then AuditFlatFB2Outline
+      else if ParamStr(1)='inline-page-jump' then AuditInlinePageJump
+      else if ParamStr(1)='footnote-preference' then AuditPersistentFootnotePreference
+      else if ParamStr(1)='split-fb2-preview' then AuditSplitFB2Preview
       else if ParamStr(1)='djvu-quality' then AuditDjvuQuality
       else if ParamStr(1)='loading-preferences' then AuditLoadingPreferences
       else if ParamStr(1)='real-formats' then AuditRealFormats

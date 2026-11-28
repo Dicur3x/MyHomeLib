@@ -27,6 +27,27 @@ def shape(node, include_tail=False): return (node.tag, sorted(node.attrib.items(
 
 class ConversionTests(unittest.TestCase):
 
+    def test_split_fb2_chapter_survives_conversion_as_one_heading(self):
+        source = self.root / 'split.fb2'
+        output = self.root / 'split.epub'
+        source.write_text(FB2.replace('{image}', base64.b64encode(PNG).decode()).replace(
+            '<title><p>Вторая глава</p></title><p>Конец.</p>',
+            '<title>\n<p>Глава</p>\n</title>\n<p>IV</p>\n<p>. Полный заголовок</p>'
+            '<p><strong>Эпиграф.</strong></p><p>Конец.</p></section>'
+            '<section id="untouched"><title><p>Глава</p></title><p id="roman">VI</p><p>. Обычный текст.</p>'),
+            encoding='utf8')
+        before = digest(source)
+        c.convert_book(source, output)
+        with zipfile.ZipFile(output) as archive:
+            body = ET.fromstring(archive.read('OEBPS/body-1.xhtml'))
+            chapter = next(node for node in body.iter() if node.get('id') == 'two')
+            self.assertEqual([''.join(node.itertext()).strip() for node in chapter], [
+                'Глава IV. Полный заголовок', 'Эпиграф.', 'Конец.'])
+            self.assertIn('Глава IV. Полный заголовок', ''.join(ET.fromstring(
+                archive.read('OEBPS/nav.xhtml')).itertext()))
+            self.assertEqual(next(node.text for node in body.iter() if node.get('id') == 'roman'), 'VI')
+        self.assertEqual(before, digest(source))
+
     def test_epub2_roundtrip_preserves_fb2_description_styles_and_cover(self):
         source_hash = digest(self.source)
         epub_path = self.root / 'legacy.epub'

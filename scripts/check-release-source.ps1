@@ -43,13 +43,13 @@ $componentTag = $componentParts[0..2] -join '.'
 if ([int]$componentParts[3] -lt 65535) { $componentTag += '_pre1.' + $componentParts[3] }
 $projects = @{
     'Program/HomeLibre.dproj' = $false
-    'Utils/HomeLibRuLauncher/HomeLibRu.dproj' = $false
-    'Utils/HomeLibRuUpdater/HomeLibRuUpdater.dproj' = $false
+    'Utils/HomeLibreUpdater/HomeLibreUpdater.dproj' = $false
     'Utils/HomeLibreReader/HomeLibreReader.dproj' = $false
     'Utils/MHLMcpServer/MHLMcpServer.dproj' = $true
 }
 $applicationNames = @{
     'Program/HomeLibre.dproj' = 'HomeLibre'
+    'Utils/HomeLibreUpdater/HomeLibreUpdater.dproj' = 'HomeLibreUpdater'
     'Utils/HomeLibreReader/HomeLibreReader.dproj' = 'HomeLibreReader'
 }
 foreach ($project in $projects.Keys) {
@@ -122,7 +122,9 @@ foreach ($component in $own) {
             throw "First-party package version disagrees: $component / $platform"
         }
         $expectedArchive = "HomeLibRu-$component-$packageVersion-$platform.zip"
-        if ($rows[0].archive -cne $expectedArchive) {
+        $canonicalArchive = if ($component -ceq 'HomeLibReader') { "HomeLibreReader-$packageVersion-$platform.zip" }
+            else { "HomeLibre-$component-$packageVersion-$platform.zip" }
+        if ($rows[0].archive -cne $expectedArchive -and $rows[0].archive -cne $canonicalArchive) {
             throw "First-party archive identity disagrees: $component / $platform"
         }
         if (-not @($rows[0].history | Where-Object { $_.version -ceq $packageVersion }).Count) {

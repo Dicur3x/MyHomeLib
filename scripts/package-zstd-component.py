@@ -35,9 +35,9 @@ def package(output, platform):
                     platform=platform, component='Zstandard', version=VERSION,
                     files=[dict(path=name, size=len(data), sha256=helper.digest(data))
                            for name, data in sorted(payload.items())])
-    payload['HomeLibRu.update.json'] = helper.json_bytes(manifest)
+    payload['HomeLibre.update.json'] = helper.json_bytes(manifest)
     output.mkdir(parents=True, exist_ok=True)
-    destination = output/f'HomeLibRu-Zstandard-{VERSION}-{platform}.zip'
+    destination = output/f'HomeLibre-Zstandard-{VERSION}-{platform}.zip'
     with destination.open('xb') as stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(payload.items()):
             info=zipfile.ZipInfo(name,(2026,10,28,0,0,0)); info.compress_type=zipfile.ZIP_DEFLATED
@@ -62,9 +62,9 @@ if __name__ == '__main__':
     for platform in ('Win32','Win64'):
         entry,asset=package(options.output.resolve(),platform); entries.append(entry); assets.append(asset)
     feed=helper.json_bytes(dict(format=1,components=entries))
-    with (options.output/'HomeLibRu.components.json').open('xb') as stream: stream.write(feed)
-    assets.append(dict(name='HomeLibRu.components.json',size=len(feed),
-                       browser_download_url='https://github.com/Dicur3x/MyHomeLib/releases/download/'+helper.COMPONENT_RELEASE_TAG+'/HomeLibRu.components.json'))
+    with (options.output/'HomeLibre.components.json').open('xb') as stream: stream.write(feed)
+    assets.append(dict(name='HomeLibre.components.json',size=len(feed),
+                       browser_download_url='https://github.com/Dicur3x/MyHomeLib/releases/download/'+helper.COMPONENT_RELEASE_TAG+'/HomeLibre.components.json'))
     metadata=dict(draft=False,prerelease=False,tag_name=helper.COMPONENT_RELEASE_TAG,assets=assets)
     with (options.output/'local-mirror-release.json').open('xb') as stream: stream.write(helper.json_bytes(metadata))
     print(json.dumps(metadata,ensure_ascii=False,indent=2))

@@ -86,7 +86,9 @@ class CompressedImageHistory:
             engine = 'illustrations-gray-ppmd' if grayscale else 'illustrations-ppmd'
             if state.get('engine') != engine or state.get('images') != profile:
                 return {}
-            marker = root / 'HomeLibRu-compressed.json'
+            marker = root / 'HomeLibre-compressed.json'
+            if not marker.is_file():
+                marker = root / 'HomeLibRu-compressed.json'
             if not 0 < marker.stat().st_size <= 4096:
                 raise ValueError('Invalid legacy marker size')
             saved = json.loads(marker.read_text(encoding='utf-8-sig'))

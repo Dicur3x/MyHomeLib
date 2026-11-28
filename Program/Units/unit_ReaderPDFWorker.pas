@@ -108,7 +108,7 @@ begin
       end;
     end;
     Key:=Copy(THashSHA2.GetHashString(Key),1,32);
-    Prepared:=ExistingBookCacheFile(TPath.Combine(CacheRoot,'homelib-pdf-encoding-'+Key+'.pdf'));
+    Prepared:=ExistingBookCacheFile(TPath.Combine(CacheRoot,BOOK_CACHE_FILE_PREFIX+'pdf-encoding-'+Key+'.pdf'));
     Result:=OpenPDFCorrection(Prepared,True);
     if not Assigned(Result) then
     begin

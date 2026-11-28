@@ -226,7 +226,7 @@ git -C Components/VirtualTreeView apply ../VirtualTreeView-HomeLibRu.patch
 
 ## Постоянный декодер DjVu
 
-Сначала соберите `Utils/HomeLibDjvu/HomeLibDjvu.dproj` через RAD Studio:
+Сначала соберите `Utils/HomeLibreDjvu/HomeLibDjvu.dproj` через RAD Studio:
 Release / Windows 32-bit. Этот процесс применяется в обеих разрядностях;
 DjVuLibre DLL не загружается в основную программу. После сознательного
 обновления SHA256 в `Installer/RASTER_RUNTIME.json` подготовьте обе папки
@@ -234,7 +234,7 @@ DjVuLibre DLL не загружается в основную программу
 Скрипт копирует исходники и лицензии декодера; запуск без `-Copy` проверяет
 их соответствие и ничего не перезаписывает. Затем обновите общие файлы
 `scripts/prepare-runtime.ps1 -Platform <Win64|Win32> -Copy -Force`.
-Упаковка требует проверки обоих runtime. Подробнее: `Utils/HomeLibDjvu/README.md`.
+Упаковка требует проверки обоих runtime. Подробнее: `Utils/HomeLibreDjvu/README.md`.
 
 Окончательные ZIP проверены установкой поверх pre5.12: Win64 — 391 файл, Win32 — 382 файла; в каждом случае сохранены 15 файлов профиля и библиотек. Публикация этого выпуска разрешена владельцем проекта. Прежние запреты в исторических записях ниже к этому выпуску не относятся.
 
@@ -1960,7 +1960,7 @@ Release/Win64 и Release/Win32:
 
 `prepare-doc-runtime.ps1 -Platform Win64 -Copy` готовит общий AnyCPU HomeLibDoc и
 четыре согласованных net462-библиотеки DocSharp (DOC/Common/PPT/XLS). Сборка
-обёртки и границы описаны в `Utils/HomeLibDoc/README.txt`. Источники и SHA-256
+обёртки и границы описаны в `Utils/HomeLibreDoc/README.txt`. Источники и SHA-256
 закреплены в `Installer/DOC_RUNTIME.json`.
 
 `prepare-office-runtime.ps1 -Platform Win64 -Copy` получает только закреплённые

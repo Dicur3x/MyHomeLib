@@ -5,6 +5,12 @@ import importlib.util
 from pathlib import Path
 import re
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 
 MATH = 'http://www.w3.org/1998/Math/MathML'
 XHTML = 'http://www.w3.org/1999/xhtml'
@@ -66,7 +72,7 @@ def label(node):
 
 def render(api, nodes, tools, work, check=None):
     directory = tools / 'epub-pdf'
-    renderer = directory / 'runtime' / 'HomeLibEpubPdf.exe'
+    renderer = runtime_file(directory / 'runtime' / 'HomeLibreEpubPdf.exe')
     runner = directory / 'epub_pdf_output.py'
     missing = 'Для отрисовки формул установите или обновите модуль «Вёрстка EPUB в PDF».'
     if not renderer.is_file() or not runner.is_file():

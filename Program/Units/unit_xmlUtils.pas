@@ -161,7 +161,7 @@ begin
   if CreateGUID(TempID)<>0 then raise EWriteError.Create('Не удалось создать имя временного файла XML.');
   // Keep the sibling name independent of the destination's component length.
   // Native file operations normalize and extend both paths independently.
-  TempName:=UpdateIOPath(ExtractFilePath(Target)+'.homelib-xml-'+GUIDToString(TempID)+'.tmp');
+  TempName:=UpdateIOPath(ExtractFilePath(Target)+'.homelibre-xml-'+GUIDToString(TempID)+'.tmp');
   FileHandle := CreateFile(PChar(TempName), GENERIC_READ or GENERIC_WRITE, 0,
     nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
   if FileHandle = INVALID_HANDLE_VALUE then

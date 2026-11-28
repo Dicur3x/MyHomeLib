@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import zipfile
 
 
@@ -20,6 +21,9 @@ def main():
     if not 1 <= args.revision <= 999:
         parser.error('revision must be between 1 and 999')
     repo = Path(__file__).resolve().parents[1]
+    names_api = runpy.run_path(str(repo/'scripts/runtime-package-names.py'))
+    canonical_name = names_api['canonical_runtime_name']
+    canonical_content = names_api['canonical_runtime_content']
     source = (repo/'Program/Units/unit_ReaderAdapters.pas').read_text('utf-8-sig')
     args.output.mkdir(parents=True, exist_ok=False)
     report, pins = [], []
@@ -28,12 +32,18 @@ def main():
         names = re.findall(r"'([^']+)'", section)
         payload = {}
         for name in names:
-            a = (repo/'Program/Out/Bin'/name).read_bytes()
-            b = (repo/'Program/Out/Bin64'/name).read_bytes()
-            assert a == b, 'A shared adapter differs between runtimes: '+name
-            payload[name] = a
+            canonical = canonical_name(name)
+            copies = []
+            for folder in ('Bin', 'Bin64'):
+                runtime = repo / 'Program/Out' / folder
+                path = runtime / canonical
+                if not path.is_file():
+                    path = runtime / name
+                copies.append(canonical_content(canonical, path.read_bytes()))
+            assert copies[0] == copies[1], 'A shared adapter differs between runtimes: '+name
+            payload[canonical] = copies[0]
         assert payload and all(x.startswith(('tools/doc/', 'tools/djvu/')) for x in payload)
-        name = f'HomeLibRu-{label}-adapter-{args.revision}.zip'
+        name = f'HomeLibre-{label}-adapter-{args.revision}.zip'
         path = args.output/name
         with path.open('xb') as stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for member, data in sorted(payload.items()):
@@ -45,7 +55,7 @@ def main():
             assert archive.testzip() is None
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         size = path.stat().st_size
-        report.append(dict(id=component, name=name, size=size, sha256=digest, files=names))
+        report.append(dict(id=component, name=name, size=size, sha256=digest, files=list(payload)))
         pins.append(f"  (ID:'{component}'; Name:'{name}'; SHA256:'{digest}'; Size:{size})")
     (args.output/'reader-adapter-report.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     if args.write_pins:

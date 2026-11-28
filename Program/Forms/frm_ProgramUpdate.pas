@@ -192,7 +192,7 @@ implementation
 uses System.StrUtils, System.IOUtils, System.JSON, System.RegularExpressions, System.Math,
   System.Types, Winapi.ShellAPI,
   Vcl.Graphics, Vcl.Menus, Vcl.Clipbrd, dm_user, unit_Settings, unit_Globals,
-  unit_ProgramUpdateInstaller, unit_MHLHttpClient, unit_UpdateTextCache, unit_BookSaveContinuation,
+  unit_ProgramUpdateInstaller, unit_ProgramUpdatePaths, unit_MHLHttpClient, unit_UpdateTextCache, unit_BookSaveContinuation,
   unit_MHLExternalTools, unit_Diagnostics, frm_ComponentMaintenance, unit_HelpTopics,
   unit_OperationErrorDialog, unit_FormatComponents, Vcl.Themes;
 
@@ -878,7 +878,7 @@ begin
       end;
     end;
   end;
-  if not FReaderOnly and (UpdateFileVersion(Settings.AppPath+'HomeLibRuUpdater.exe')='') then
+  if not FReaderOnly and (UpdateFileVersion(Settings.AppPath+InstalledUpdateHelperName(Settings.AppPath))='') then
   begin
     if FRepairComponents<>'' then FRepairComponents:=FRepairComponents+', ';
     FRepairComponents:=FRepairComponents+'механизм обновления';
@@ -1934,7 +1934,7 @@ begin
       Exit;
     end;
     if not FRecovery and (FRelease.ComponentID <> '') and
-      (UpdateFileVersion(Settings.AppPath + 'HomeLibRuUpdater.exe') = '') then
+      (UpdateFileVersion(Settings.AppPath+InstalledUpdateHelperName(Settings.AppPath)) = '') then
     begin
       // The helper can disappear after a component was downloaded, or before
       // reopening its ready cache. Recheck for the verified application bundle
@@ -2007,7 +2007,7 @@ procedure TfrmProgramUpdate.StartQueuedDownload;
 var ID: TGUID; Name: string;
 begin
   CreateGUID(ID);
-  FJob := IncludeTrailingPathDelimiter(FCache) + 'HomeLibRu-update-' +
+  FJob := IncludeTrailingPathDelimiter(FCache) + UPDATE_JOB_PREFIX +
     StringReplace(StringReplace(GUIDToString(ID), '{', '', []), '}', '', []);
   EnsureMessageWindow;
   FThread := CreateDownloadWorker(FMessageWindow, FQueue[FQueueIndex], FJob);
@@ -2134,7 +2134,7 @@ begin
     begin
       FReady:=False;
       try
-        FJob:=TPath.Combine(FCache,'HomeLibRu-update-'+TGUID.NewGuid.ToString.Replace('{','').Replace('}',''));
+        FJob:=TPath.Combine(FCache,UPDATE_JOB_PREFIX+TGUID.NewGuid.ToString.Replace('{','').Replace('}',''));
         FThread:=TProgramDownloadThread.CreateBundle(FMessageWindow,FRelease,FQueueJobs,FJob);
         FBytes.Caption:=Format('Скачано: %s / %s',[ComponentDownloadSize(FQueueBytes),ComponentDownloadSize(FQueueBytes)]);
         FProgress.Position:=99;
@@ -2243,7 +2243,7 @@ begin
     if not (Root is TJSONObject) or
        not TJSONObject(Root).TryGetValue<string>('job', Job) or
        not TPath.GetFullPath(Job).StartsWith(IncludeTrailingPathDelimiter(Cache), True) or
-       not ExtractFileName(Job).StartsWith('HomeLibRu-update-') or
+       not IsUpdateJobName(ExtractFileName(Job)) or
        not TJSONObject(Root).TryGetValue<string>('tag', Tag) or
        not TJSONObject(Root).TryGetValue<string>('sha256', Digest) or not IsUpdateSHA256(Digest) then Exit;
     Component := ''; TJSONObject(Root).TryGetValue<string>('component', Component);
@@ -2368,7 +2368,7 @@ begin
   // installed helper must not retain the bug that this application fixes.
   if FRelease.ComponentID = '' then
     Exit(PreparedProgramUpdateHelper(FJob,FRelease.Tag,ProgramUpdatePlatform,FRelease.SHA256));
-  Result := Settings.AppPath + 'HomeLibRuUpdater.exe';
+  Result := Settings.AppPath+InstalledUpdateHelperName(Settings.AppPath);
   if UpdateFileVersion(Result) = '' then
     raise Exception.Create('Не найден механизм обновления. Выполните проверку и восстановление HomeLibre.');
 end;
@@ -2412,7 +2412,8 @@ begin
       raise Exception.Create('Файл программы переименован: ' + ExtractFileName(ParamStr(0)));
     end;
     AssertUpdatePath(FJob); AssertUpdatePath(Settings.AppPath);
-    Helper := IncludeTrailingPathDelimiter(FJob) + 'HomeLibRuUpdater.exe';
+    Helper:=IncludeTrailingPathDelimiter(FJob)+UPDATE_HELPER_NAME;
+    if FRecovery then Helper:=IncludeTrailingPathDelimiter(FJob)+InstalledUpdateHelperName(FJob);
     if not FRecovery or not FileExists(Helper) then
     begin
       Stage := 'Подготовка механизма обновления';

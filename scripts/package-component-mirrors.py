@@ -7,12 +7,14 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import runpy
 from pathlib import Path
 import zipfile
 
 TAG = 'optional-alreader-2.5.1009.25'
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = 'https://github.com/Dicur3x/MyHomeLib/releases/download/' + TAG + '/'
+names_api = runpy.run_path(str(Path(__file__).with_name('runtime-package-names.py')))
 COMPONENTS = ('SQLite', 'SumatraPDF', 'DjVuLibre', '7-Zip', 'DocSharp', 'JPEG XL')
 ORIGINS = {
     'SQLite': 'https://www.sqlite.org/download.html',
@@ -33,8 +35,12 @@ def encoded(value):
 
 
 def select(runtime, component, version_reader, platform):
+    def read_member(name):
+        current = runtime / names_api['canonical_runtime_name'](name)
+        return (current if current.is_file() else runtime / name).read_bytes()
+
     def files(prefix, names):
-        return {prefix + name: (runtime / prefix / name).read_bytes() for name in names}
+        return {prefix + name: read_member(prefix + name) for name in names}
     if component == 'SQLite':
         return version_reader(runtime / 'sqlite3.dll'), files('', ['sqlite3.dll'])
     if component == 'SumatraPDF':
@@ -83,18 +89,19 @@ def select(runtime, component, version_reader, platform):
         # The native reader requires this bridge, and GPL distribution also
         # requires its matching source beside the original DjVuLibre source.
         for name, source in {
-                'HomeLibDjvu.dpr':'Utils/HomeLibDjvu/HomeLibDjvu.dpr',
-                'HomeLibDjvu.dproj':'Utils/HomeLibDjvu/HomeLibDjvu.dproj',
+                'HomeLibDjvu.dpr':'Utils/HomeLibreDjvu/HomeLibreDjvu.dpr',
+                'HomeLibDjvu.dproj':'Utils/HomeLibreDjvu/HomeLibreDjvu.dproj',
                 'unit_DjvuProtocol.pas':'Program/Units/unit_DjvuProtocol.pas',
-                'unit_DjvuRecovery.pas':'Utils/HomeLibDjvu/unit_DjvuRecovery.pas',
-                'LICENSE':'Utils/HomeLibDjvu/LICENSE',
-                'README.md':'Utils/HomeLibDjvu/README.md'}.items():
+                'unit_DjvuRecovery.pas':'Utils/HomeLibreDjvu/unit_DjvuRecovery.pas',
+                'LICENSE':'Utils/HomeLibreDjvu/LICENSE',
+                'README.md':'Utils/HomeLibreDjvu/README.md'}.items():
             member = prefix+'HomeLibDjvu-source/'+name
-            payload[member] = (runtime/member).read_bytes()
+            payload[member] = read_member(member)
             # This pinned bridge predates the product rename. Keep the actual
             # source paired with that binary; only the known branding-only
             # difference is accepted, never a decoder/protocol code change.
-            if payload[member].replace(b'HomeLib Ru',b'HomeLibre') != (ROOT/source).read_bytes().replace(b'HomeLib Ru',b'HomeLibre'):
+            if (names_api['canonical_runtime_content'](names_api['canonical_runtime_name'](member), payload[member])
+                    .replace(b'HomeLib Ru', b'HomeLibre') != (ROOT/source).read_bytes().replace(b'HomeLib Ru', b'HomeLibre')):
                 raise ValueError('DjVu bridge source copy is stale: '+name)
         return version, payload
     prefix = 'tools/jpeg-xl/'
@@ -128,11 +135,17 @@ def main():
         runtime = repo / 'Program/Out' / ('Bin' if platform == 'Win32' else 'Bin64')
         for component in args.component or COMPONENTS:
             version, payload = select(runtime, component, helper.file_version, platform)
-            name = 'HomeLibRu-' + component.replace(' ', '') + '-' + version + '-' + platform + '.zip'
+            normalize = names_api['canonical_runtime_name']
+            normalize_data = names_api['canonical_runtime_content']
+            canonical_payload = {normalize(key): normalize_data(normalize(key), body) for key, body in payload.items()}
+            if len(canonical_payload) != len(payload):
+                raise ValueError('Two files map to the same component path')
+            payload = canonical_payload
+            name = 'HomeLibre-' + component.replace(' ', '') + '-' + version + '-' + platform + '.zip'
             manifest = {'format': 1, 'release': TAG, 'component': component, 'version': version,
                         'platform': platform, 'files': [{'path': path, 'size': len(data), 'sha256': sha(data)}
                                                       for path, data in sorted(payload.items())]}
-            payload['HomeLibRu.update.json'] = encoded(manifest)
+            payload['HomeLibre.update.json'] = encoded(manifest)
             path = output / name
             with path.open('xb') as stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
                 for member, data in sorted(payload.items()):
@@ -164,7 +177,7 @@ def main():
                            'archive': name, 'sha256': digest, 'size': size, 'files': len(manifest['files']),
                            'native_installer_verified': False, 'upstream': ORIGINS[component]})
     feed_bytes = encoded({'format': 1, 'components': feed})
-    feed_name = 'HomeLibRu.components.json'
+    feed_name = 'HomeLibre.components.json'
     (output / feed_name).write_bytes(feed_bytes)
     assets.append({'name': feed_name, 'size': len(feed_bytes), 'browser_download_url': PREFIX + feed_name})
     (output / 'local-mirror-release.json').write_bytes(encoded({'draft': False, 'tag_name': TAG, 'assets': assets}))

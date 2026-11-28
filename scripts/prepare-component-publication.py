@@ -15,6 +15,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = 'optional-alreader-2.5.1009.25'
+FEED = 'HomeLibre.components.json'
+LEGACY_FEED = 'HomeLibRu.components.json'
 PREFIX = 'https://github.com/Dicur3x/MyHomeLib/releases/download/' + TAG + '/'
 OWNED = {'HomeLibReader', 'BookProcessing', 'ImageProcessing', 'Kindle',
          'LegacyBooks', 'LegacyOffice', 'XPS', 'MHLMcpServer', 'KindleExport', 'FB2Export', 'KoboExport', 'EpubPdfExport',
@@ -36,18 +38,26 @@ def archive_name(entry):
     return entry['archive']
 
 
+def staged_feed(directory):
+    path = directory / FEED
+    return path if path.is_file() else directory / LEGACY_FEED
+
+
 def portable_reader_asset(directory, entry, compatible_payload, compatible_manifest):
     """Verify the public standalone ZIP against the same tested Reader payload."""
     name = f"HomeLibreReader-{entry['version']}-{entry['platform']}.zip"
     path = directory / name
     data = path.read_bytes()
     expected = dict(compatible_payload)
-    expected['HomeLibreReader.exe'] = expected.pop('HomeLibReader.exe')
+    for old, new in (('HomeLibReader.exe', 'HomeLibreReader.exe'), ('HomeLibRuUpdater.exe', 'HomeLibreUpdater.exe'),
+                     ('HomeLibReader-LICENSE.txt', 'HomeLibreReader-LICENSE.txt')):
+        if old in expected:
+            expected[new] = expected.pop(old)
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         assert len(names) == len(set(names)) and archive.testzip() is None
-        assert set(names) == set(expected) | {'HomeLibRu.update.json'}
-        manifest = json.loads(archive.read('HomeLibRu.update.json'))
+        assert set(names) == set(expected) | {'HomeLibre.update.json'}
+        manifest = json.loads(archive.read('HomeLibre.update.json'))
         for field in ('format', 'release', 'platform', 'component', 'version', 'reader_application'):
             assert manifest[field] == compatible_manifest[field], field
         assert manifest['reader_application'] == 'HomeLibreReader.exe'
@@ -111,7 +121,9 @@ def main():
     old_assets = {asset['name']: asset for asset in metadata['assets']}
     assert len(old_assets) == len(metadata['assets']), 'Duplicate remote asset'
     base_bytes = args.base_feed.read_bytes()
-    remote_feed = old_assets['HomeLibRu.components.json']
+    remote_feed = next((asset for name in (FEED, LEGACY_FEED) if (asset := old_assets.get(name)) and
+                        asset['digest'] == 'sha256:' + digest(base_bytes)), None)
+    assert remote_feed is not None, 'Public feed hash is stale'
     assert len(base_bytes) == remote_feed['size'], 'Public feed size is stale'
     assert 'sha256:' + digest(base_bytes) == remote_feed['digest'], 'Public feed hash is stale'
     baseline = entries(json.loads(base_bytes))
@@ -123,7 +135,7 @@ def main():
         expected = set(reader_keys)
         if args.selected_only:
             formats = args.format_packages.resolve()
-            selected = set(entries(json.loads((formats / 'HomeLibRu.components.json').read_bytes())))
+            selected = set(entries(json.loads((staged_feed(formats)).read_bytes())))
             assert selected and not selected & reader_keys
             selected_components = {component for component, _ in selected}
             assert selected_components <= OWNED - {'MHLMcpServer'}
@@ -163,10 +175,13 @@ def main():
     fb2_build = None
     new_names = set()
     for directory in directories:
-        for key, entry in entries(json.loads((directory / 'HomeLibRu.components.json').read_bytes())).items():
+        for key, entry in entries(json.loads((staged_feed(directory)).read_bytes())).items():
             assert key in expected and key not in replacement, 'Unexpected/duplicate replacement'
             configured = bootstrap[key]['docsharp_bundle'] if key in docsharp_keys else bootstrap[key]
-            assert all(entry[field] == configured[field] for field in ('id', 'platform', 'version', 'archive'))
+            assert all(entry[field] == configured[field] for field in ('id', 'platform', 'version'))
+            canonical = (f"HomeLibreReader-{entry['version']}-{key[1]}.zip" if key[0] == 'HomeLibReader'
+                         else f"HomeLibre-{key[0].replace(' ', '')}-{entry['version']}-{key[1]}.zip")
+            assert entry['archive'] in (configured['archive'], canonical)
             if key in reader_keys:
                 assert entry['version'] == identity['version']
             elif key in baseline and key[0] != 'DjVuLibre':
@@ -184,12 +199,15 @@ def main():
                 names = archive.namelist()
                 assert len(names) == len(set(names)), 'Duplicate ZIP member'
                 assert archive.testzip() is None, 'Corrupt ZIP member'
-                manifest = json.loads(archive.read('HomeLibRu.update.json'))
+                manifests = [name for name in ('HomeLibre.update.json', 'HomeLibRu.update.json') if name in names]
+                assert len(manifests) == 1
+                manifest_name = manifests[0]
+                manifest = json.loads(archive.read(manifest_name))
                 assert (manifest['format'], manifest['release'], manifest['component'],
                         manifest['platform'], manifest['version']) == (1, TAG, *key, entry['version'])
                 payload_names = [item['path'] for item in manifest['files']]
                 assert len(payload_names) == len(set(payload_names)), 'Duplicate manifest member'
-                assert set(names) == set(payload_names) | {'HomeLibRu.update.json'}
+                assert set(names) == set(payload_names) | {manifest_name}
                 for item in manifest['files']:
                     name = item['path']
                     assert not name.startswith(('/', '\\')) and '\\' not in name and ':' not in name
@@ -216,15 +234,17 @@ def main():
                                           ROOT / 'Program/Forms/frm_BuiltinReader.pas'):
                         assert current.stat().st_mtime_ns >= reader_source.stat().st_mtime_ns, (
                             'Rebuild current Reader after source changes: ' + str(reader_source))
-                    assert archive.read('HomeLibReader.exe') == current.read_bytes(), (
+                    reader_name = 'HomeLibreReader.exe' if 'HomeLibreReader.exe' in names else 'HomeLibReader.exe'
+                    assert archive.read(reader_name) == current.read_bytes(), (
                         'Reader archive does not match current executable: ' + str(path))
                     standalone = portable_reader_asset(directory, entry,
                         {name: archive.read(name) for name in payload_names}, manifest)
-                    assert standalone['name'] not in new_names
-                    new_names.add(standalone['name'])
-                    previous = old_assets.get(standalone['name'])
-                    if previous is None or any(previous[field] != standalone[field] for field in ('size', 'digest')):
-                        uploads.append(standalone)
+                    if standalone['name'] != entry['archive']:
+                        assert standalone['name'] not in new_names
+                        new_names.add(standalone['name'])
+                        previous = old_assets.get(standalone['name'])
+                        if previous is None or any(previous[field] != standalone[field] for field in ('size', 'digest')):
+                            uploads.append(standalone)
                 if key[0] == 'KfxExport':
                     prefix = 'tools/kfx-export/'
                     assert source_asset['browser_download_url'].encode('ascii') in archive.read(prefix + 'SOURCE.txt')
@@ -326,10 +346,10 @@ def main():
                       for key, field in sorted(nested_keys.items()) if field in baseline[key])
     feed = encoded(dict(format=1, components=list(merged.values())))
     retained_assets = [asset for name, asset in old_assets.items()
-                       if name not in {asset['name'] for asset in replacing_existing} | {'HomeLibRu.components.json'}]
+                       if name not in {asset['name'] for asset in replacing_existing} | {FEED}]
     new_assets = [{key: item[key] for key in ('name', 'size', 'digest', 'browser_download_url')} for item in uploads]
-    feed_asset = dict(name='HomeLibRu.components.json', size=len(feed), digest='sha256:' + digest(feed),
-                      browser_download_url=PREFIX + 'HomeLibRu.components.json')
+    feed_asset = dict(name=FEED, size=len(feed), digest='sha256:' + digest(feed),
+                      browser_download_url=PREFIX + FEED)
     publication = dict(draft=False, prerelease=False, tag_name=TAG,
                        assets=retained_assets + new_assets + [feed_asset])
     assert len(publication['assets']) == len({asset['name'] for asset in publication['assets']})
@@ -354,7 +374,7 @@ def main():
     report['legacy_reader_archives_retained'] = [archive_name(baseline[key]) for key in sorted(reader_keys)]
     report['reader_packages_directory'] = str(args.reader_packages.resolve())
     output.mkdir(parents=True, exist_ok=False)
-    files = {'HomeLibRu.components.json': feed, 'assets.json': encoded(publication['assets']),
+    files = {FEED: feed, 'assets.json': encoded(publication['assets']),
              'local-mirror-release.json': encoded(publication),
              'publication-plan.json': encoded(plan), 'verification-report.json': encoded(report)}
     for name, value in files.items():

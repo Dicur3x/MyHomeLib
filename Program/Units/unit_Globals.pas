@@ -815,12 +815,13 @@ var Search: TSearchRec; Name, EntryName: string; Files: TStringList; Attributes:
 begin
   Result:=True; Files:=TStringList.Create;
   try
-    if FindFirst(TPath.Combine(DirectoryName,'homelib-*'),faAnyFile,Search)=0 then
+    if FindFirst(TPath.Combine(DirectoryName,'homelib*'),faAnyFile,Search)=0 then
     try
       repeat
         EntryName:=Search.Name;
         Name:=TPath.Combine(DirectoryName,EntryName);
-        if (Search.Attr and faDirectory<>0) or EntryName.Contains('.pending') or
+        if (not EntryName.StartsWith('homelibre-',True) and not EntryName.StartsWith('homelib-',True)) or
+          (Search.Attr and faDirectory<>0) or EntryName.Contains('.pending') or
           EntryName.EndsWith('.source',True) or EntryName.EndsWith('.origin',True) or
           EntryName.EndsWith('.retire',True) then Continue;
         Attributes:=GetFileAttributes(PChar(Name));

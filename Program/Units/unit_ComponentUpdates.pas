@@ -20,7 +20,8 @@ const
   ALREADER_FIXED_NAME = 'AlReader-2.5.1009.25.zip';
   ALREADER_FIXED_SHA256 = '20b3563c3af8e26f7cedb1d20106fe570cb4e169ab121e467b71b3541dfb88ab';
   ALREADER_FIXED_SIZE = 4739366;
-  COMPONENT_FEED_NAME = 'HomeLibRu.components.json';
+  COMPONENT_FEED_NAME = 'HomeLibre.components.json';
+  LEGACY_COMPONENT_FEED_NAME = 'HomeLibRu.components.json';
   COMPONENT_MIRROR_API = 'https://api.github.com/repos/Dicur3x/MyHomeLib/releases/tags/' + ALREADER_FIXED_TAG;
   UPDATE_COMPONENTS: array[0..26] of TUpdateComponent = (
     (ID:'SQLite'; Title:'База коллекций'; URL:'https://www.sqlite.org/changes.html'; CheckKind:ccSQLite; CheckOnly:False),
@@ -116,6 +117,7 @@ function ComponentInstalledVersion(const AppPath, ID: string): string;
 function ComponentNewer(const ReleaseInfo: TProgramRelease; const Installed: string): Boolean;
 function ComponentArchiveName(const ID, Platform: string): string;
 function ComponentVersionedArchiveName(const ID, Version, Platform: string): string;
+function ValidComponentArchiveName(const Name, ID, Version, Platform: string): Boolean;
 function ParseIBKMirror(const Metadata, Version: string; out Info: TProgramRelease): Boolean;
 function ComponentMirrorFeedURL(const Metadata: string): string;
 function ParseComponentMirror(const Metadata, Feed, ID, Version: string; out Info: TProgramRelease): Boolean;
@@ -241,7 +243,7 @@ begin
   if ID='OPDSTls' then Exit('Модуль HTTPS позволяет HomeLibre обслуживать каталог OPDS с вашим сертификатом и закрытым ключом.');
   if ID='LegacyBooks' then Exit('Кодеки calibre — чтение LIT/LRF и отдельных старых вариантов Mobipocket.');
   if ID='LegacyOffice' then Exit('libwps/libwpd — чтение WPS/WPD; требуется 64-разрядная Windows.');
-  if ID='XPS' then Exit('HomeLibXps — чтение страниц документов XPS.');
+  if ID='XPS' then Exit('HomeLibreXps — чтение страниц документов XPS.');
   if ID='PDFium' then Exit('PDFium — модуль чтения страниц PDF, в том числе для преобразования в FB2/EPUB.');
   if ID='DocSharp' then Exit('DocSharp — модуль чтения DOC, PPT и XLS, в том числе для преобразования в FB2/EPUB.');
   if ID='DjVuLibre' then Exit('DjVuLibre — модуль чтения страниц DjVu, в том числе для преобразования в FB2/EPUB.');
@@ -397,14 +399,16 @@ begin
 end;
 
 procedure MergeVerifiedComponentPackages(var Current: TComponentReleases; const Published: TComponentReleases);
-var I, Comparison: Integer; AuthorVersion: string;
+var I, Comparison: Integer; AuthorVersion, Prefix, Name: string;
 begin
   for I:=Low(UPDATE_COMPONENTS) to High(UPDATE_COMPONENTS) do
   begin
+    Prefix:='https://github.com/Dicur3x/MyHomeLib/releases/download/'+Published[I].Tag+'/';
+    Name:=Copy(Published[I].DownloadURL,Length(Prefix)+1,MaxInt);
     if (Published[I].ComponentID<>UPDATE_COMPONENTS[I].ID) or Published[I].CheckOnly or
       not TRegEx.IsMatch(Published[I].Tag,'^[A-Za-z0-9._-]{1,80}$') or
-      (Published[I].DownloadURL<>'https://github.com/Dicur3x/MyHomeLib/releases/download/'+Published[I].Tag+'/'+
-        ComponentArchiveName(UPDATE_COMPONENTS[I].ID,ProgramUpdatePlatform)) or
+      (Published[I].DownloadURL<>Prefix+Name) or
+      not ValidComponentArchiveName(Name,UPDATE_COMPONENTS[I].ID,Published[I].ComponentVersion,ProgramUpdatePlatform) or
       not IsUpdateSHA256(Published[I].SHA256) or
       (Published[I].Size<=0) or (Published[I].Size>UPDATE_MAX_ARCHIVE) then Continue;
     if not Current[I].CheckOnly and (Current[I].DownloadURL<>'') and
@@ -429,12 +433,26 @@ begin
     end;
 end;
 
+function ComponentHistoryPath(const CacheFolder, ID: string): string;
+begin
+  if ID='HomeLibReader' then Exit(TPath.Combine(CacheFolder,'notes-HomeLibreReader.txt'));
+  Result:=TPath.Combine(CacheFolder,'notes-'+ID+'.txt');
+end;
+
 procedure LoadComponentHistory(const CacheFolder: string; var Releases: TComponentReleases);
-var I: Integer; Text: string;
+var I: Integer; Text, Path, Previous: string;
 begin
   for I in CheckedComponentIndices do
   begin
-    Text := ReadUpdateHistory(IncludeTrailingPathDelimiter(CacheFolder) + 'notes-' + ComponentIDs[I] + '.txt');
+    Path:=ComponentHistoryPath(CacheFolder,ComponentIDs[I]);
+    Text:=ReadUpdateHistory(Path);
+    if (Text.Trim='') and (ComponentIDs[I]='HomeLibReader') then
+    begin
+      Previous:=TPath.Combine(CacheFolder,'notes-HomeLibReader.txt');
+      Text:=ReadUpdateHistory(Previous);
+      if Text.Trim<>'' then
+        Winapi.Windows.MoveFileEx(PChar(Previous),PChar(Path),MOVEFILE_WRITE_THROUGH);
+    end;
     if Text.Trim <> '' then
     begin
       Releases[I].History := Copy(Text, 1, 324000);
@@ -448,7 +466,7 @@ procedure SaveComponentHistory(const CacheFolder: string; const Releases: TCompo
 var I: Integer;
 begin
   for I in CheckedComponentIndices do
-    WriteUpdateHistory(IncludeTrailingPathDelimiter(CacheFolder) + 'notes-' + ComponentIDs[I] + '.txt',
+    WriteUpdateHistory(ComponentHistoryPath(CacheFolder,ComponentIDs[I]),
       Copy(Releases[I].History, 1, 324000));
 end;
 
@@ -681,12 +699,24 @@ end;
 
 function ComponentArchiveName(const ID, Platform: string): string;
 begin
-  Result := 'HomeLibRu-' + ID + '-' + Platform + '.zip';
+  Result := 'HomeLibre-' + ID.Replace(' ', '') + '-' + Platform + '.zip';
 end;
 
 function ComponentVersionedArchiveName(const ID, Version, Platform: string): string;
 begin
-  Result := 'HomeLibRu-' + ID.Replace(' ', '') + '-' + Version + '-' + Platform + '.zip';
+  if ID='HomeLibReader' then Exit('HomeLibreReader-'+Version+'-'+Platform+'.zip');
+  Result := 'HomeLibre-' + ID.Replace(' ', '') + '-' + Version + '-' + Platform + '.zip';
+end;
+
+function ValidComponentArchiveName(const Name, ID, Version, Platform: string): Boolean;
+var Comparison: Integer;
+begin
+  Result:=(Name=ComponentArchiveName(ID,Platform)) or
+    (Name='HomeLibRu-'+ID+'-'+Platform+'.zip') or
+    (Name='HomeLibRu-'+ID.Replace(' ','')+'-'+Platform+'.zip');
+  if Result or not CompareComponentVersions(Version,Version,Comparison) then Exit;
+  Result:=(Name=ComponentVersionedArchiveName(ID,Version,Platform)) or
+    (Name='HomeLibRu-'+ID.Replace(' ','')+'-'+Version+'-'+Platform+'.zip');
 end;
 
 function ComponentDisplayVersion(const ID, Version: string): string;
@@ -878,21 +908,25 @@ begin
         if Length(Info.History) > 120000 then Exit;
       end;
       // Asset location, checksum and size come from GitHub, not the feed body.
-      Name := ComponentArchiveName(ID, Platform);
+      Name := '';
       if Obj.TryGetValue<string>('archive', Digest) then
       begin
-        if Digest <> ComponentVersionedArchiveName(ID,Version,Platform) then Exit;
+        if not ValidComponentArchiveName(Digest,ID,Version,Platform) then Exit;
         Name := Digest;
       end;
       for Asset in Assets do
         if (Asset is TJSONObject) and TJSONObject(Asset).TryGetValue<string>('name', Digest) and
-           (Digest = Name) and TJSONObject(Asset).TryGetValue<string>('browser_download_url', URL) and
-           (URL = 'https://github.com/Dicur3x/MyHomeLib/releases/download/' + ReleaseTag + '/' + Name) and
+           (((Name<>'') and (Digest=Name)) or ((Name='') and ValidComponentArchiveName(Digest,ID,'',Platform))) and
+           TJSONObject(Asset).TryGetValue<string>('browser_download_url', URL) and
+           (URL = 'https://github.com/Dicur3x/MyHomeLib/releases/download/' + ReleaseTag + '/' + Digest) and
            TJSONObject(Asset).TryGetValue<string>('digest', Digest) and Digest.StartsWith('sha256:') and
            IsUpdateSHA256(Copy(Digest, 8, MaxInt)) and
            TJSONObject(Asset).TryGetValue<Int64>('size', Info.Size) and
            (Info.Size > 0) and (Info.Size <= UPDATE_MAX_ARCHIVE) then
-        begin Info.DownloadURL := URL; Info.SHA256 := Copy(Digest, 8, MaxInt); end;
+        begin
+          Info.DownloadURL := URL; Info.SHA256 := Copy(Digest, 8, MaxInt);
+          if (Name<>'') or URL.EndsWith('/'+ComponentArchiveName(ID,Platform)) then Break;
+        end;
       if RequireAssets and not Info.CheckOnly and (Info.DownloadURL = '') then Exit;
       Info.Notes := History.ToJSON;
       Info.Changelog := Info.History.Trim; Releases[I] := Info;
@@ -1081,25 +1115,21 @@ begin
                   not Entry.TryGetValue<string>('tag_name',Tag) or
                   not Entry.TryGetValue<TJSONArray>('assets',Assets) then Continue;
                 if not TRegEx.IsMatch(Tag,'^[A-Za-z0-9._-]{1,80}$') then Continue;
-                // Old application/component releases usually have no archive
-                // for this module. Do not fetch each unrelated feed in turn.
-                var HasPackage:=False;
-                for var Asset in Assets do
-                  if (Asset is TJSONObject) and
-                    (Asset.GetValue<string>('name','')=ComponentArchiveName(UPDATE_COMPONENTS[I].ID,ProgramUpdatePlatform)) then
-                  begin HasPackage:=True; Break; end;
-                if not HasPackage then Continue;
-                for var Asset in Assets do
+                for var FeedName in [COMPONENT_FEED_NAME,LEGACY_COMPONENT_FEED_NAME] do
                 begin
-                  var Name, URL: string; var Size: Int64;
-                  if not (Asset is TJSONObject) or not Asset.TryGetValue<string>('name',Name) or
-                    (Name<>COMPONENT_FEED_NAME) or not Asset.TryGetValue<string>('browser_download_url',URL) or
-                    (URL<>'https://github.com/Dicur3x/MyHomeLib/releases/download/'+Tag+'/'+COMPONENT_FEED_NAME) or
-                    not Asset.TryGetValue<Int64>('size',Size) or (Size<1) or (Size>1024*1024) then Continue;
-                  var Published: TComponentReleases;
-                  if ParseComponentFeed(FetchText(URL),Tag,Assets.ToJSON,Published,True,True) and
-                    (Published[I].DownloadURL<>'') then
-                  begin FReleases[I]:=Published[I]; Found:=True; Break; end;
+                  for var Asset in Assets do
+                  begin
+                    var URL: string; var Size: Int64;
+                    if not (Asset is TJSONObject) or (Asset.GetValue<string>('name','')<>FeedName) or
+                      not Asset.TryGetValue<string>('browser_download_url',URL) or
+                      (URL<>'https://github.com/Dicur3x/MyHomeLib/releases/download/'+Tag+'/'+FeedName) or
+                      not Asset.TryGetValue<Int64>('size',Size) or (Size<1) or (Size>1024*1024) then Continue;
+                    var Published: TComponentReleases;
+                    if ParseComponentFeed(FetchText(URL),Tag,Assets.ToJSON,Published,True,True) and
+                      (Published[I].DownloadURL<>'') then
+                    begin FReleases[I]:=Published[I]; Found:=True; Break; end;
+                  end;
+                  if Found then Break;
                 end;
                 if Found then Break;
                 if Terminated then Abort;
@@ -1324,12 +1354,13 @@ begin
       not Root.TryGetValue<Boolean>('draft',Draft) or Draft or
       (Root.GetValue<string>('tag_name','')<>ALREADER_FIXED_TAG) or
       not Root.TryGetValue<TJSONArray>('assets',Assets) or (Assets.Count>256) then Exit;
-    for var Asset in Assets do
-      if (Asset is TJSONObject) and Asset.TryGetValue<string>('name',Name) and
-        (Name=COMPONENT_FEED_NAME) and Asset.TryGetValue<Int64>('size',Size) and
-        (Size>0) and (Size<=1024*1024) and Asset.TryGetValue<string>('browser_download_url',URL) and
-        (URL='https://github.com/Dicur3x/MyHomeLib/releases/download/'+ALREADER_FIXED_TAG+'/'+COMPONENT_FEED_NAME) then
-        Exit(URL);
+    for var FeedName in [COMPONENT_FEED_NAME,LEGACY_COMPONENT_FEED_NAME] do
+      for var Asset in Assets do
+        if (Asset is TJSONObject) and Asset.TryGetValue<string>('name',Name) and
+          (Name=FeedName) and Asset.TryGetValue<Int64>('size',Size) and
+          (Size>0) and (Size<=1024*1024) and Asset.TryGetValue<string>('browser_download_url',URL) and
+          (URL='https://github.com/Dicur3x/MyHomeLib/releases/download/'+ALREADER_FIXED_TAG+'/'+FeedName) then
+          Exit(URL);
   finally Root.Free; end;
 end;
 

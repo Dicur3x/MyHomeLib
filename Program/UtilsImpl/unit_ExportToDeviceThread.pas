@@ -511,7 +511,7 @@ begin
       if FConvertBasic or FCurrentKeepSource then
       begin
         FFileOprecord.ConversionTempFolder := TPath.Combine(FTempPath,
-          'homelib-export-' + TGUID.NewGuid.ToString);
+          'homelibre-export-' + TGUID.NewGuid.ToString);
         ForceDirectories(FFileOprecord.ConversionTempFolder);
         FFileOprecord.TargetFile := TPath.Combine(
           FFileOprecord.ConversionTempFolder, FFileOprecord.FileName);
@@ -784,7 +784,7 @@ begin
   begin
     if FFileOprecord.ConversionTempFolder='' then
     begin
-      FFileOprecord.ConversionTempFolder:=TPath.Combine(FTempPath,'homelib-export-'+TGUID.NewGuid.ToString);
+      FFileOprecord.ConversionTempFolder:=TPath.Combine(FTempPath,'homelibre-export-'+TGUID.NewGuid.ToString);
       ForceDirectories(FFileOprecord.ConversionTempFolder);
     end;
     if FExportMode=emEpubZip then
@@ -943,7 +943,7 @@ begin
     Root := IncludeTrailingPathDelimiter(TPath.GetFullPath(FTempPath));
     Folder := TPath.GetFullPath(FFileOprecord.ConversionTempFolder);
     if Folder.StartsWith(Root, True) and
-      ExtractFileName(Folder).StartsWith('homelib-export-') and
+      ExtractFileName(Folder).StartsWith('homelibre-export-') and
       DirectoryExists(Folder) and
       ((GetFileAttributes(PChar(Folder)) and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
       TDirectory.Delete(Folder, True);

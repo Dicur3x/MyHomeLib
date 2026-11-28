@@ -44,8 +44,17 @@ const FileName='chapter-pagination.fb2';
       '<section><title><p>Subheading One</p></title><p>First subsection text.</p></section>'+
       '<section><title><p>Subheading Two</p></title><p>Second subsection text.</p></section>'+
     '</section><section><title><p>Chapter Beta</p></title><p>Last paragraph.</p></section></body></FictionBook>';
+  NoteBook='<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '+
+    'xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><book-title>Spread notes</book-title>'+
+    '</title-info></description><body><section><title><p>Left page</p></title>'+
+    '<p>First reference <a type="note" l:href="#left">[1]</a>.</p></section>'+
+    '<section><title><p>Right page</p></title><p>Second reference <a type="note" l:href="#right">[2]</a>.</p></section>'+
+    '<section><title><p>Last page</p></title><p>No reference.</p></section></body><body name="notes">'+
+    '<section id="left"><p>Left note body</p></section><section id="right"><p>Right note body</p></section>'+
+    '</body></FictionBook>';
 var Reader: TfrmBuiltinReader; Hash, OriginalText: string; PageStart, ChapterBeta, SubheadingOne: Integer;
   Deadline: UInt64; Package: TZipFile; RegularCover, LargeCover: TRect;
+  LeftNotes, RightNotes: TMemo;
   procedure Add(const Name, Content: string);
   begin
     Package.Add(TEncoding.UTF8.GetBytes(Content),Name);
@@ -263,6 +272,40 @@ begin
     Reader.Close;
   finally Reader.Free; end;
   Writeln('PASS normal and expanded EPUB covers are centered with chapter breaks enabled');
+
+  TFile.WriteAllText('spread-notes.fb2',NoteBook,TEncoding.UTF8);
+  Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Reader.SetBounds(30,30,1240,820); Reader.Show;
+    Reader.OpenBook('spread-notes.fb2','Spread notes','spread-notes','spread-notes.ini','',nil,0);
+    WaitReady(Reader); Apply(rplDouble,True,False);
+    LeftNotes:=Reader.FindComponent('ReaderPageFootnotes1') as TMemo;
+    RightNotes:=Reader.FindComponent('ReaderPageFootnotes2') as TMemo;
+    Require(Reader.VisiblePageCount=2,'Expected two pages in the footnote test');
+    Require(LeftNotes.Showing and RightNotes.Showing and
+      ContainsText(LeftNotes.Text,'Left note body') and not ContainsText(LeftNotes.Text,'Right note body') and
+      ContainsText(RightNotes.Text,'Right note body') and not ContainsText(RightNotes.Text,'Left note body'),
+      'Notes crossed the seam between pages');
+    Require((LeftNotes.Parent.Left+LeftNotes.Parent.Width<RightNotes.Parent.Left) and
+      (LeftNotes.Parent.Width=RightNotes.Parent.Width),'Footnote panels overlap');
+    Reader.SetPageLayout(rplSingle);
+    Application.ProcessMessages;
+    Require(LeftNotes.Showing and not RightNotes.Parent.Visible and ContainsText(LeftNotes.Text,'Left note body'),
+      Format('Single-page footer: pages=%d pos=%d left=%d right=%d left text=%s right text=%s',
+        [Reader.VisiblePageCount,Reader.TextPosition,Ord(LeftNotes.Showing),Ord(RightNotes.Showing),
+        LeftNotes.Text,RightNotes.Text]));
+    Reader.SetPageLayout(rplDouble);
+    PageStart:=Reader.BookText.IndexOf('No reference.');
+    Require(PageStart>0,'The reference-free page is missing');
+    Reader.GoToPosition(PageStart);
+    Application.ProcessMessages;
+    Require((Reader.VisibleFootnotes='') and not LeftNotes.Parent.Visible and not RightNotes.Parent.Visible,
+      Format('Unexpected footer at position %d of %d: %s',[Reader.TextPosition,PageStart,Reader.VisibleFootnotes]));
+    Reader.GoToPosition(0); Reader.SetShowFootnotes(False);
+    Require(Reader.VisibleFootnotes='','The footnote switch did not hide the spread footer');
+    Reader.Close;
+  finally Reader.Free; end;
+  Writeln('PASS spread notes stay under their own page and single-page notes still work');
   Writeln('PASS independently configurable chapter and subchapter page breaks, spread, scroll, page index and profile');
   Writeln('PASS normal and expanded covers are centered, retain their aspect ratio and occupy a separate page');
 end;

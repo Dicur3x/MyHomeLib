@@ -37,7 +37,7 @@ function BookProcessingExtendedExportVersion(const Version: string): Boolean;
 implementation
 
 uses System.IOUtils, System.JSON, System.Hash, System.RegularExpressions,
-  unit_ProgramUpdatePaths, unit_ProgramUpdateInstaller;
+  unit_ProgramUpdatePaths, unit_ProgramUpdateInstaller, unit_MHLExternalTools;
 
 function IsFormatComponent(const ID: string): Boolean;
 begin
@@ -186,10 +186,11 @@ begin
       for Name in FormatComponentRequiredFiles(ID,Version) do
       begin
         // File names contain periods. They are literal JSON keys, not JSON paths.
-        Identity:=Identities.GetValue(Name);
+        Identity:=Identities.GetValue(CanonicalRuntimeName(Name));
+        if Identity=nil then Identity:=Identities.GetValue(Name);
         if not (Identity is TJSONString) then Exit;
         Hash:=Identity.Value;
-        FileName:=UpdateIOPath(TPath.Combine(AppPath,Name));
+        FileName:=RuntimeFilePath(UpdateIOPath(TPath.Combine(AppPath,Name)));
         if not TRegEx.IsMatch(Hash,'^[0-9a-fA-F]{64}$') or
           not FileExists(FileName) or
           not SameText(THashSHA2.GetHashStringFromFile(FileName),Hash) then Exit;

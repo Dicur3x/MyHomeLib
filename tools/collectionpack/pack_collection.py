@@ -909,12 +909,21 @@ class Packer:
         if self.root.exists() and not self.root.is_dir():
             raise PackingError('Путь сжатой копии не является папкой.')
         self.root.mkdir(parents=True, exist_ok=True)
-        marker = self.root / 'HomeLibRu-compressed.json'
-        if marker.exists():
-            previous = json.loads(marker.read_text(encoding='utf-8-sig'))
+        marker = self.root / 'HomeLibre-compressed.json'
+        previous_marker = marker if marker.exists() else self.root / 'HomeLibRu-compressed.json'
+        if previous_marker.exists():
+            previous = json.loads(previous_marker.read_text(encoding='utf-8-sig'))
             if (previous.get('dataset'), previous.get('engine'), previous.get('version'),
                     previous.get('images', 'original')) != (self.dataset, self.engine, API_VERSION, self.images):
                 raise PackingError('В этой папке другая коллекция или другие настройки сжатия. Выберите новую папку.')
+            if previous_marker != marker:
+                with self.lock():
+                    if marker.is_file():
+                        if json.loads(marker.read_text(encoding='utf-8-sig')) != previous:
+                            raise PackingError('Настройки сжатой копии изменились во время проверки.')
+                    else:
+                        atomic_json(marker, previous, replace=False)
+                    previous_marker.unlink(missing_ok=True)
         else:
             if any(self.root.iterdir()):
                 raise PackingError('Для новой сжатой копии нужна пустая папка.')
@@ -1022,7 +1031,9 @@ class Packer:
             if stage.exists():
                 if stage.is_symlink() or canonical(stage.parent) != canonical(self.root):
                     raise PackingError('Временная папка заменена ссылкой.')
-                marker = stage / 'HomeLibRu-stage.json'
+                marker = stage / 'HomeLibre-stage.json'
+                if not marker.is_file():
+                    marker = stage / 'HomeLibRu-stage.json'
                 if not marker.is_file() or json.loads(marker.read_text(encoding='utf-8')).get('dataset') != self.dataset:
                     raise PackingError('Нельзя подтвердить принадлежность временной папки.')
                 shutil.rmtree(stage)
@@ -1047,7 +1058,7 @@ class Packer:
     @contextmanager
     def working_stage(self):
         with temporary_work_directory(self.root, '.packing-') as stage:
-            atomic_json(stage / 'HomeLibRu-stage.json', dict(dataset=self.dataset))
+            atomic_json(stage / 'HomeLibre-stage.json', dict(dataset=self.dataset))
             with self.db:
                 self.db.execute('INSERT INTO stages VALUES(?,?)', (stage.name, self.dataset))
             # The temporary directory closes before we remove its
@@ -1105,8 +1116,8 @@ class Packer:
                 # New downloads can live beside existing generations when
                 # repacking this catalogue. Managed files must go via retention.
                 if (self.job.get('allow_copy_inputs') is not True or not name or
-                        name in ('archives', 'generations', 'homelibru-compressed.json',
-                                 'homelibru-native-packing.lock', 'packing.lock') or
+                        name in ('archives', 'generations', 'homelibre-compressed.json', 'homelibru-compressed.json',
+                                 'homelibre-native-packing.lock', 'homelibru-native-packing.lock', 'packing.lock') or
                         name.startswith(('.packing-', '.job-', 'packing.sqlite')) or
                         (name.startswith('collection') and '.hlc2' in name)):
                     raise PackingError('Исходный файл находится в служебной части сжатой копии: ' + str(file))

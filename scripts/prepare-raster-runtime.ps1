@@ -34,7 +34,7 @@ if ($Copy) {
         if ([string]::IsNullOrWhiteSpace($entry.Archive)) {throw 'Provide the pinned DjVu and 7-Zip installer files; they are extracted, never installed.'}
         if ((Get-FileHash -LiteralPath $entry.Archive -Algorithm SHA256).Hash -ine $entry.Spec.sha256) {throw "Official archive checksum mismatch: $($entry.Name)"}
         $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-        $staging = Join-Path $tempBase ('homelibru-raster-' + [guid]::NewGuid().ToString('N'))
+        $staging = Join-Path $tempBase ('homelibre-raster-' + [guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($staging) | Out-Null
         try {
             # 7-Zip installer may ignore the member selection. Only the pinned
@@ -52,7 +52,7 @@ if ($Copy) {
         } finally {
             $resolved = [IO.Path]::GetFullPath($staging)
             if (-not $resolved.StartsWith($tempBase.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or
-                -not [IO.Path]::GetFileName($resolved).StartsWith('homelibru-raster-')) {throw 'Unexpected staging path'}
+                -not [IO.Path]::GetFileName($resolved).StartsWith('homelibre-raster-')) {throw 'Unexpected staging path'}
             Remove-Item -LiteralPath $resolved -Recurse -Force
         }
     }
@@ -62,8 +62,11 @@ if ($Copy) {
         Copy-Item -LiteralPath (Join-Path $sourceDirectory $property.Name) -Destination (Join-Path $runtime 'djvu') -Force
     }
 }
-$helperSource = Join-Path $repository 'Utils\HomeLibDjvu\Out\Win32\HomeLibDjvu.exe'
-$helperTarget = Join-Path $runtime 'djvu\HomeLibDjvu.exe'
+$helperSource = Join-Path $repository 'Utils\HomeLibreDjvu\Out\Win32\HomeLibreDjvu.exe'
+if (-not (Test-Path -LiteralPath $helperSource -PathType Leaf)) {
+    $helperSource = Join-Path $repository 'Utils\HomeLibreDjvu\Out\Win32\HomeLibDjvu.exe'
+}
+$helperTarget = Join-Path $runtime 'djvu\HomeLibreDjvu.exe'
 if ($Copy) {
     if (-not (Test-Path -LiteralPath $helperSource -PathType Leaf) -or
         (Get-FileHash -LiteralPath $helperSource -Algorithm SHA256).Hash -ine $pin.viewer_helper.sha256) {
@@ -76,15 +79,15 @@ if (-not (Test-Path -LiteralPath $helperTarget -PathType Leaf) -or
     throw 'Persistent DjVu renderer missing or differs from the release pin.'
 }
 $helperSources = @{
-    'HomeLibDjvu.dpr'='Utils\HomeLibDjvu\HomeLibDjvu.dpr';
-    'HomeLibDjvu.dproj'='Utils\HomeLibDjvu\HomeLibDjvu.dproj';
+    'HomeLibreDjvu.dpr'='Utils\HomeLibreDjvu\HomeLibreDjvu.dpr';
+    'HomeLibreDjvu.dproj'='Utils\HomeLibreDjvu\HomeLibreDjvu.dproj';
     'unit_DjvuProtocol.pas'='Program\Units\unit_DjvuProtocol.pas';
-    'unit_DjvuRecovery.pas'='Utils\HomeLibDjvu\unit_DjvuRecovery.pas';
-    'README.md'='Utils\HomeLibDjvu\README.md';
-    'LICENSE'='Utils\HomeLibDjvu\LICENSE'
+    'unit_DjvuRecovery.pas'='Utils\HomeLibreDjvu\unit_DjvuRecovery.pas';
+    'README.md'='Utils\HomeLibreDjvu\README.md';
+    'LICENSE'='Utils\HomeLibreDjvu\LICENSE'
 }
 # The helper's complete matching source accompanies the GPL decoder sources.
-$sourceTarget = Join-Path $runtime 'djvu\HomeLibDjvu-source'
+$sourceTarget = Join-Path $runtime 'djvu\HomeLibreDjvu-source'
 if ($Copy) {[IO.Directory]::CreateDirectory($sourceTarget) | Out-Null}
 foreach ($entry in $helperSources.GetEnumerator()) {
     $source = Join-Path $repository $entry.Value

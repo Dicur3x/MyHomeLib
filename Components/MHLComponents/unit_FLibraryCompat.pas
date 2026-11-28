@@ -673,17 +673,7 @@ begin
   // base name.  Prefer this explicit cover for every supported book format.
   ArchiveName := FindSiblingArchive(ContainerFileName, 'covers');
   if not TryExtractExternalImage(ArchiveName, BookBaseName(BookEntryName), Bytes, IsCanceled) then
-  begin
-    // FLibrary moves an EPUB cover to image number zero before generating its
-    // image index.  Reading this one side-archive member avoids unpacking and
-    // rebuilding the complete nested EPUB merely to paint a thumbnail.
-    if not SameText(ExtractFileExt(BookEntryName), '.epub') then
-      Exit;
-    ArchiveName := FindSiblingArchive(ContainerFileName, 'images');
-    if not TryExtractExternalImage(ArchiveName,
-      BookBaseName(BookEntryName) + '/0', Bytes, IsCanceled) then
-      Exit;
-  end;
+    Exit;
 
   if IsJpegXL(Bytes) then
     Bytes := ConvertJpegXL(Bytes,IsCanceled,True);

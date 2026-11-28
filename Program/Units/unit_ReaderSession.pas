@@ -62,7 +62,7 @@ function ReaderSessionSourceMatches(const Request: TReaderSessionRequest;
 implementation
 
 uses System.IOUtils, System.JSON, System.RegularExpressions, Winapi.Windows,
-  unit_AtomicIniFile, unit_FileMutex, unit_ProgramUpdatePaths;
+  unit_AtomicIniFile, unit_FileMutex, unit_ProgramUpdatePaths, unit_ReaderRestartState;
 
 const MAX_SESSION_BYTES = 128 * 1024;
 
@@ -267,7 +267,7 @@ begin
   if OriginalSource<>'' then Result.OriginalSource:=AbsoluteFile(OriginalSource);
   Result.OriginalMember:=OriginalMember; Result.CatalogueRecent:=CatalogueRecent;
   if Assigned(NextVolume) then Result.NextVolume:=NextVolume^;
-  Folder:=TPath.Combine(AbsoluteFile(Directory),'HomeLibReader-session-'+Result.ID);
+  Folder:=TPath.Combine(AbsoluteFile(Directory),READER_SESSION_PREFIX+Result.ID);
   if DirectoryExists(UpdateIOPath(Folder)) then raise Exception.Create('Папка сеанса чтения уже существует.');
   if not ForceDirectories(UpdateIOPath(Folder)) then
     raise EInOutError.Create('Не удалось создать папку сеанса чтения: '+Folder);

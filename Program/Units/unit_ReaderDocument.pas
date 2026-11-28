@@ -1760,15 +1760,18 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         Cover:=Reference;
       end;
     end;
-    if (Cover=nil) or (Toc=nil) then Exit;
-    Href:=Attribute(Toc,'href'); CoverHref:=Attribute(Cover,'href');
-    if (Href='') or (CoverHref='') or Href.Contains('?') or CoverHref.Contains('?') or CoverHref.Contains('#') or
-      Href.Contains('\') or CoverHref.Contains('\') then Exit;
+    if Cover=nil then Exit;
+    CoverHref:=Attribute(Cover,'href');
+    if (CoverHref='') or CoverHref.Contains('?') or CoverHref.Contains('#') or CoverHref.Contains('\') then Exit;
+    try EpubGuideCoverPath:=ZipPath(PackagePath,CoverHref);
+    except on Error: Exception do Exit; end;
+    if Toc=nil then Exit;
+    Href:=Attribute(Toc,'href');
+    if (Href='') or Href.Contains('?') or Href.Contains('\') then Exit;
     At:=Pos('#',Href); if At>0 then Href:=Copy(Href,1,At-1);
     if Href='' then Exit;
     try
       EpubGuideTocPath:=ZipPath(PackagePath,Href);
-      EpubGuideCoverPath:=ZipPath(PackagePath,CoverHref);
     except on Error: Exception do Exit; end;
     if EpubGuideTocPath<>EpubGuideCoverPath then
       EpubGuideCoverTitle:=Trim(TRegEx.Replace(Attribute(Cover,'title'),'\s+',' '));
@@ -2759,6 +2762,12 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
 
   function NeedsJpegRecovery(const Image: TBytes): Boolean; forward;
 
+  function IsOpeningPicture: Boolean;
+  begin
+    Result:=(FPictures.Count=0) and (FCellWidth=0) and (FText.Length<=2048) and
+      (FText.ToString.Trim='');
+  end;
+
   function ReadEpubRasterViewport(const Drawing: IXMLDOMNode): Boolean;
   const SVGNamespace = 'http://www.w3.org/2000/svg';
     PositionValue = '\A[+-]?[0-9]{1,5}(?:\.[0-9]{1,5})?\z';
@@ -3052,7 +3061,9 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     end;
     Anchor:=CurrentPath+'#'+Attribute(Layer,'id');
     if not Anchor.EndsWith('#') and (Length(Anchor)<=4096) and (FAnchors.Count<100000) then RegisterEpubAnchor(Anchor);
+    var OpeningCover:=Reflowable and (EpubCoverPath<>'') and (EpubCoverPath=Member) and IsOpeningPicture;
     Picture(Bitmap,False,ArchiveMember,'',False,0,0,0,False,False,0,False,WidthPercentX100);
+    if OpeningCover then FOpeningCoverEnd:=FText.Length;
     Result:=True;
   end;
 
@@ -3333,7 +3344,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         Attribute(Root,'prefix').Contains('mhl: https://github.com/Dicur3x/MyHomeLib/conversion/') and
         Assigned(Root.selectSingleNode('./*[local-name()="metadata"]/*[local-name()="meta" and @property="mhl:fb2-description"]'));
       OwnKfxView:=(PackagePath='OEBPS/content.opf') and
-        ExtractFileName(FileName).StartsWith(KFX_READER_CACHE_PREFIX,True) and
+        CanonicalBookCacheName(ExtractFileName(FileName)).StartsWith(KFX_READER_CACHE_PREFIX,True) and
         not SameText(BookCacheSource(FileName),FileName);
       // Publisher navigation is authoritative, including chapters without h1-h6.
       // Resolve only anchors already encountered in the actual reading spine.
@@ -3599,6 +3610,55 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     for J:=0 to N.childNodes.length-1 do
     begin Result:=NodeWithID(N.childNodes.item[J],ID,Depth+1); if Assigned(Result) then Exit; end;
   end;
+  procedure RepairSplitFB2Chapter(const Section: IXMLDOMNode);
+  var TitleNode, LabelNode, NumberNode, CaptionNode: IXMLDOMNode; NumberText, CaptionText: string;
+    function NextElement(Node: IXMLDOMNode): IXMLDOMNode;
+    begin
+      while Assigned(Node) do
+      begin
+        if Node.nodeType=NODE_ELEMENT then Exit(Node);
+        if (Node.nodeType in [NODE_TEXT,NODE_CDATA_SECTION]) and (Trim(Node.text)<>'') then Break;
+        Node:=Node.nextSibling;
+      end;
+      Result:=nil;
+    end;
+    function PlainParagraph(const Node: IXMLDOMNode): Boolean;
+    begin
+      Result:=Assigned(Node) and (LocalName(Node)='p') and (Node.attributes.length=0) and
+        (Node.childNodes.length=1) and (Node.firstChild.nodeType in [NODE_TEXT,NODE_CDATA_SECTION]);
+    end;
+    function WhitespaceSiblings(Node: IXMLDOMNode): Boolean;
+    begin
+      while Assigned(Node) and (Node.nodeType<>NODE_ELEMENT) do
+      begin
+        if (Node.nodeType in [NODE_TEXT,NODE_CDATA_SECTION]) and (Trim(Node.text)<>'') then Exit(False);
+        Node:=Node.nextSibling;
+      end;
+      Result:=True;
+    end;
+  begin
+    // A broken export can close the title immediately after "Глава" and put
+    // the number and the dotted caption in two ordinary paragraphs.
+    TitleNode:=NextElement(Section.firstChild);
+    if not Assigned(TitleNode) or (LocalName(TitleNode)<>'title') then Exit;
+    LabelNode:=NextElement(TitleNode.firstChild);
+    if not PlainParagraph(LabelNode) or not SameText(Trim(LabelNode.text),'Глава') then Exit;
+    if not WhitespaceSiblings(LabelNode.nextSibling) or Assigned(NextElement(LabelNode.nextSibling)) then Exit;
+    NumberNode:=NextElement(TitleNode.nextSibling);
+    if not PlainParagraph(NumberNode) then Exit;
+    NumberText:=Trim(NumberNode.text);
+    if (Length(NumberText)>9) or not TRegEx.IsMatch(NumberText,'^[IVXLCDM]+$') then Exit;
+    CaptionNode:=NextElement(NumberNode.nextSibling);
+    if not PlainParagraph(CaptionNode) or not WhitespaceSiblings(CaptionNode.nextSibling) then Exit;
+    CaptionText:=Trim(CaptionNode.text);
+    if (Length(CaptionText)<3) or (Length(CaptionText)>240) or (CaptionText[1]<>'.') or
+      not CaptionText[2].IsWhiteSpace then Exit;
+    var CaptionStart:=CaptionText.Substring(1).Trim;
+    if (CaptionStart='') or not CaptionStart[1].IsLetter then Exit;
+    LabelNode.text:=Trim(LabelNode.text)+' '+NumberText+'. '+CaptionStart;
+    Section.removeChild(NumberNode);
+    Section.removeChild(CaptionNode);
+  end;
   function UnmarkedHeading(const N: IXMLDOMNode): Boolean;
   var Text: string; C: Char; Letters: Integer;
   begin
@@ -3636,6 +3696,121 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Result:=Result+Part;
       if Block then Result:=Result+' ';
     end;
+  end;
+  procedure RepairFlatFB2Outline(const Body: IXMLDOMNode);
+  const Roman = '[IVXLCDM]{1,9}';
+    Values: array[1..7] of Integer = (1,5,10,50,100,500,1000);
+  type TPart = record
+    Marker, Section, Caption, NumberMarkup: IXMLDOMNode;
+    Index: Integer;
+  end;
+  var Parts: TList<TPart>; Section, Title, ParagraphNode, NextSection, NextTitle: IXMLDOMNode;
+    PartSection, ChapterSection: IXMLDOMNode;
+    Number, CaptionText: string; Part: TPart; ActivePart, SectionIndex: Integer;
+    function NextElement(Node: IXMLDOMNode): IXMLDOMNode;
+    begin
+      while Assigned(Node) and (Node.nodeType<>NODE_ELEMENT) do
+      begin
+        if (Node.nodeType in [NODE_TEXT,NODE_CDATA_SECTION]) and (Trim(Node.text)<>'') then Exit(nil);
+        Node:=Node.nextSibling;
+      end;
+      Result:=Node;
+    end;
+    function Ordinal(const Text: string): Integer;
+    var Previous, Current: Integer;
+    begin
+      Result:=0; Previous:=0;
+      for var I:=Length(Text) downto 1 do
+      begin
+        Current:=Values[Pos(Text[I],'IVXLCDM')];
+        if Current<Previous then Dec(Result,Current) else Inc(Result,Current);
+        Previous:=Current;
+      end;
+    end;
+    function SimpleNumber(Node: IXMLDOMNode): Boolean;
+    begin
+      while Node.nodeType=NODE_ELEMENT do
+      begin
+        if not MatchText(LocalName(Node),['strong','emphasis']) or
+          (Node.attributes.length<>0) or (Node.childNodes.length<>1) then Exit(False);
+        Node:=Node.firstChild;
+      end;
+      Result:=(Node.nodeType=NODE_TEXT) and (Trim(Node.text)=Node.text);
+    end;
+  begin
+    if Attribute(Body,'name')<>'' then Exit;
+    Parts:=TList<TPart>.Create;
+    try
+      Section:=NextElement(Body.firstChild); SectionIndex:=0;
+      while Assigned(Section) do
+      begin
+        Check;
+        NextSection:=NextElement(Section.nextSibling);
+        if (LocalName(Section)='section') and (Section.attributes.length=0) and
+          Assigned(NextSection) and (LocalName(NextSection)='section') then
+        begin
+          Title:=NextElement(Section.firstChild);
+          if Assigned(Title) and (LocalName(Title)='title') and (Title.attributes.length=0) and
+            (NextElement(Title.nextSibling)=nil) then
+          begin
+            Number:=Trim(Title.text);
+            ParagraphNode:=NextElement(Title.firstChild);
+            NextTitle:=NextElement(NextSection.firstChild);
+            if (Trim(Section.text)=Number) and TRegEx.IsMatch(Number,'^'+Roman+'$') and Assigned(ParagraphNode) and
+              (LocalName(ParagraphNode)='p') and (ParagraphNode.attributes.length=0) and
+              (ParagraphNode.childNodes.length=1) and SimpleNumber(ParagraphNode.firstChild) and
+              (NextElement(ParagraphNode.nextSibling)=nil) and Assigned(NextTitle) and (LocalName(NextTitle)='title') then
+            begin
+              CaptionText:=Trim(HeadingText(NextTitle));
+              Part.NumberMarkup:=ParagraphNode.firstChild;
+              ParagraphNode:=NextElement(NextTitle.firstChild);
+              if Assigned(ParagraphNode) and (LocalName(ParagraphNode)='p') and
+                (Length(CaptionText)>2) and (Length(CaptionText)<=240) and CaptionText[1].IsLetter and
+                not TRegEx.IsMatch(CaptionText,'^'+Roman+'(?:[.\s]|$)') then
+              begin
+                if Ordinal(Number)<>Parts.Count+1 then Exit;
+                Part.Marker:=Section; Part.Section:=NextSection; Part.Caption:=ParagraphNode; Part.Index:=SectionIndex;
+                Parts.Add(Part);
+              end;
+            end;
+          end;
+        end;
+        Section:=NextSection; Inc(SectionIndex);
+      end;
+      // Repeated ordered part numbers are required before inferring hierarchy
+      // from sibling sections. Explicitly nested sections keep their depth.
+      if Parts.Count<2 then Exit;
+      ActivePart:=0;
+      Section:=Parts[0].Marker; SectionIndex:=Parts[0].Index;
+      while Assigned(Section) do
+      begin
+        Check;
+        NextSection:=NextElement(Section.nextSibling);
+        if (ActivePart<Parts.Count) and (SectionIndex=Parts[ActivePart].Index) then
+        begin
+          Part:=Parts[ActivePart]; Inc(ActivePart);
+          PartSection:=Part.Section; ChapterSection:=nil;
+          var Punctuation:=Part.Caption.insertBefore(Document.createTextNode('. '),Part.Caption.firstChild);
+          Part.Caption.insertBefore(Part.NumberMarkup,Punctuation);
+          Body.removeChild(Section);
+        end
+        else if Assigned(PartSection) and (SectionIndex<>Part.Index+1) then
+        begin
+          Title:=NextElement(Section.firstChild);
+          if (LocalName(Section)='section') and Assigned(Title) and (LocalName(Title)='title') then
+          begin
+            CaptionText:=Trim(HeadingText(Title));
+            if TRegEx.IsMatch(CaptionText,'^'+Roman+'\.\s+\S') then
+            begin PartSection.appendChild(Section); ChapterSection:=Section; end
+            else if Assigned(ChapterSection) and TRegEx.IsMatch(CaptionText,'^\d{1,3}\.\s+\S') then
+              ChapterSection.appendChild(Section)
+            else PartSection:=nil;
+          end
+          else PartSection:=nil;
+        end;
+        Section:=NextSection; Inc(SectionIndex);
+      end;
+    finally Parts.Free; end;
   end;
   const
     WordCompatibilityNamespace = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
@@ -4800,7 +4975,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     ShadeColor: string;
     function WriteTableRow: Boolean;
     const CellHalfGap = 55;
-    var Cells: TArray<IXMLDOMNode>; Widths: TArray<Integer>; Cell, Properties, WidthNode, Merge, Part, ContentNode: IXMLDOMNode;
+    var Cells: TArray<IXMLDOMNode>; Widths: TArray<Integer>; Cell, Properties, WidthNode, Merge, Part, ContentNode, TableNode: IXMLDOMNode;
       MergeKinds: TArray<TTableMerge>;
       CellInsets: TArray<Integer>;
       CellStyles: TArray<TReaderCellStyle>;
@@ -4845,13 +5020,44 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         else FBody.Append('\cell ');
       end;
       function PercentWidth(const Source: IXMLDOMNode): Integer;
-      var Parsed: TMatch; Number: Double;
+      var Parsed: TMatch; Number: Double; Value: string;
       begin
         Result:=0;
         Parsed:=TableWidthPattern.Match(Attribute(Source,'style'));
-        if Parsed.Success and TryStrToFloat(Parsed.Groups[1].Value,Number,TFormatSettings.Invariant) and
+        if Parsed.Success then Value:=Parsed.Groups[1].Value
+        else
+        begin
+          Value:=Attribute(Source,'width').Trim;
+          if not Value.EndsWith('%') then Exit;
+          SetLength(Value,Length(Value)-1);
+        end;
+        if TryStrToFloat(Value,Number,TFormatSettings.Invariant) and
           (Number>0) and (Number<=100) then
           Result:=Max(1,Round(Number*100));
+      end;
+      function TableColumnWidths: TArray<Integer>;
+      var Node, Col: IXMLDOMNode; Span, Percent: Integer;
+      begin
+        Result:=nil;
+        if not Assigned(TableNode) then Exit;
+        Node:=TableNode.firstChild;
+        while Assigned(Node) do
+        begin
+          if LocalName(Node)='colgroup' then Col:=Node.firstChild else Col:=Node;
+          while Assigned(Col) do
+          begin
+            if LocalName(Col)='col' then
+            begin
+              Span:=EnsureRange(StrToIntDef(Attribute(Col,'span'),1),1,63);
+              Percent:=PercentWidth(Col);
+              if (Percent=0) or (Length(Result)+Span>63) then Exit(nil);
+              for var Index:=1 to Span do Result:=Result+[Percent];
+            end;
+            if Col=Node then Break;
+            Col:=Col.nextSibling;
+          end;
+          Node:=Node.nextSibling;
+        end;
       end;
       function CellColorIndex(const Text: string; ForBackground: Boolean): Integer;
       var Value: Integer; Hex: string; Entry: TTableColor; Key: Cardinal;
@@ -4926,7 +5132,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         end;
       end;
       function ExpandHTMLSpans: Boolean;
-      var ExpandedCells: TArray<IXMLDOMNode>; ExpandedWidths, Percents: TArray<Integer>;
+      var ExpandedCells: TArray<IXMLDOMNode>; ExpandedWidths, Percents, ColumnWidths: TArray<Integer>;
         ExpandedKinds: TArray<TTableMerge>; NextSpans: TArray<TTableSpan>;
         Span: TTableSpan; Source: IXMLDOMNode;
         Column, Position, Columns, Percent, Rows: Integer; Kind: TTableMerge;
@@ -4976,7 +5182,22 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         end;
         if Length(ExpandedCells)>63 then Exit;
         Cells:=ExpandedCells; MergeKinds:=ExpandedKinds; HTMLTableSpans:=NextSpans;
-        if HasPercents then Widths:=Percents else Widths:=ExpandedWidths;
+        if HasPercents then Widths:=Percents
+        else
+        begin
+          Widths:=ExpandedWidths;
+          ColumnWidths:=TableColumnWidths;
+          if Length(ColumnWidths)=Column then
+          begin
+            Position:=0;
+            for var Index:=0 to High(Widths) do
+            begin
+              Columns:=Widths[Index]; Widths[Index]:=0;
+              for var Offset:=0 to Columns-1 do Inc(Widths[Index],ColumnWidths[Position+Offset]);
+              Inc(Position,Columns);
+            end;
+          end;
+        end;
         Total:=0;
         for var Width in Widths do Inc(Total,Width);
         Result:=True;
@@ -4986,6 +5207,12 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       if (Name<>'tr') or not Assigned(N.parentNode) or
         not MatchText(LocalName(N.parentNode),['tbl','table','tbody','thead','tfoot']) then Exit;
       if TableLevel>=15 then Exit;
+      if (E='.epub') or IsReaderHTML(E) then
+      begin
+        TableNode:=N.parentNode;
+        if MatchText(LocalName(TableNode),['tbody','thead','tfoot']) then TableNode:=TableNode.parentNode;
+        if LocalName(TableNode)<>'table' then TableNode:=nil;
+      end;
       Cell:=N.firstChild; Total:=0; NestedInRow:=False;
       while Assigned(Cell) do
       begin
@@ -5020,6 +5247,8 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         for I:=0 to High(Cells) do
         begin
           CellStyles[I]:=ReadCellStyle(Cells[I]);
+          if not CellStyles[I].HasBorders and Assigned(TableNode) and (Attribute(TableNode,'border').Trim='0') then
+            CellStyles[I].HasBorders:=True;
           for var Padding in CellStyles[I].Padding do RowHasPadding:=RowHasPadding or (Padding>=0);
           CellInsets[I]:=PaddingOrDefault(CellStyles[I],rcLeft)+PaddingOrDefault(CellStyles[I],rcRight);
           // RichEdit imports at most two explicit colors per row. Keep the
@@ -5135,6 +5364,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     Name:=LocalName(N); NoteStart:=-1; InitialStart:=-1; ChapterInitial:=False; NoteTarget:=''; LinkStart:=-1;
     if (Name='section') and Assigned(SavedQuoteSections) and
       SavedQuoteSections.ContainsKey(Attribute(N,'id')) then Name:='blockquote';
+    if (E='.fb2') and (Name='section') then RepairSplitFB2Chapter(N);
     ShadeStart:=-1;
     NumericLink:=False;
     if E='.docx' then
@@ -5680,9 +5910,9 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
           var InlineImage:=(WidthPercentX100=0) and not SizeInTwips and not LeftAligned and not UseCaption and (RuleHeight=0) and
             (WordCanvas or InlineEbookPicture(N,Bytes,DisplayWidth,DisplayHeight));
           var PicturePosition:=FText.Length;
-          var OpeningCover:=(FPictures.Count=0) and (FCellWidth=0) and (FText.Length<=2048) and
+          var OpeningCover:=IsOpeningPicture and
             (((E='.epub') and not EpubFixedLayout and (EpubCoverPath<>'') and (EpubImagePath=EpubCoverPath)) or
-             ((E='.fb2') and (Fb2CoverRef<>'') and (Ref=Fb2CoverRef))) and (FText.ToString.Trim='');
+             ((E='.fb2') and (Fb2CoverRef<>'') and (Ref=Fb2CoverRef)));
           Picture(Bytes,E='.docx',ArchiveMember,Caption,LeftAligned,DisplayWidth,DisplayHeight,RuleHeight,
             InlineImage,SizeInTwips,LeftTwips,WordCanvas,WidthPercentX100);
           if EpubImagePath<>'' then FAnchors.TryAdd(EpubImagePath+'#',PicturePosition);
@@ -5784,7 +6014,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     if InitialStart>=0 then
     begin
       for J:=InitialStart to FText.Length-1 do
-        if TCharacter.IsLetter(FText.Chars[J]) then
+        if TCharacter.IsLetterOrDigit(FText.Chars[J]) then
         begin
           Range:=Default(TReaderStyledRange); Range.Start:=J; Range.Count:=1;
           // Keep a decomposed accent with its decorated base letter.
@@ -6412,9 +6642,14 @@ begin
         if Node<>nil then
         begin
           var Before:=FText.Length;
+          var OpeningGuideCover:=(EpubGuideCoverPath<>'') and (CurrentPath=EpubGuideCoverPath) and
+            not EpubFixedLayout and IsOpeningPicture;
           ReadEpubMath(Node,Data);
           CollectNotes(Node,CurrentPath+'#',False);
           Walk(Node,0);
+          if OpeningGuideCover and (FPictures.Count=1) and (FText.Length-Before<=2048) and
+            (FText.ToString(Before,FText.Length-Before).Replace(#$FFFC,'').Trim='') then
+            FOpeningCoverEnd:=FText.Length;
           if (CurrentPath=EpubGuideCoverPath) and (FText.Length>Before) then GuideCoverRead:=True;
           if Assigned(EpubOutlineNodes) then
           begin
@@ -6622,7 +6857,14 @@ begin
           end;
         end;
         for I:=0 to Root.childNodes.length-1 do
-        begin Node:=Root.childNodes.item[I]; if LocalName(Node)='body' then Walk(Node,0); end;
+        begin
+          Node:=Root.childNodes.item[I];
+          if LocalName(Node)='body' then
+          begin
+            RepairFlatFB2Outline(Node);
+            Walk(Node,0);
+          end;
+        end;
         LoadSavedEpubOutline;
       end
       else

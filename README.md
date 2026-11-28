@@ -19,13 +19,13 @@ HomeLibre — программа для Windows, которая помогает
 
 ## Скачать и запустить
 
-[Скачать beta 18](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.18) · [История выпусков](docs/releases/README.md)
+[Скачать beta 19](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.19) · [История выпусков](docs/releases/README.md)
 
 Для HomeLibre нужна **Windows 10 или новее**. Выберите архив под разрядность Windows.
 
 | Комплект | Windows x64 | Windows x86 |
 | --- | --- | --- |
-| Компактный | `HomeLibre_x64_compact.zip` | `HomeLibre_compact.zip` |
+| Компактный | `HomeLibre_x64_minimal.zip` | `HomeLibre_minimal.zip` |
 | Полный | `HomeLibre_x64_full.zip` | `HomeLibre_full.zip` |
 
 Компактный комплект предлагает скачать модули, когда они понадобятся. Полный включает читалку, дополнительные модули и установщики WebView2 и .NET Framework для работы без интернета. Оба комплекта портативны. Книги скачиваются отдельно.
@@ -46,7 +46,13 @@ HomeLibre — программа для Windows, которая помогает
 Откройте **Помощь → Проверить обновления**. Для перехода с beta 13 сначала установите [beta 14](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.14), затем повторите проверку.
 [Ручное обновление и перенос профиля](Program/Help/upgrade.html).
 
-## Что нового в beta 18
+## Что нового в beta 19
+
+В читалке восстановлена вложенность оглавления в отдельных FB2, сноски остаются под своими страницами, а иллюстрации можно увеличивать и рассматривать прямо в книге. «Изменить сведения о книге…» теперь работает и для импортированных записей. В карточке можно исправить год, ISBN, аннотацию, серии и номера томов.
+
+[Список изменений beta 19](docs/releases/RELEASE_NOTES_3.0.0_pre1.19.md)
+
+### Что добавили в beta 18
 
 В каталоге можно вручную объединять авторов и серии, предварительно просмотрев их книги. Подготовка скачанного обновления выполняется в фоне. В читалке исправлено отображение панели навигации и прозрачных иллюстраций. Можно отдельно включить начало глав и подглав с новой страницы и увеличить обложку на первой странице. В экспорте восстановлен порядок рисунков в отдельных MOBI и AZW3 и уточнён выбор формата для Kindle. Чтение экспортированного KFX проверено на Kindle 10.
 
@@ -89,7 +95,7 @@ HomeLibre Reader можно запустить отдельно, чтобы чи
 | Презентации | PPT, PPS, POT, PPTX, PPTM, PPSX, PPSM, POTX, POTM, ODP, OTP | BookProcessing. Для PPT, PPS и POT также нужен DocSharp |
 | Таблицы | XLS, XLT, XLSX, XLSM, XLTX, XLTM, ODS, OTS | BookProcessing. Для XLS и XLT также нужен DocSharp |
 | Works и WordPerfect | WPS, WPD | BookProcessing и libwps/libwpd. Требуется 64-разрядная Windows |
-| Документы с фиксированными страницами | PDF, DJVU, DJV, DJU, DJM, DJVM, XPS, OXPS | PDFium для PDF, DjVuLibre для DjVu, HomeLibXps и BookProcessing для XPS и OXPS; OXPS требует Windows 8 или новее |
+| Документы с фиксированными страницами | PDF, DJVU, DJV, DJU, DJM, DJVM, XPS, OXPS | PDFium для PDF, DjVuLibre для DjVu, HomeLibreXps и BookProcessing для XPS и OXPS |
 | Книги Kindle | MOBI, AZW, AZW3, PRC | KindleUnpack и BookProcessing. Для некоторых старых вариантов также нужны кодеки calibre |
 | Книги Kindle с контейнером KFX | KFX, AZW8 | Модуль KFX/AZW8 (Boko). Поддерживаются отдельные файлы книг без DRM |
 | Интерактивные книги | SM | BookProcessing. Можно сохранить пройденную ветку |

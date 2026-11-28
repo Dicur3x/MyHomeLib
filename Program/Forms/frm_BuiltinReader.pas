@@ -16,6 +16,7 @@ const
 type
   TReaderInitialsMode = (rimNone, rimChapter, rimParagraph);
   TReaderPageLayout = (rplSingle, rplDouble, rplAutomatic, rplContinuous);
+  TReaderPageFootnotes = array[0..1] of string;
   TReaderPageTurn = (rptSpread, rptSliding);
   TReaderPageAppearance = (rpaFlat, rpaBook);
   TReaderThemeColorField = (rtcBackground, rtcText, rtcProgress);
@@ -38,12 +39,14 @@ type
   TfrmBuiltinReader = class;
   TReaderSurface = class(TCustomControl)
   private FReader: TfrmBuiltinReader;
+    FReleasingMouse: Boolean;
   protected
     procedure Paint; override;
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X,Y: Integer); override;
     procedure MouseMove(Shift: TShiftState; X,Y: Integer); override;
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer); override;
+    procedure WMLButtonUp(var Message: TWMLButtonUp); message WM_LBUTTONUP;
     procedure WMCaptureChanged(var Message: TMessage); message WM_CAPTURECHANGED;
     procedure WMGetDlgCode(var Message: TMessage); message WM_GETDLGCODE;
     procedure CMHintShow(var Message: TCMHintShow); message CM_HINTSHOW;
@@ -110,6 +113,9 @@ type
     FAnnotationLoadError: string;
     FAnnotationClick: Integer;
     FTextLinkClick: Integer;
+    FPictureClick: Integer;
+    FOpeningCoverBounds: TRect;
+    FPictureOverlay: TPanel;
     FAnnotationMouseDown: TPoint;
     FBookmarkPositions: TArray<Integer>;
     FPageHasBookmark, FBookmarkClick: Boolean;
@@ -125,7 +131,10 @@ type
     FSearchBackward, FUpdatingSearch: Boolean;
     FChapters: TComboBox;
     FContentsButton,FHideInterface: TButton;
-    FContentsRow: TPanel;
+    FContentsRow, FPageJumpPanel: TPanel;
+    FPageJumpEdit: TEdit;
+    FPageJumpTotal: TLabel;
+    FPageJumpButton: TButton;
     FChapterOutline, FChapterSourceTitles: TStringList;
     FChapterDepths: TList<Integer>;
     FChapterPageBreaks: TArray<TPoint>; // destination and end of preceding visible text
@@ -193,14 +202,16 @@ type
     FPage, FNext, FLength, FFontSize, FZoom, FWheel: Integer;
     FNight, FFullScreen, FInterfaceHidden, FReady, FClosing, FLoadFinished, FReadingMoved, FWheelControl: Boolean;
     FBookFormatting, FShowFootnotes, FDecorativeInitials, FTypographyDirty: Boolean;
+    FShowFootnotesChanged: Boolean;
     FInitialsMode: TReaderInitialsMode;
     FHeadingColors: array[0..ReaderCustomThemeIndex,0..1] of TColor;
     FChangedHeadingColors: array[0..ReaderCustomThemeIndex] of set of 0..1;
     FThemeBackgrounds, FThemeTexts, FThemeProgress: array[0..ReaderCustomThemeIndex] of TColor;
     FChangedThemeColors: array[0..ReaderCustomThemeIndex] of set of TReaderThemeColorField;
     FFootnotesPanel: TPanel;
-    FFootnotesLabel: TLabel;
-    FFootnotesMemo: TMemo;
+    FFootnoteColumns: array[0..1] of TPanel;
+    FFootnoteLabels: array[0..1] of TLabel;
+    FFootnoteMemos: array[0..1] of TMemo;
     FIdentity, FSettingsFile, FFileName, FBookTitle, FSourceWarning: string;
     FNormalBounds, FRestoredBounds: TRect;
     FFullScreenPlacement: TWindowPlacement;
@@ -264,6 +275,9 @@ type
     procedure PrepareVisiblePictures(Start, Finish: Integer);
     function TextCharacterAt(X,Y: Integer): Integer;
     function TextLinkTargetAt(X,Y: Integer): Integer;
+    function PictureAt(X,Y: Integer): Integer;
+    procedure ShowPicture(Index: Integer);
+    procedure ClosePicture(Sender: TObject);
     function FootnoteHintAt(const Cursor: TPoint; out Bounds: TRect): string;
     procedure UpdateTextSelection(X,Y: Integer);
     procedure SelectWordAt(X,Y: Integer);
@@ -288,6 +302,7 @@ type
     procedure ResizePage(Sender: TObject);
     procedure ScheduleResize(Sender: TObject);
     procedure KeyReader(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure PictureShortcut(var Message: TWMKey; var Handled: Boolean);
     procedure NextClick(Sender: TObject);
     procedure PreviousClick(Sender: TObject);
     procedure BiggerClick(Sender: TObject);
@@ -344,6 +359,10 @@ type
     procedure LayoutChoiceChanged(Sender: TObject);
     procedure ChapterClick(Sender: TObject);
     procedure ContentsClick(Sender: TObject);
+    procedure PageJumpClick(Sender: TObject);
+    procedure UpdatePageJump(RefreshNumber: Boolean = False);
+    function PageJumpCount: Integer;
+    procedure RememberShowFootnotes(Value: Boolean);
     procedure GoToTextPage(PageNumber: Integer);
     procedure CancelTextPageJump;
     procedure DrawChapterItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
@@ -364,7 +383,7 @@ type
     procedure SeekTick(Sender: TObject);
     procedure PaginationTick(Sender: TObject);
     procedure ResetPagination;
-    function MeasureGlobalPage(Start: Integer): Integer;
+    function MeasureGlobalPage(Start: Integer; out FirstBreak: Integer): Integer;
     procedure RebuildChapterTitles;
     procedure UpdateChapterPath;
     procedure UpdateCurrentChapter(Index: Integer);
@@ -391,10 +410,15 @@ type
     function FullTextHeight: Integer;
     function IllustrationHeight: Integer;
     procedure UpdateFootnotesPanel;
+    procedure LayoutFootnotes(const Notes: TReaderPageFootnotes; Height: Integer);
+    function MeasureTextFootnotes(Start, Height: Integer; Target: TBitmap;
+      out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer): Integer;
     procedure ApplyBookStyles(ColorsOnly: Boolean = False; Start: Integer = 0;
       Finish: Integer = MaxInt; FixedPitchRanges: TList<TPoint> = nil);
     procedure EnsureBookStyles(Start, Finish: Integer);
-    function FormatText(Start, Finish: Integer; Draw: Boolean; Target: TBitmap = nil; LayoutWidth: Integer = 0; LayoutHeight: Integer = 0; LookAhead: Boolean = False): Integer;
+    function FormatText(Start, Finish: Integer; Draw: Boolean; Target: TBitmap = nil;
+      LayoutWidth: Integer = 0; LayoutHeight: Integer = 0; LookAhead: Boolean = False;
+      FirstBreak: PInteger = nil; KnownFirstBreak: Integer = -1): Integer;
     function FormatTextColumn(Start, Finish: Integer; Draw: Boolean; Target: TBitmap;
       LayoutWidth, LayoutHeight, Left: Integer; Top: Integer = 0): Integer;
     function CurrentPosition: Integer;
@@ -612,7 +636,7 @@ implementation
 {$R '..\Resources\reader-icon.res'}
 
 uses unit_ReaderDOC, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
-  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats;
+  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache;
 
 const
   DefaultReaderNavigationKeys: TReaderNavigationKeys =
@@ -920,7 +944,8 @@ begin
     (not Assigned(FReader.FPDF) or FReader.FPDFPageHasText) then
   begin
     FReader.FTextSelecting:=False; FReader.FPDFSelecting:=False; MouseCapture:=False;
-    FReader.FAnnotationClick:=-1; FReader.FTextLinkClick:=-1; FReader.FBookmarkClick:=False;
+    FReader.FAnnotationClick:=-1; FReader.FTextLinkClick:=-1; FReader.FPictureClick:=-1;
+    FReader.FBookmarkClick:=False;
     FReader.SelectWordAt(X,Y); Exit;
   end;
   if Assigned(FReader) and (Button=mbLeft) then
@@ -930,6 +955,10 @@ begin
     FReader.FTextLinkClick:=FReader.TextLinkTargetAt(X,Y);
     FReader.FBookmarkClick:=FReader.FPageHasBookmark and PtInRect(FReader.BookmarkMarkerBounds,Point(X,Y));
     if FReader.FBookmarkClick then begin MouseCapture:=True; Exit; end;
+    FReader.FPictureClick:=-1;
+    if (FReader.FTextLinkClick<0) and (FReader.FAnnotationClick<0) and not (ssCtrl in Shift) then
+      FReader.FPictureClick:=FReader.PictureAt(X,Y);
+    if FReader.FPictureClick>=0 then begin MouseCapture:=True; Exit; end;
   end;
   if Assigned(FReader) and (Button=mbLeft) and not (ssCtrl in Shift) and Assigned(FReader.FPDF) then
   begin
@@ -973,10 +1002,12 @@ begin
 end;
 
 procedure TReaderSurface.MouseUp(Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+var Picture: Integer;
 begin
   inherited;
   if Assigned(FReader) and (Button=mbLeft) then
   begin
+    Picture:=FReader.FPictureClick; FReader.FPictureClick:=-1;
     if FReader.FTextSelecting then FReader.UpdateTextSelection(X,Y);
     FReader.FTextSelecting:=False; FReader.FPDFSelecting:=False; MouseCapture:=False;
     if FReader.FInspectionHold and FReader.FInspect then FReader.EndInspection;
@@ -992,6 +1023,9 @@ begin
       FReader.NavigateTo(FReader.FTextLinkClick);
     FReader.FTextLinkClick:=-1;
     FReader.FAnnotationClick:=-1; FReader.FBookmarkClick:=False;
+    if (Picture>=0) and not (ssCtrl in Shift) and
+      (Abs(X-FReader.FAnnotationMouseDown.X)<=3) and (Abs(Y-FReader.FAnnotationMouseDown.Y)<=3) and
+      (FReader.PictureAt(X,Y)=Picture) then FReader.ShowPicture(Picture);
   end;
 end;
 
@@ -1000,7 +1034,15 @@ begin
   inherited;
   if not Assigned(FReader) then Exit;
   FReader.FTextSelecting:=False; FReader.FPDFSelecting:=False;
+  if not FReleasingMouse then FReader.FPictureClick:=-1;
   if FReader.FInspectionHold and FReader.FInspect then FReader.EndInspection;
+end;
+
+procedure TReaderSurface.WMLButtonUp(var Message: TWMLButtonUp);
+begin
+  // VCL releases its capture before calling MouseUp on this control.
+  FReleasingMouse:=True;
+  try inherited; finally FReleasingMouse:=False; end;
 end;
 
 constructor TReaderLoadThread.Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding);
@@ -1096,9 +1138,9 @@ begin
   FGo.Anchors:=[akRight,akBottom]; FGo.Caption:='Перейти'; FGo.Default:=True; FGo.ModalResult:=mrOk;
   Close:=TReaderPaletteButton.Create(Self); Close.Parent:=Footer; Close.SetBounds(500,8,112,28);
   Close.Anchors:=[akRight,akBottom]; Close.Caption:='Закрыть'; Close.Cancel:=True; Close.ModalResult:=mrCancel;
-  FTree:=TTreeView.Create(Self); FTree.Parent:=Self; FTree.Align:=alClient;
+  FTree:=TReaderPaletteTree.Create(Self); FTree.Parent:=Self; FTree.Align:=alClient;
   FTree.ReadOnly:=True; FTree.RowSelect:=True; FTree.HideSelection:=False;
-  FTree.ShowLines:=False; FTree.ShowRoot:=True; FTree.BorderStyle:=bsNone;
+  FTree.ShowLines:=False; FTree.ShowRoot:=True; FTree.ShowButtons:=True; FTree.BorderStyle:=bsNone;
   FTree.Font.Size:=11; FTree.Indent:=22; OnResize:=TreeResize;
   FTree.OnCustomDrawItem:=DrawNode; FTree.OnDblClick:=OpenSelected; FTree.OnKeyDown:=TreeKey;
   FEmpty:=TLabel.Create(Self); FEmpty.Parent:=Self;
@@ -1468,7 +1510,7 @@ begin
   FChapterPath.Layout:=tlCenter; FChapterPath.EllipsisPosition:=epEndEllipsis;
   FChapterPath.Font.Name:='Segoe UI'; FChapterPath.Font.Size:=9; FChapterPath.ShowHint:=True;
   FChapterPath.Hint:='Текущая глава и её разделы';
-  FContentsRow:=TPanel.Create(Self); FContentsRow.Name:='ReaderContentsRow';
+  FContentsRow:=TPanel.Create(Self); FContentsRow.Name:='ReaderContentsRow'; FContentsRow.Caption:='';
   FContentsRow.Parent:=FTop; FContentsRow.BevelOuter:=bvNone;
   FHideInterface:=TReaderPaletteButton.Create(Self); FHideInterface.Parent:=FContentsRow;
   FHideInterface.Name:='ReaderHideInterface'; FHideInterface.Caption:='Скрыть интерфейс';
@@ -1491,6 +1533,18 @@ begin
   TReaderChapterSelector(FChapters).OpenContents:=ContentsClick; FChapters.Parent:=FContentsRow; FChapters.DropDownCount:=20;
   FChapters.Visible:=False;
   FChapters.TextHint:='Содержание книги'; FChapters.Style:=csOwnerDrawFixed; FChapters.ItemHeight:=24; FChapters.OnDrawItem:=DrawChapterItem; FChapters.OnChange:=ChapterClick; FChapters.Hint:='Содержание книги'; FChapters.ShowHint:=True;
+  FPageJumpPanel:=TPanel.Create(Self); FPageJumpPanel.Parent:=FContentsRow;
+  FPageJumpPanel.Name:='ReaderPageJumpPanel'; FPageJumpPanel.Caption:='';
+  FPageJumpPanel.BevelOuter:=bvNone; FPageJumpPanel.Visible:=False;
+  FPageJumpEdit:=TEdit.Create(Self); FPageJumpEdit.Parent:=FPageJumpPanel;
+  FPageJumpEdit.Name:='ReaderPageNumber'; FPageJumpEdit.NumbersOnly:=True; FPageJumpEdit.MaxLength:=10;
+  FPageJumpEdit.TextHint:='Страница'; FPageJumpEdit.Hint:='Номер страницы · Enter — перейти · Esc — закрыть';
+  FPageJumpEdit.ShowHint:=True;
+  FPageJumpTotal:=TLabel.Create(Self); FPageJumpTotal.Parent:=FPageJumpPanel; FPageJumpTotal.Name:='ReaderPageTotal';
+  FPageJumpTotal.Caption:=''; FPageJumpTotal.AutoSize:=False; FPageJumpTotal.Layout:=tlCenter;
+  FPageJumpTotal.EllipsisPosition:=epEndEllipsis;
+  FPageJumpButton:=TReaderPaletteButton.Create(Self); FPageJumpButton.Parent:=FPageJumpPanel;
+  FPageJumpButton.Name:='ReaderPageJumpApply'; FPageJumpButton.Caption:='Перейти'; FPageJumpButton.OnClick:=PageJumpClick;
   FBottom:=TPanel.Create(Self); FBottom.Parent:=Self; FBottom.Align:=alBottom; FBottom.Height:=40; FBottom.BevelOuter:=bvNone;
   FBottom.Name:='ReaderFooter'; FBottom.Caption:='';
   FStatus:=TLabel.Create(Self); FStatus.Parent:=FBottom; FStatus.Align:=alClient; FStatus.Layout:=tlCenter; FStatus.Alignment:=taCenter;
@@ -1508,18 +1562,26 @@ begin
   FFootnotesPanel:=TPanel.Create(Self); FFootnotesPanel.Parent:=Self;
   FFootnotesPanel.Align:=alBottom; FFootnotesPanel.Top:=0; FFootnotesPanel.Height:=110;
   FFootnotesPanel.BevelOuter:=bvNone; FFootnotesPanel.Caption:=''; FFootnotesPanel.Visible:=False;
-  FFootnotesPanel.Padding.SetBounds(16,8,16,8);
-  with TBevel.Create(Self) do begin Parent:=FFootnotesPanel; Align:=alTop; Height:=6; Shape:=bsTopLine; end;
-  FFootnotesLabel:=TLabel.Create(Self); FFootnotesLabel.Parent:=FFootnotesPanel;
-  FFootnotesLabel.Align:=alTop; FFootnotesLabel.AutoSize:=False; FFootnotesLabel.Height:=24;
-  FFootnotesLabel.Font.Style:=[fsBold]; FFootnotesLabel.Caption:='Сноски на этой странице';
-  FFootnotesMemo:=TMemo.Create(Self); FFootnotesMemo.Parent:=FFootnotesPanel;
-  FFootnotesMemo.Align:=alClient; FFootnotesMemo.ReadOnly:=True; FFootnotesMemo.WordWrap:=True;
-  FFootnotesMemo.ScrollBars:=ssVertical; FFootnotesMemo.BorderStyle:=bsNone;
-  FFootnotesMemo.Font.Name:='Segoe UI'; FFootnotesMemo.Font.Size:=10;
-  FFootnotesMemo.Font.Quality:=fqClearTypeNatural;
-  FFootnotesMemo.StyleElements:=FFootnotesMemo.StyleElements-[seClient,seFont];
-  FSearchPanel:=TPanel.Create(Self); FSearchPanel.Name:='ReaderSearchPanel'; FSearchPanel.Parent:=Self; FSearchPanel.Align:=alTop; FSearchPanel.Height:=98; FSearchPanel.Visible:=False;
+  for I:=Low(FFootnoteColumns) to High(FFootnoteColumns) do
+  begin
+    FFootnoteColumns[I]:=TPanel.Create(Self); FFootnoteColumns[I].Parent:=FFootnotesPanel;
+    FFootnoteColumns[I].BevelOuter:=bvNone; FFootnoteColumns[I].Caption:='';
+    FFootnoteColumns[I].ParentColor:=True; FFootnoteColumns[I].StyleElements:=[];
+    FFootnoteColumns[I].Padding.SetBounds(16,8,16,8);
+    with TBevel.Create(Self) do begin Parent:=FFootnoteColumns[I]; Align:=alTop; Height:=6; Shape:=bsTopLine; end;
+    FFootnoteLabels[I]:=TLabel.Create(Self); FFootnoteLabels[I].Parent:=FFootnoteColumns[I];
+    FFootnoteLabels[I].Align:=alTop; FFootnoteLabels[I].AutoSize:=False; FFootnoteLabels[I].Height:=24;
+    FFootnoteLabels[I].Font.Style:=[fsBold]; FFootnoteLabels[I].Caption:='Сноски на этой странице';
+    FFootnoteMemos[I]:=TMemo.Create(Self); FFootnoteMemos[I].Parent:=FFootnoteColumns[I];
+    FFootnoteMemos[I].Name:='ReaderPageFootnotes'+IntToStr(I+1);
+    FFootnoteMemos[I].Align:=alClient; FFootnoteMemos[I].ReadOnly:=True; FFootnoteMemos[I].WordWrap:=True;
+    FFootnoteMemos[I].ScrollBars:=ssVertical; FFootnoteMemos[I].BorderStyle:=bsNone;
+    FFootnoteMemos[I].Font.Name:='Segoe UI'; FFootnoteMemos[I].Font.Size:=10;
+    FFootnoteMemos[I].Font.Quality:=fqClearTypeNatural;
+    FFootnoteMemos[I].StyleElements:=FFootnoteMemos[I].StyleElements-[seClient,seFont];
+  end;
+  FSearchPanel:=TPanel.Create(Self); FSearchPanel.Name:='ReaderSearchPanel'; FSearchPanel.Caption:='';
+  FSearchPanel.Parent:=Self; FSearchPanel.Align:=alTop; FSearchPanel.Height:=98; FSearchPanel.Visible:=False;
   SearchRow:=TPanel.Create(Self); SearchRow.Parent:=FSearchPanel; SearchRow.Align:=alTop; SearchRow.Height:=32; SearchRow.BevelOuter:=bvNone;
   SearchButton('×',28,SearchCloseClick);
   FSearch:=TEdit.Create(Self); FSearch.Parent:=SearchRow; FSearch.Align:=alClient; FSearch.TextHint:='Найти… Enter / Shift+Enter'; FSearch.OnKeyDown:=SearchKey;
@@ -1549,7 +1611,8 @@ begin
   FRasterPanBar.OnScroll:=RasterPanScroll;
   FPDFSelectionAnchor:=-1; FPDFSelectionEnd:=-1; FTextSelectionStart:=-1; FTextSelectionEnd:=-1; FInspectionHold:=True; FSelectionEnabled:=True;
   FCopyMenu:=TPopupMenu.Create(Self); FCopyMenu.Name:='ReaderSelectionMenu'; FCopyMenu.OnPopup:=CopyMenuPopup;
-  FAnnotationMenu:=TPopupMenu.Create(Self); FAnnotationMenu.Name:='ReaderAnnotationMenu'; FAnnotationClick:=-1; FSurface.ShowHint:=True;
+  FAnnotationMenu:=TPopupMenu.Create(Self); FAnnotationMenu.Name:='ReaderAnnotationMenu'; FAnnotationClick:=-1;
+  FPictureClick:=-1; FSurface.ShowHint:=True;
   FCopyItem:=TMenuItem.Create(FCopyMenu); FCopyItem.Caption:='Копировать выделенный текст';
   FCopyItem.OnClick:=CopyTextClick; FCopyItem.ShortCut:=ShortCut(Ord('C'),[ssCtrl]);
   FCopyMenu.Items.Add(FCopyItem);
@@ -1635,7 +1698,7 @@ begin
   FInterfaceReturn.Font.Size:=8; FInterfaceReturn.TabStop:=False;
   FInterfaceReturn.Visible:=False; FInterfaceReturn.OnClick:=InterfaceClick;
   FInterfaceReturn.Hint:='Вернуть меню и панели читалки'; FInterfaceReturn.ShowHint:=True;
-  OnKeyDown:=KeyReader; OnResize:=ScheduleResize; OnClose:=CloseReader;
+  OnKeyDown:=KeyReader; OnShortCut:=PictureShortcut; OnResize:=ScheduleResize; OnClose:=CloseReader;
   FButtons.OnResize:=ArrangeToolbar; ArrangeToolbar(nil);
   RefreshWindowTheme;
 end;
@@ -1665,9 +1728,9 @@ end;
 
 procedure TfrmBuiltinReader.ArrangeToolbar(Sender: TObject);
 var X,Y,W,H,Gap,Padding,RowHeight,Extra,PreviousHeight,DPI,ContentsHeight,PathHeight,
-  NavigationWidth,ContentsWidth,HideWidth,ScreenWidth,ContentsY,ContentsRight: Integer;
+  NavigationWidth,ContentsWidth,HideWidth,ScreenWidth,ContentsY,ContentsRight,RequiredWidth: Integer;
 begin
-  if FArrangingToolbar or not Assigned(FChapters) or not Assigned(FToolbarItems) then Exit;
+  if FArrangingToolbar or not Assigned(FPageJumpButton) or not Assigned(FToolbarItems) then Exit;
   FArrangingToolbar:=True; PreviousHeight:=FTop.Height;
   // CurrentPPI reports the physical monitor even during explicit VCL scaling.
   // Match the controls/font scale, as the note editor does for its layout.
@@ -1700,7 +1763,9 @@ begin
       ContentsRight:=Max(0,NavigationWidth-HideWidth-ScreenWidth);
       ContentsY:=0;
       ContentsHeight:=Max(RowHeight,FChapters.Height);
-      if FContentsButton.Visible and (ContentsRight<ContentsWidth+MulDiv(84,DPI,96)*Ord(FChapters.Visible)) then
+      RequiredWidth:=ContentsWidth+MulDiv(84,DPI,96)*Ord(FChapters.Visible);
+      if FPageJumpPanel.Visible then RequiredWidth:=MulDiv(320,DPI,96);
+      if (FContentsButton.Visible or FPageJumpPanel.Visible) and (ContentsRight<RequiredWidth) then
       begin
         ContentsY:=RowHeight;
         ContentsRight:=NavigationWidth;
@@ -1710,6 +1775,17 @@ begin
       FContentsButton.SetBounds(0,ContentsY,ContentsWidth,RowHeight);
       FChapters.SetBounds(ContentsWidth,ContentsY+(ContentsHeight-FChapters.Height) div 2,
         Max(0,ContentsRight-ContentsWidth),FChapters.Height);
+      if FPageJumpPanel.Visible then
+      begin
+        FPageJumpPanel.SetBounds(0,ContentsY,ContentsRight,ContentsHeight);
+        W:=Min(MulDiv(80,DPI,96),ContentsRight div 3);
+        FPageJumpEdit.SetBounds(Padding,(ContentsHeight-FPageJumpEdit.Height) div 2,W,FPageJumpEdit.Height);
+        X:=FPageJumpEdit.Left+W+Gap;
+        W:=Min(MulDiv(84,DPI,96),Max(0,ContentsRight-X-Gap));
+        H:=Min(MulDiv(174,DPI,96),Max(0,ContentsRight-X-W-2*Gap));
+        FPageJumpTotal.SetBounds(X,0,H,ContentsHeight);
+        FPageJumpButton.SetBounds(X+H+Gap,0,W,RowHeight);
+      end;
       Inc(ContentsHeight,ContentsY);
       PathHeight:=MulDiv(22,DPI,96)*Ord(FChapterPath.Visible);
       FTop.Height:=FButtons.Height+ContentsHeight+PathHeight;
@@ -1817,6 +1893,7 @@ end;
 destructor TfrmBuiltinReader.Destroy;
 begin
   FClosing:=True; FEdgeTimer.Enabled:=False; FScrollTimer.Enabled:=False; FSeekTimer.Enabled:=False; FPaginationTimer.Enabled:=False; FreeAndNil(FLoadStatus);
+  FPictureOverlay.Free;
   FPageTimer.Enabled:=False;
   if Assigned(FPageWorker) then begin FPageWorker.Terminate; FPageWorker.WaitFor; FreeAndNil(FPageWorker); end;
   FreeAndNil(FUnreadablePages);
@@ -1833,13 +1910,15 @@ procedure TfrmBuiltinReader.OpenBook(const FileName, BookTitle, Identity, Settin
   const OnProgress: TProc<Integer>; StartPosition: Integer);
 var Chapter: TPDFChapter;
 begin
+  ClosePicture(nil);
+  FPageJumpPanel.Visible:=False;
   FRequiredComponent := '';
   FreeAndNil(FOpeningCoverImage); FOpeningCoverImageLoaded:=False;
   FPastEndNotified:=False;
   FUnreadablePages.Clear; FLastReadableRasterPage:=-1;
   FMissingFonts.Clear; FFontOfferDeclined:=False; FFontsDownloading:=False; FFontOffer.Visible:=False;
   FSourceWarning:=PreparedDOCWarning(FileName);
-  if ExtractFileName(FileName).StartsWith('homelib-epub-recovered-',True) then
+  if CanonicalBookCacheName(ExtractFileName(FileName)).StartsWith(BOOK_CACHE_FILE_PREFIX+'epub-recovered-',True) then
     FSourceWarning:='EPUB повреждён. Показана доступная часть книги';
   FFileName:=FileName; FIdentity:=Copy(THashSHA2.GetHashString(Identity),1,40);
   FSettingsFile:=SettingsFile; FOnProgress:=OnProgress; FBookTitle:=BookTitle;
@@ -2550,6 +2629,7 @@ begin
   end;
   ResetScroll;
   FPageLayout:=Value;
+  if TextPageCount=1 then FFootnoteColumns[1].Visible:=False;
 end;
 
 procedure TfrmBuiltinReader.SetPageLayout(Value: TReaderPageLayout);
@@ -2571,7 +2651,9 @@ begin
   if FFootnotesPanel.Visible then Inc(Result,FFootnotesPanel.Height);
 end;
 
-function TfrmBuiltinReader.FormatText(Start, Finish: Integer; Draw: Boolean; Target: TBitmap; LayoutWidth, LayoutHeight: Integer; LookAhead: Boolean): Integer;
+function TfrmBuiltinReader.FormatText(Start, Finish: Integer; Draw: Boolean; Target: TBitmap;
+  LayoutWidth, LayoutHeight: Integer; LookAhead: Boolean; FirstBreak: PInteger;
+  KnownFirstBreak: Integer): Integer;
 var I, Count, Width, Left, Top, TileEnd: Integer;
 begin
   if not Assigned(Target) then Target:=FBitmap;
@@ -2584,6 +2666,7 @@ begin
   begin
     if Draw then FSpreadBreaks[I]:=Result;
     Left:=I*(Width+TextPageGap); Top:=0; TileEnd:=Finish;
+    if (I=0) and (Count=2) and (KnownFirstBreak>=Start) then TileEnd:=KnownFirstBreak;
     if LookAhead then
     begin
       Left:=0; Top:=I*LayoutHeight;
@@ -2593,6 +2676,10 @@ begin
     end;
     if (Result<FLength) and ((TileEnd<0) or (Result<TileEnd)) then
       Result:=FormatTextColumn(Result,TileEnd,Draw,Target,Width,LayoutHeight,Left,Top);
+    // Draw both columns from the same measured seam, including when native
+    // RichEdit returns a different range after painting a table cell.
+    if (I=0) and (Count=2) and (KnownFirstBreak>=Start) then Result:=KnownFirstBreak;
+    if (I=0) and Assigned(FirstBreak) then FirstBreak^:=Result;
     if Draw then FSpreadBreaks[I+1]:=Result;
   end;
 end;
@@ -2977,7 +3064,7 @@ begin
 end;
 
 procedure TfrmBuiltinReader.RenderPage(KnownFirstBreak: Integer);
-var I, FullHeight, NotesHeight: Integer; Notes: string; NotesRect: TRect;
+var I, FullHeight, NotesHeight, FirstBreak: Integer; Notes: TReaderPageFootnotes;
 begin
   FVisibleAnnotations:=nil; FSurface.Hint:=''; FAnnotationClick:=-1;
   if not Assigned(FPDF) then SyncRasterPanBar;
@@ -2985,6 +3072,7 @@ begin
   if not FReady or FClosing or (Assigned(FPageWorker) and not FPageWorker.Prefetch) or (FSurface.ClientWidth<100) or (FSurface.ClientHeight<100) then Exit;
   if Assigned(FPDF) then
   begin
+    UpdateFootnotesPanel;
     FPDF.SetVisibleRange(FPage,Min(RasterPageCount,FPDF.PageCount-FPage));
     if FPDF.AsyncPages then
       for I:=FPage to Min(FPDF.PageCount-1,FPage+TextPageCount-1) do
@@ -3005,38 +3093,19 @@ begin
   end
   else
   begin
+    FOpeningCoverBounds:=TRect.Empty;
     FPageSelection.Clear; if Assigned(FSecondPageSelection) then FSecondPageSelection.Clear; FTextSelecting:=False; FTextSelectionStart:=-1; FTextSelectionEnd:=-1; FTextSelectionRects:=nil;
     if FSelectionEnabled then FSurface.Cursor:=crIBeam else FSurface.Cursor:=crDefault;
     FullHeight:=FullTextHeight;
     ClearTextHighlights;
-    Notes:=''; NotesHeight:=0;
+    Notes:=Default(TReaderPageFootnotes); NotesHeight:=0;
     if not ContinuousReading then
     begin
       FBitmap.SetSize(FSurface.ClientWidth,FullHeight);
-      FNext:=FormatText(CurrentPosition,-1,False);
-      if FShowFootnotes and Assigned(FDocument) then
-        Notes:=FDocument.FootnotesForRange(CurrentPosition,FNext);
+      FNext:=MeasureTextFootnotes(CurrentPosition,FullHeight,FBitmap,Notes,NotesHeight,FirstBreak);
+      if NotesHeight>0 then FBitmap.SetSize(FSurface.ClientWidth,FullHeight-NotesHeight);
     end;
-    if Notes<>'' then
-    begin
-      FBitmap.Canvas.Font.Assign(FFootnotesMemo.Font);
-      NotesRect:=Rect(0,0,Max(40,FSurface.ClientWidth-56),0);
-      DrawText(FBitmap.Canvas.Handle,PChar(Notes),Length(Notes),NotesRect,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      NotesHeight:=Min(Max(70,NotesRect.Height+54),Max(70,Min(200,FullHeight div 3)));
-      FBitmap.SetSize(FSurface.ClientWidth,Max(100,FullHeight-NotesHeight));
-      FNext:=FormatText(CurrentPosition,-1,False);
-      Notes:=FDocument.FootnotesForRange(CurrentPosition,FNext);
-      // If reserving room moves the first reference off this page, end the
-      // body before that reference. Its note will accompany the next page.
-      if Notes='' then begin NotesHeight:=0; FBitmap.SetSize(FSurface.ClientWidth,FullHeight); end;
-    end;
-    DisableAlign;
-    try
-      FFootnotesPanel.Height:=Max(70,NotesHeight); FFootnotesPanel.Visible:=Notes<>'';
-      FFootnotesMemo.Color:=ThemeBackground; FFootnotesMemo.Font.Color:=ThemeText;
-      FFootnotesPanel.Color:=ThemeBackground; FFootnotesLabel.Font.Color:=HeadingColor;
-      FFootnotesMemo.Text:=Notes; FFootnotesLabel.Caption:='Сноски на этой странице';
-    finally EnableAlign; end;
+    LayoutFootnotes(Notes,NotesHeight);
     if ContinuousReading then
     begin
       FScrollTileHeight:=FSurface.ClientHeight;
@@ -3056,7 +3125,7 @@ begin
     PrepareVisiblePictures(CurrentPosition,FNext);
     if ContinuousReading then
       FNext:=FormatText(CurrentPosition,FNext,True,FBitmap,FSurface.ClientWidth,FScrollTileHeight,True)
-    else FNext:=FormatText(CurrentPosition,FNext,True);
+    else FNext:=FormatText(CurrentPosition,FNext,True,nil,0,0,False,nil,FirstBreak);
     if TextPageCount=2 then
     begin
       FBitmap.Canvas.Pen.Color:=$00D8D8D8; if FNight then FBitmap.Canvas.Pen.Color:=$00404040;
@@ -3084,6 +3153,7 @@ begin
   FLastPageInteraction:=GetTickCount64;
   if FSearchStatus<>'' then FStatus.Caption:=FSearchStatus
   else if FSourceWarning<>'' then FStatus.Caption:=FSourceWarning+' · '+FStatus.Caption;
+  UpdatePageJump(True);
   UpdateReadingPercent;
   FProgressLine.Invalidate; FSurface.Invalidate; PrefetchNextPage;
 end;
@@ -3307,18 +3377,100 @@ end;
 
 procedure TfrmBuiltinReader.UpdateFootnotesPanel;
 begin
-  if not FShowFootnotes or not Assigned(FDocument) then FFootnotesPanel.Visible:=False;
-  // RenderPage decides visibility from references on this page, not the whole book.
+  if not FShowFootnotes or not Assigned(FDocument) or Assigned(FPDF) then
+    FFootnotesPanel.Visible:=False;
+end;
+
+procedure TfrmBuiltinReader.LayoutFootnotes(const Notes: TReaderPageFootnotes; Height: Integer);
+var I, Width, Columns: Integer;
+begin
+  DisableAlign;
+  try
+    FFootnotesPanel.Visible:=Height>0;
+    if Height>0 then FFootnotesPanel.Height:=Height;
+    FFootnotesPanel.Color:=ThemeBackground;
+    Width:=TextPageWidth; Columns:=TextPageCount;
+    for I:=Low(Notes) to High(Notes) do
+    begin
+      FFootnoteColumns[I].Visible:=(Height>0) and (I<Columns) and (Notes[I]<>'');
+      if not FFootnoteColumns[I].Visible then Continue;
+      FFootnoteColumns[I].SetBounds(I*(Width+TextPageGap),0,Width,Height);
+      FFootnoteLabels[I].Font.Color:=HeadingColor;
+      FFootnoteMemos[I].Color:=ThemeBackground; FFootnoteMemos[I].Font.Color:=ThemeText;
+      FFootnoteMemos[I].Text:=Notes[I];
+    end;
+  finally EnableAlign; end;
+end;
+
+function TfrmBuiltinReader.MeasureTextFootnotes(Start, Height: Integer; Target: TBitmap;
+  out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer): Integer;
+var Required, Minimum, Maximum, Width, ClientWidth: Integer; Box: TRect; Note: string;
+begin
+  Notes:=Default(TReaderPageFootnotes); NotesHeight:=0;
+  ClientWidth:=FSurface.ClientWidth;
+  Minimum:=MulDiv(70,CurrentPPI,96);
+  Maximum:=Min(Max(0,Height-100),Max(Minimum,Min(MulDiv(200,CurrentPPI,96),Height div 3)));
+  repeat
+    Result:=FormatText(Start,-1,False,Target,ClientWidth,Height-NotesHeight,False,@FirstBreak);
+    if not FShowFootnotes or not Assigned(FDocument) or not FDocument.HasFootnotes then Exit;
+    Notes[0]:=FDocument.FootnotesForRange(Start,FirstBreak);
+    if FirstBreak<Result then Notes[1]:=FDocument.FootnotesForRange(FirstBreak,Result)
+    else Notes[1]:='';
+    if (Notes[0]='') and (Notes[1]='') then
+    begin
+      // Keep this break if a reference moved to the next spread.
+      NotesHeight:=0;
+      Exit;
+    end;
+    Width:=Max(40,TextPageWidth(ClientWidth)-MulDiv(56,CurrentPPI,96));
+    Target.Canvas.Font.Assign(FFootnoteMemos[0].Font);
+    Required:=Minimum;
+    for Note in Notes do
+      if Note<>'' then
+      begin
+        Box:=Rect(0,0,Width,0);
+        DrawText(Target.Canvas.Handle,PChar(Note),Length(Note),Box,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+        Required:=Max(Required,Box.Height+MulDiv(54,CurrentPPI,96));
+      end;
+    Required:=Min(Required,Maximum);
+    if Required<=NotesHeight then Exit;
+    NotesHeight:=Required;
+  until False;
 end;
 
 procedure TfrmBuiltinReader.SetShowFootnotes(Value: Boolean);
 begin
   if FShowFootnotes=Value then Exit;
-  FShowFootnotes:=Value; UpdateFootnotesPanel; InvalidateLayout;
+  RememberShowFootnotes(Value);
+  UpdateFootnotesPanel; InvalidateLayout;
+end;
+
+procedure TfrmBuiltinReader.RememberShowFootnotes(Value: Boolean);
+var Ini: TMemIniFile;
+begin
+  if FShowFootnotes=Value then Exit;
+  FShowFootnotes:=Value;
+  FShowFootnotesChanged:=True;
+  if FSettingsFile='' then Exit;
+  try
+    Ini:=TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
+    try
+      Ini.WriteBool('Reader','ShowFootnotes',Value);
+      SaveMemIniFileAtomically(Ini);
+      FShowFootnotesChanged:=False;
+    finally Ini.Free; end;
+  except
+    // The normal close can retry if Windows was replacing the profile.
+    on E: Exception do LogDiagnosticError('reader-footnotes-settings',E);
+  end;
 end;
 
 function TfrmBuiltinReader.VisibleFootnotes: string;
-begin if FFootnotesPanel.Visible then Result:=FFootnotesMemo.Text else Result:=''; end;
+begin
+  Result:='';
+  if FFootnotesPanel.Visible and Assigned(FDocument) then
+    Result:=FDocument.FootnotesForRange(CurrentPosition,FNext);
+end;
 
 procedure TfrmBuiltinReader.SetBookFormatting(Value: Boolean);
 begin
@@ -3406,6 +3558,7 @@ procedure TfrmBuiltinReader.NextPage;
 var KnownFirstBreak, NextPosition: Integer;
 begin
   if not FReady then Exit;
+  ClosePicture(nil);
   CancelTextPageJump;
   KnownFirstBreak:=-1;
   if Assigned(FPDF) and FPDF.AsyncPages then
@@ -3446,6 +3599,7 @@ procedure TfrmBuiltinReader.PreviousPage;
 var L,H,M,Target,Start,Index: Integer; S: string;
 begin
   if not FReady then Exit;
+  ClosePicture(nil);
   CancelTextPageJump;
   ResetScroll;
   if Assigned(FPDF) and FPDF.AsyncPages then
@@ -3479,6 +3633,7 @@ end;
 procedure TfrmBuiltinReader.NavigateTo(Position: Integer);
 begin
   if not FReady then Exit;
+  ClosePicture(nil);
   CancelTextPageJump;
   if Assigned(FPDF) and FPDF.AsyncPages then
   begin ResetScroll; RequestPage(Position); Exit; end;
@@ -3618,12 +3773,318 @@ begin
   else Result:=FPageSelection.CharacterAt(X,Y);
 end;
 
+function TfrmBuiltinReader.PictureAt(X,Y: Integer): Integer;
+var Position: TPoint; Content, Page, Bounds: TRect; DPI: Integer;
+begin
+  Result:=-1;
+  if not FReady or FClosing or not Assigned(FDocument) or Assigned(FPDF) or
+    FInspect or (Length(FLoadedPictures)=0) or
+    not PtInRect(FSurface.ClientRect,Point(X,Y)) then Exit;
+  Inc(Y,FScrollOffset);
+  if PtInRect(FOpeningCoverBounds,Point(X,Y)) then Exit(0);
+  PreparePageSelection;
+  DPI:=GetDeviceCaps(FBitmap.Canvas.Handle,LOGPIXELSY);
+  for var Index in FLoadedPictures do
+  begin
+    if (Index=0) and not FOpeningCoverBounds.IsEmpty then Continue;
+    var Offset:=FPicturePositions[Index];
+    if not FPageSelection.LocateCharacter(Offset,Position,Page,Content) then
+      if not Assigned(FSecondPageSelection) or
+        not FSecondPageSelection.LocateCharacter(Offset,Position,Page,Content) then Continue;
+    var Extent:=FDocument.PictureExtent(Index,FImageWidth,FImageHeight);
+    Bounds:=Rect(Position.X,Position.Y,Position.X+Max(1,MulDiv(Extent.X,DPI,1440)),
+      Position.Y+Max(1,MulDiv(Extent.Y,DPI,1440)));
+    if PtInRect(Page,Point(X,Y)) and PtInRect(Bounds,Point(X,Y)) then Exit(Index);
+  end;
+end;
+
+type
+  TReaderPictureSurface = class(TCustomControl)
+  private
+    FOnPaint: TNotifyEvent;
+  protected
+    procedure Paint; override;
+  public
+    property Canvas;
+    property OnMouseDown;
+    property OnMouseMove;
+    property OnMouseUp;
+    property OnPaint: TNotifyEvent read FOnPaint write FOnPaint;
+  end;
+
+  TReaderPictureOverlay = class(TPanel)
+  private
+    FGraphic: TGraphic;
+    FViewport: TPanel;
+    FPicture: TReaderPictureSurface;
+    FHorzScroll, FVertScroll: TScrollBar;
+    FSmaller, FLarger, FReset: TButton;
+    FScaleLabel: TLabel;
+    FScale, FMaximum: Integer;
+    FFitting, FResizing, FOwnsGraphic, FDragging: Boolean;
+    FScaledSize, FDragPosition, FDragScroll: TPoint;
+    function PictureBounds: TRect;
+    procedure SetZoom(Percent: Integer);
+    procedure ViewportResize(Sender: TObject);
+    procedure PaintPicture(Sender: TObject);
+    procedure ScrollPicture(Sender: TObject);
+    procedure ChangeZoom(Sender: TObject);
+    procedure PanStart(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+    procedure PanMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
+    procedure PanEnd(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+    function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
+  public
+    constructor Create(Reader: TfrmBuiltinReader; Graphic: TGraphic); reintroduce;
+    destructor Destroy; override;
+    function ZoomKey(Key: Word): Boolean;
+    procedure PictureKey(var Key: Word);
+  end;
+
+procedure TReaderPictureSurface.Paint;
+begin
+  if Assigned(FOnPaint) then FOnPaint(Self);
+end;
+
+constructor TReaderPictureOverlay.Create(Reader: TfrmBuiltinReader; Graphic: TGraphic);
+var Footer: TPanel; CloseButton: TButton;
+  function AddButton(const ControlName, Text, HintText: string; Width, Action: Integer): TButton;
+  begin
+    Result:=TReaderPaletteButton.Create(Self);
+    Result.Name:=ControlName; Result.Parent:=Footer; Result.Align:=alLeft; Result.Left:=MaxInt;
+    Result.StyleElements:=[];
+    Result.Width:=MulDiv(Width,CurrentPPI,96); Result.Caption:=Text; Result.Hint:=HintText;
+    Result.ShowHint:=True; Result.Tag:=Action; Result.OnClick:=ChangeZoom;
+  end;
+  function AddScroll(const ControlName: string; Kind: TScrollBarKind): TScrollBar;
+  begin
+    Result:=TScrollBar.Create(Self); Result.Name:=ControlName; Result.Parent:=FViewport;
+    Result.Kind:=Kind; Result.Visible:=False; Result.TabStop:=False; Result.SmallChange:=32;
+    if Kind=sbHorizontal then
+    begin Result.Height:=GetSystemMetrics(SM_CYHSCROLL); Result.Align:=alBottom; end
+    else
+    begin Result.Width:=GetSystemMetrics(SM_CXVSCROLL); Result.Align:=alRight; end;
+    Result.OnChange:=ScrollPicture;
+  end;
+begin
+  inherited Create(Reader);
+  Name:='ReaderPictureViewer'; Caption:=''; BevelOuter:=bvNone;
+  Parent:=Reader.FSurface; Align:=alClient; TabStop:=True;
+  ParentBackground:=False; StyleElements:=[];
+  Color:=Reader.ThemeBackground; Font.Assign(Reader.Font); Font.Color:=Reader.ThemeText;
+  FGraphic:=Graphic;
+  // Keep the Win32 scrollbar range and resized control within a bounded size.
+  FMaximum:=Min(800,Max(1,MulDiv(28000,100,Max(Graphic.Width,Graphic.Height))));
+  Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
+  Footer.BevelOuter:=bvNone; Footer.Height:=MulDiv(42,CurrentPPI,96); Footer.ParentColor:=True;
+  Footer.Padding.SetBounds(8,5,8,5);
+  FSmaller:=AddButton('ReaderPictureSmaller','−','Уменьшить (Ctrl+−)',46,-1);
+  FLarger:=AddButton('ReaderPictureLarger','+','Увеличить (Ctrl++)',46,1);
+  FReset:=AddButton('ReaderPictureReset','Сброс','Вписать в окно (0)',78,0);
+  FScaleLabel:=TLabel.Create(Self); FScaleLabel.Name:='ReaderPictureScale'; FScaleLabel.Parent:=Footer;
+  FScaleLabel.Align:=alLeft; FScaleLabel.Left:=MaxInt; FScaleLabel.Alignment:=taCenter;
+  FScaleLabel.Layout:=tlCenter; FScaleLabel.AutoSize:=False; FScaleLabel.Width:=MulDiv(72,CurrentPPI,96);
+  CloseButton:=AddButton('ReaderPictureClose','×','Закрыть иллюстрацию (Esc)',46,0);
+  CloseButton.Align:=alRight; CloseButton.OnClick:=Reader.ClosePicture;
+  FViewport:=TPanel.Create(Self); FViewport.Parent:=Self; FViewport.Align:=alClient;
+  FViewport.Name:='ReaderPictureViewport'; FViewport.Caption:='';
+  FViewport.BevelOuter:=bvNone; FViewport.ParentColor:=True; FViewport.StyleElements:=[];
+  FHorzScroll:=AddScroll('ReaderPictureHorizontalScroll',sbHorizontal);
+  FVertScroll:=AddScroll('ReaderPictureVerticalScroll',sbVertical);
+  FPicture:=TReaderPictureSurface.Create(Self); FPicture.Name:='ReaderPictureSurface';
+  FPicture.Parent:=FViewport; FPicture.Align:=alClient; FPicture.DoubleBuffered:=True;
+  FPicture.ParentColor:=True; FPicture.OnPaint:=PaintPicture;
+  FPicture.ControlStyle:=FPicture.ControlStyle+[csCaptureMouse,csOpaque];
+  FPicture.OnMouseDown:=PanStart; FPicture.OnMouseMove:=PanMove; FPicture.OnMouseUp:=PanEnd;
+  HandleNeeded;
+  FFitting:=True; ViewportResize(FViewport);
+  FViewport.OnResize:=ViewportResize;
+  FOwnsGraphic:=True;
+end;
+
+destructor TReaderPictureOverlay.Destroy;
+begin
+  if FOwnsGraphic then FGraphic.Free;
+  inherited;
+end;
+
+procedure TReaderPictureOverlay.SetZoom(Percent: Integer);
+var Width, Height, CenterX, CenterY: Integer;
+  Bounds: TRect;
+  ShowHorizontal, ShowVertical: Boolean;
+begin
+  if FResizing then Exit;
+  FResizing:=True;
+  try
+    FScale:=EnsureRange(Percent,1,FMaximum);
+    Width:=Max(1,MulDiv(FGraphic.Width,FScale,100));
+    Height:=Max(1,MulDiv(FGraphic.Height,FScale,100));
+    Bounds:=PictureBounds;
+    CenterX:=0; CenterY:=0;
+    if not FFitting and (FScaledSize.X>0) then
+    begin
+      CenterX:=MulDiv(FPicture.ClientWidth div 2-Bounds.Left,Width,FScaledSize.X);
+      CenterY:=MulDiv(FPicture.ClientHeight div 2-Bounds.Top,Height,FScaledSize.Y);
+    end;
+    ShowHorizontal:=Width>FViewport.ClientWidth;
+    ShowVertical:=Height>FViewport.ClientHeight-Ord(ShowHorizontal)*FHorzScroll.Height;
+    ShowHorizontal:=Width>FViewport.ClientWidth-Ord(ShowVertical)*FVertScroll.Width;
+    FViewport.DisableAlign;
+    try
+      FHorzScroll.Visible:=ShowHorizontal; FVertScroll.Visible:=ShowVertical;
+    finally FViewport.EnableAlign; end;
+    FScaledSize:=Point(Width,Height);
+    FHorzScroll.LargeChange:=EnsureRange(FPicture.ClientWidth,1,High(SmallInt));
+    FVertScroll.LargeChange:=EnsureRange(FPicture.ClientHeight,1,High(SmallInt));
+    FHorzScroll.SetParams(CenterX-FPicture.ClientWidth div 2,0,Max(0,Width-FPicture.ClientWidth));
+    FVertScroll.SetParams(CenterY-FPicture.ClientHeight div 2,0,Max(0,Height-FPicture.ClientHeight));
+    FScaleLabel.Caption:=IntToStr(FScale)+'%';
+    FSmaller.Enabled:=FScale>1; FLarger.Enabled:=FScale<FMaximum;
+    if ShowHorizontal or ShowVertical then FPicture.Cursor:=crSizeAll
+    else FPicture.Cursor:=crDefault;
+    FPicture.Invalidate;
+  finally FResizing:=False; end;
+end;
+
+procedure TReaderPictureOverlay.ViewportResize(Sender: TObject);
+begin
+  if FFitting then
+    SetZoom(Min(100,Min((FViewport.Width-16)*100 div FGraphic.Width,
+      (FViewport.Height-16)*100 div FGraphic.Height)))
+  else SetZoom(FScale);
+end;
+
+function TReaderPictureOverlay.PictureBounds: TRect;
+var X,Y: Integer;
+begin
+  X:=Max(0,(FPicture.ClientWidth-FScaledSize.X) div 2)-FHorzScroll.Position;
+  Y:=Max(0,(FPicture.ClientHeight-FScaledSize.Y) div 2)-FVertScroll.Position;
+  Result:=Rect(X,Y,X+FScaledSize.X,Y+FScaledSize.Y);
+end;
+
+procedure TReaderPictureOverlay.ScrollPicture(Sender: TObject);
+begin
+  // Scroll coordinates change while the paint surface stays in place.
+  // Repaint from the original so Windows cannot scroll an earlier frame.
+  if not FResizing then FPicture.Invalidate;
+end;
+
+procedure TReaderPictureOverlay.PaintPicture(Sender: TObject);
+var Saved: Integer; Bounds: TRect;
+begin
+  FPicture.Canvas.Brush.Color:=Color;
+  FPicture.Canvas.FillRect(FPicture.ClientRect);
+  Bounds:=PictureBounds;
+  if Bounds.IsEmpty then Exit;
+  FPicture.Canvas.Brush.Color:=clWhite;
+  FPicture.Canvas.FillRect(Bounds);
+  Saved:=SaveDC(FPicture.Canvas.Handle);
+  try
+    if Saved<>0 then SetStretchBltMode(FPicture.Canvas.Handle,HALFTONE);
+    FPicture.Canvas.StretchDraw(Bounds,FGraphic);
+  finally if Saved<>0 then RestoreDC(FPicture.Canvas.Handle,Saved); end;
+end;
+
+procedure TReaderPictureOverlay.ChangeZoom(Sender: TObject);
+begin
+  FFitting:=TButton(Sender).Tag=0;
+  if FFitting then ViewportResize(FViewport)
+  else if Sender=FLarger then SetZoom(Max(FScale+1,MulDiv(FScale,5,4)))
+  else SetZoom(Min(FScale-1,MulDiv(FScale,4,5)));
+end;
+
+function TReaderPictureOverlay.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
+begin
+  if (ssShift in Shift) or not FVertScroll.Visible then
+    FHorzScroll.Position:=FHorzScroll.Position-MulDiv(WheelDelta,54,WHEEL_DELTA)
+  else FVertScroll.Position:=FVertScroll.Position-MulDiv(WheelDelta,54,WHEEL_DELTA);
+  Result:=True;
+end;
+
+procedure TReaderPictureOverlay.PanStart(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+begin
+  if (Button<>mbLeft) or (FPicture.Cursor<>crSizeAll) then Exit;
+  FDragging:=True; FDragPosition:=Point(X,Y);
+  FDragScroll:=Point(FHorzScroll.Position,FVertScroll.Position);
+end;
+
+procedure TReaderPictureOverlay.PanMove(Sender: TObject; Shift: TShiftState; X,Y: Integer);
+begin
+  if not FDragging then Exit;
+  if not (ssLeft in Shift) then begin FDragging:=False; Exit; end;
+  FHorzScroll.Position:=FDragScroll.X+FDragPosition.X-X;
+  FVertScroll.Position:=FDragScroll.Y+FDragPosition.Y-Y;
+end;
+
+procedure TReaderPictureOverlay.PanEnd(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X,Y: Integer);
+begin
+  if Button=mbLeft then FDragging:=False;
+end;
+
+function TReaderPictureOverlay.ZoomKey(Key: Word): Boolean;
+begin
+  Result:=True;
+  case Key of
+    VK_ADD,VK_OEM_PLUS: if FLarger.Enabled then ChangeZoom(FLarger);
+    VK_SUBTRACT,VK_OEM_MINUS: if FSmaller.Enabled then ChangeZoom(FSmaller);
+  else Result:=False;
+  end;
+end;
+
+procedure TReaderPictureOverlay.PictureKey(var Key: Word);
+begin
+  if ZoomKey(Key) then begin Key:=0; Exit; end;
+  case Key of
+    Ord('0'),VK_NUMPAD0: ChangeZoom(FReset);
+    VK_UP: FVertScroll.Position:=FVertScroll.Position-32;
+    VK_DOWN: FVertScroll.Position:=FVertScroll.Position+32;
+    VK_LEFT: FHorzScroll.Position:=FHorzScroll.Position-32;
+    VK_RIGHT: FHorzScroll.Position:=FHorzScroll.Position+32;
+  else Exit;
+  end;
+  Key:=0;
+end;
+
+procedure TfrmBuiltinReader.ShowPicture(Index: Integer);
+var Graphic: TGraphic;
+begin
+  if FClosing or not Assigned(FDocument) then Exit;
+  Graphic:=nil;
+  try
+    try
+      Graphic:=FDocument.OpenPictureGraphic(Index);
+      if not Assigned(Graphic) or (Graphic.Width<=0) or (Graphic.Height<=0) then
+        raise EInvalidGraphic.Create('Изображение недоступно.');
+      ClosePicture(nil);
+      Application.CancelHint;
+      FPictureOverlay:=TReaderPictureOverlay.Create(Self,Graphic);
+      Graphic:=nil;
+      FPictureOverlay.BringToFront;
+      FPictureOverlay.SetFocus;
+    except
+      on E: Exception do
+      begin
+        FStatus.Caption:='Не удалось открыть иллюстрацию. '+E.Message;
+        LogDiagnosticError('reader-picture',E,ExtractFileExt(FFileName));
+      end;
+    end;
+  finally Graphic.Free; end;
+end;
+
+procedure TfrmBuiltinReader.ClosePicture(Sender: TObject);
+begin
+  if not Assigned(FPictureOverlay) then Exit;
+  FreeAndNil(FPictureOverlay);
+  if not FClosing and FSurface.CanFocus then FSurface.SetFocus;
+end;
+
 function TfrmBuiltinReader.TextLinkTargetAt(X,Y: Integer): Integer;
 var Index, Candidate, Target: Integer;
 begin
   Result:=-1;
   if not FReady or not Assigned(FDocument) or Assigned(FPDF) or FInspect then Exit;
   if not FDocument.HasLinks then Exit;
+  Index:=PictureAt(X,Y);
+  if (Index>=0) and FDocument.LinkTargetAt(FPicturePositions[Index],Target) then Exit(Target);
   Index:=TextCharacterAt(X,Y);
   if Index<0 then Exit;
   // RichEdit returns the nearest character even in a margin or a blank line.
@@ -5125,6 +5586,11 @@ begin
       FSurface.Cursor:=crHandPoint;
       if Hint='' then Hint:='Перейти по ссылке в книге. Текст ссылки можно выделить перетаскиванием.';
     end
+    else if PictureAt(X,Y)>=0 then
+    begin
+      FSurface.Cursor:=crHandPoint;
+      if Hint='' then Hint:='Открыть иллюстрацию в увеличенном виде.';
+    end
     else if FSelectionEnabled then FSurface.Cursor:=crIBeam else FSurface.Cursor:=crDefault;
   end;
   if FSurface.Hint<>Hint then begin Application.CancelHint; FSurface.Hint:=Hint; end;
@@ -5491,7 +5957,11 @@ begin
     if not FReady or (Position<0) or (Position>=FLength) then Exit;
     if Assigned(FPDF) then begin if FPDF.IsPageCached(Position) then Result:=FPDF.TextRange(Position,0,MaxInt); Exit; end;
     Finish:=Ini.ReadInteger(Section,'EndPosition'+IntToStr(Index),0);
-    if (Finish<=Position) or (Finish>FLength) then Finish:=MeasureGlobalPage(Position);
+    if (Finish<=Position) or (Finish>FLength) then
+    begin
+      var FirstBreak: Integer;
+      Finish:=MeasureGlobalPage(Position,FirstBreak);
+    end;
     Result:=ReaderTextRange(FRichEdit,Position,Max(0,Finish-Position));
   finally Ini.Free; end;
 end;
@@ -6063,7 +6533,7 @@ begin
       FInitialsMode:=Initials;
       FDecorativeInitials:=Initials<>rimNone;
       FBookFormatting:=FormattingBox.Checked;
-      FShowFootnotes:=NotesBox.Checked;
+      RememberShowFootnotes(NotesBox.Checked);
       FMaxTextWidth:=TextWidth;
       FFontSize:=FontSize;
       UpdateFootnotesPanel;
@@ -6192,6 +6662,7 @@ begin
   Inc(Bounds.Left,(Bounds.Width-Width) div 2);
   Inc(Bounds.Top,(Bounds.Height-Height) div 2);
   Bounds.Right:=Bounds.Left+Width; Bounds.Bottom:=Bounds.Top+Height;
+  if Target=FBitmap then FOpeningCoverBounds:=Bounds;
   Target.Canvas.Lock;
   try
     Saved:=SaveDC(Target.Canvas.Handle);
@@ -6244,6 +6715,7 @@ begin
   if Assigned(FPDF) then
     FContentsButton.Visible := FChapters.Visible or (FPDF.PageCount > 1)
   else FContentsButton.Visible := FChapters.Visible or (FLength > 0);
+  if FPageJumpPanel.Visible then FContentsButton.Visible:=False;
   TReaderPaletteButton(FContentsButton).IconOnly := FChapters.Visible;
   if FChapters.Visible then
   begin
@@ -6281,40 +6753,65 @@ begin
 end;
 
 procedure TfrmBuiltinReader.ContentsClick(Sender: TObject);
-var
-  Dialog: TReaderContentsDialog;
-  PageText, Prompt: string;
-  PageNumber, PageCount: Integer;
+var Dialog: TReaderContentsDialog;
 begin
   if not FReady then Exit;
   if ChapterCount = 0 then
   begin
-    if not FContentsButton.Visible then Exit;
-    PageCount := 0;
-    if Assigned(FPDF) then PageCount := FPDF.PageCount
-    else if FGlobalPagesDone then PageCount := FGlobalPages.Count;
-    if PageCount > 0 then Prompt := Format('Номер страницы от 1 до %d', [PageCount])
-    else Prompt := 'Номер страницы в текущем оформлении';
-    PageNumber := GlobalPageAt(VisibleReadingPosition);
-    PageText := '';
-    if PageNumber > 0 then PageText := IntToStr(PageNumber);
-    if InputQuery('Перейти к странице', Prompt, PageText) then
-    begin
-      CancelTextPageJump;
-      if not TryStrToInt(PageText.Trim, PageNumber) or (PageNumber < 1) then
-        MessageDlg('Введите номер страницы целым числом от 1.', mtWarning, [mbOK], 0)
-      else if (PageCount > 0) and (PageNumber > PageCount) then
-        MessageDlg(Format('Введите номер страницы от 1 до %d.', [PageCount]), mtWarning, [mbOK], 0)
-      else if Assigned(FPDF) then NavigateTo(PageNumber - 1)
-      else GoToTextPage(PageNumber);
-    end;
-    FSurface.SetFocus;
+    if not (FContentsButton.Visible or FPageJumpPanel.Visible) then Exit;
+    FPageJumpPanel.Visible:=True; FContentsButton.Visible:=False;
+    ArrangeToolbar(nil);
+    UpdatePageJump(True);
+    RequestGlobalPages;
+    if FPageJumpEdit.CanFocus then
+    begin FPageJumpEdit.SetFocus; FPageJumpEdit.SelectAll; end;
     Exit;
   end;
   Dialog:=TReaderContentsDialog.CreateFor(Self);
   try if (Dialog.ShowModal=mrOk) and (Dialog.SelectedChapter>=0) then GoToChapter(Dialog.SelectedChapter);
   finally Dialog.Free; end;
   FSurface.SetFocus;
+end;
+
+function TfrmBuiltinReader.PageJumpCount: Integer;
+begin
+  if Assigned(FPDF) then Exit(FPDF.PageCount);
+  if FGlobalPagesDone then Exit(FGlobalPages.Count);
+  Result:=0;
+end;
+
+procedure TfrmBuiltinReader.UpdatePageJump(RefreshNumber: Boolean);
+var Count, Position: Integer;
+begin
+  if not FPageJumpPanel.Visible then Exit;
+  Count:=PageJumpCount;
+  if Count>0 then FPageJumpTotal.Caption:='из '+IntToStr(Count)
+  else if FGlobalPagesFailed then FPageJumpTotal.Caption:='Счёт недоступен'
+  else FPageJumpTotal.Caption:='Считаем страницы…';
+  if RefreshNumber and not FPageJumpEdit.Focused and (FRequestedTextPage=0) then
+  begin
+    Position:=GlobalPageAt(VisibleReadingPosition);
+    if Position>0 then FPageJumpEdit.Text:=IntToStr(Position) else FPageJumpEdit.Clear;
+  end;
+end;
+
+procedure TfrmBuiltinReader.PageJumpClick(Sender: TObject);
+var Number, Count: Integer;
+begin
+  Count:=PageJumpCount;
+  if not TryStrToInt(FPageJumpEdit.Text,Number) or (Number<1) or ((Count>0) and (Number>Count)) then
+  begin
+    if Count>0 then FPageJumpTotal.Caption:=Format('От 1 до %d',[Count])
+    else FPageJumpTotal.Caption:='Введите число от 1';
+    if FPageJumpEdit.CanFocus then
+    begin FPageJumpEdit.SetFocus; FPageJumpEdit.SelectAll; end;
+    Exit;
+  end;
+  CancelTextPageJump;
+  if Assigned(FPDF) then NavigateTo(Number-1) else GoToTextPage(Number);
+  if FSurface.CanFocus then FSurface.SetFocus;
+  UpdatePageJump;
+  RequestGlobalPages;
 end;
 
 procedure TfrmBuiltinReader.GoToTextPage(PageNumber: Integer);
@@ -6402,6 +6899,8 @@ procedure TfrmBuiltinReader.ResetPagination;
 begin
   FGlobalPages.Clear; FGlobalPages.Add(0); FGlobalPagesDone:=False; FGlobalPagesFailed:=False;
   FLastPageInteraction:=GetTickCount64;
+  if FPageJumpPanel.Visible then
+  begin UpdatePageJump; RequestGlobalPages; end;
 end;
 
 procedure TfrmBuiltinReader.RequestGlobalPages;
@@ -6409,35 +6908,29 @@ begin
   if FReady and not Assigned(FPDF) and not FGlobalPagesDone and not FGlobalPagesFailed then FPaginationTimer.Enabled:=True;
 end;
 
-function TfrmBuiltinReader.MeasureGlobalPage(Start: Integer): Integer;
-var Height, NotesHeight: Integer; Notes: string; Box: TRect;
+function TfrmBuiltinReader.MeasureGlobalPage(Start: Integer; out FirstBreak: Integer): Integer;
+var NotesHeight: Integer; Notes: TReaderPageFootnotes;
 begin
-  Height:=FullTextHeight;
-  Result:=FormatText(Start,-1,False,FMeasureBitmap,FSurface.ClientWidth,Height);
-  if FShowFootnotes and Assigned(FDocument) then
+  if ContinuousReading then
   begin
-    Notes:=FDocument.FootnotesForRange(Start,Result);
-    if Notes<>'' then
-    begin
-      FMeasureBitmap.Canvas.Font.Assign(FFootnotesMemo.Font);
-      Box:=Rect(0,0,Max(40,FSurface.ClientWidth-56),0);
-      DrawText(FMeasureBitmap.Canvas.Handle,PChar(Notes),Length(Notes),Box,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-      NotesHeight:=Min(Max(70,Box.Height+54),Max(70,Min(200,Height div 3)));
-      Result:=FormatText(Start,-1,False,FMeasureBitmap,FSurface.ClientWidth,Max(100,Height-NotesHeight));
-    end;
-  end;
+    Result:=FormatText(Start,-1,False,FMeasureBitmap,FSurface.ClientWidth,FullTextHeight);
+    FirstBreak:=Result;
+  end
+  else Result:=MeasureTextFootnotes(Start,FullTextHeight,FMeasureBitmap,Notes,NotesHeight,FirstBreak);
 end;
 
 procedure TfrmBuiltinReader.PaginationTick(Sender: TObject);
-var Started: UInt64; Next, Requested: Integer;
+var Started: UInt64; Start, Next, Requested, FirstBreak: Integer;
 begin
   if FClosing or not FReady or Assigned(FPDF) or FGlobalPagesDone then begin FPaginationTimer.Enabled:=False; Exit; end;
   if FProgressDragging or FResizeTimer.Enabled or SearchRunning or (GetTickCount64-FLastPageInteraction<180) then Exit;
   FPaginationTimer.Enabled:=False; Started:=GetTickCount64; Requested:=FRequestedTextPage;
   try
     repeat
-      Next:=MeasureGlobalPage(FGlobalPages.Last);
-      if (Next<=FGlobalPages.Last) or (Next>=FLength) then begin FGlobalPagesDone:=True; Break; end;
+      Start:=FGlobalPages.Last;
+      Next:=MeasureGlobalPage(Start,FirstBreak);
+      if (FirstBreak>Start) and (FirstBreak<Min(Next,FLength)) then FGlobalPages.Add(FirstBreak);
+      if (Next<=Start) or (Next>=FLength) then begin FGlobalPagesDone:=True; Break; end;
       FGlobalPages.Add(Next);
     until (GetTickCount64-Started>=8) or ((Requested>0) and (FGlobalPages.Count>=Requested));
   except
@@ -6448,8 +6941,11 @@ begin
   begin
     FRequestedTextPage:=0;
     GoToTextPage(Requested);
+    UpdatePageJump(True);
+    if FPageJumpPanel.Visible then RequestGlobalPages;
     Exit;
   end;
+  if FGlobalPagesDone or FGlobalPagesFailed then UpdatePageJump(True);
   FPaginationTimer.Enabled:=not (FGlobalPagesDone or FGlobalPagesFailed);
 end;
 
@@ -6696,9 +7192,38 @@ begin
   finally Dialog.Free; end;
 end;
 
+procedure TfrmBuiltinReader.PictureShortcut(var Message: TWMKey; var Handled: Boolean);
+begin
+  if not Assigned(FPictureOverlay) or (GetKeyState(VK_CONTROL)>=0) or
+    (ssAlt in KeyDataToShiftState(Message.KeyData)) then Exit;
+  Handled:=TReaderPictureOverlay(FPictureOverlay).ZoomKey(Message.CharCode);
+end;
+
 procedure TfrmBuiltinReader.KeyReader(Sender: TObject; var Key: Word; Shift: TShiftState);
 var Action: TReaderNavigation; Keys: TReaderNavigationKeys;
 begin
+  if Assigned(FPictureOverlay) then
+  begin
+    if Key=VK_ESCAPE then begin ClosePicture(nil); Key:=0; end
+    else TReaderPictureOverlay(FPictureOverlay).PictureKey(Key);
+    Exit;
+  end;
+  if FPageJumpPanel.Visible then
+  begin
+    if Key=VK_ESCAPE then
+    begin
+      CancelTextPageJump;
+      FPageJumpPanel.Visible:=False; FContentsButton.Visible:=True;
+      ArrangeToolbar(nil);
+      if FSurface.CanFocus then FSurface.SetFocus;
+      Key:=0; Exit;
+    end;
+    if FPageJumpEdit.Focused then
+    begin
+      if Key=VK_RETURN then begin PageJumpClick(nil); Key:=0; end;
+      Exit;
+    end;
+  end;
   if (Key=VK_F11) and (Shift=[]) then
   begin FullScreenClick(nil); Key:=0; Exit; end;
   if (ssCtrl in Shift) and (Key=Ord('C')) and (ActiveControl=FSurface) then
@@ -6888,7 +7413,8 @@ begin
     if FChapterNewPageChanged then Ini.WriteBool('Reader','ChapterNewPage',FChapterNewPage);
     if FSubchapterNewPageChanged then Ini.WriteBool('Reader','SubchapterNewPage',FSubchapterNewPage);
     if FEnlargeOpeningCoverChanged then Ini.WriteBool('Reader','EnlargeOpeningCover',FEnlargeOpeningCover);
-    Ini.WriteBool('Reader','ShowFootnotes',FShowFootnotes); Ini.WriteBool('Reader','NumberChapters',FNumberChapters);
+    if FShowFootnotesChanged then Ini.WriteBool('Reader','ShowFootnotes',FShowFootnotes);
+    Ini.WriteBool('Reader','NumberChapters',FNumberChapters);
     Ini.WriteBool('Reader','ShowChapterTicks',FShowChapterTicks);
     Ini.WriteBool('Reader','ShowFullScreenProgress',FShowFullScreenProgress);
     Ini.WriteBool('Reader','DecorativeInitials',FDecorativeInitials);
@@ -6953,6 +7479,7 @@ begin
     FChapterNewPageChanged:=False;
     FSubchapterNewPageChanged:=False;
     FEnlargeOpeningCoverChanged:=False;
+    FShowFootnotesChanged:=False;
   finally Ini.Free; end;
   if FReady and FReadingMoved and Assigned(FOnProgress) then
     FOnProgress(EnsureRange(Round(ReadingProgress*100),0,100));

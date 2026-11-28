@@ -223,7 +223,7 @@ end;
 
 procedure TBookCompressionFileGroup.CleanPreparationPartials(MissingManifest:Boolean);
 var DeletePaths:TList<string>; Info:TByHandleFileInformation; Stream:TFileStream;
-    DataBytes,ManifestBytes,MarkerBytes:TBytes; ID:TGUID; Token,Extension,Name:string;
+    DataBytes,ManifestBytes,MarkerBytes:TBytes; Name:string;
 begin
   ManifestBytes:=TEncoding.UTF8.GetBytes(FData.ToJSON);
   MarkerBytes:=TEncoding.UTF8.GetBytes(FManifestSHA256);
@@ -240,12 +240,8 @@ begin
         for var I:=0 to Files.Count-1 do if Name='file-'+IntToStr(I) then Known:=True;
         if Known then Continue;
       end;
-      Extension:=ExtractFileExt(Name);
-      if not Name.StartsWith('.homelib-data-') or not ((Extension='.tmp') or (Extension='.bak')) then
+      if not IsAtomicDataTemporaryFile(Name) then
         raise EReadError.Create('Посторонние файлы подготовки группы сохранены.');
-      Token:=Copy(Name,15,Length(Name)-14-Length(Extension));
-      try ID:=StringToGUID(Token); except on E:EConvertError do raise EReadError.Create('Неизвестный временный файл группы.'); end;
-      if Token<>GUIDToString(ID) then raise EReadError.Create('Неизвестный временный файл группы.');
       Stream:=TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite);
       try
         if not GetFileInformationByHandle(Stream.Handle,Info) then RaiseLastOSError;

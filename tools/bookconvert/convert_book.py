@@ -38,6 +38,12 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 FB = 'http://www.gribuser.ru/xml/fictionbook/2.0'
 XL = 'http://www.w3.org/1999/xlink'
 XH = 'http://www.w3.org/1999/xhtml'
@@ -541,10 +547,10 @@ def optional_component_id(component, tools_root=None):
 
 def image_processor_path(tools_root):
     root = Path(tools_root)
-    current = root/'images/HomeLibImages.exe'
+    current = runtime_file(root/'images/HomeLibreImages.exe')
     # Existing installations may retain the former shared helper. Reuse it;
     # new downloads put image processing in its own component and directory.
-    return current if current.is_file() else root/'xps/HomeLibXps.exe'
+    return current if current.is_file() else runtime_file(root/'xps/HomeLibreXps.exe')
 
 
 def observe_component_tools(tools_root):
@@ -2814,6 +2820,32 @@ def decode_epub_inline_image(reference):
     return media, data
 
 
+def repair_split_fb2_chapter(section):
+    # A broken FB2 export can put the number and dotted caption after the title.
+    if len(section) < 3 or (section.text or '').strip():
+        return
+    title, number, caption = section[:3]
+    if [tag(title), tag(number), tag(caption)] != ['title', 'p', 'p'] or len(title) != 1:
+        return
+    label = title[0]
+    if tag(label) != 'p' or (title.text or '').strip():
+        return
+    if any(len(node) or node.attrib or (node.tail or '').strip()
+           for node in (label, number, caption)) or (title.tail or '').strip():
+        return
+    label_text, number_text, caption_text = ((node.text or '').strip() for node in (label, number, caption))
+    if label_text.casefold() != 'глава' or not re.fullmatch('[IVXLCDM]{1,9}', number_text):
+        return
+    if not 3 <= len(caption_text) <= 240 or caption_text[0] != '.' or not caption_text[1].isspace():
+        return
+    subtitle = caption_text[1:].strip()
+    if not subtitle or not subtitle[0].isalpha():
+        return
+    label.text = f'{label_text} {number_text}. {subtitle}'
+    section.remove(number)
+    section.remove(caption)
+
+
 def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check=None):
     source = Path(source)
     large = source.stat().st_size > MAX_FILE
@@ -3109,6 +3141,8 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
 
     def convert(node, filename, depth=0, navigation_depth=0, in_cell=False, section_heading=None):
         name = tag(node)
+        if name == 'section' and node.get('id') not in quote_sections:
+            repair_split_fb2_chapter(node)
         section_title = first(node, 'title') if name == 'section' else None
         has_section_title = section_title is not None and bool(plain(section_title))
         if name == 'image':
@@ -4225,8 +4259,8 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                 append_fb2_person(ti, 'translator', name, fields)
             append_epub_series_to_fb2(metadata, ti, warnings)
             info = element(FB, 'document-info'); description.append(info)
-            author = element(FB, 'author'); author.append(element(FB, 'nickname', 'HomeLib Ru')); info.append(author)
-            info.append(element(FB, 'program-used', 'HomeLib Ru — FB2/EPUB'))
+            author = element(FB, 'author'); author.append(element(FB, 'nickname', 'HomeLibre')); info.append(author)
+            info.append(element(FB, 'program-used', 'HomeLibre — FB2/EPUB'))
             from datetime import date
             info.append(element(FB, 'date', date.today().isoformat(), value=date.today().isoformat()))
             info.append(element(FB, 'id', fb3_document_id(fb3_description) or str(uuid.uuid4())))
@@ -5711,7 +5745,7 @@ def text_to_book(source, output, warnings, target_extension, *, stream_fb2=False
     api = type('ConversionAPI', (), {name: value for name, value in globals().items() if not name.startswith('__')})
     if target_extension == '.epub': module.to_epub(source, output, warnings, api, cancel_check=cancel_check, **metadata)
     else:
-        with tempfile.TemporaryDirectory(prefix='homelib-text-',dir=output.parent) as directory:
+        with tempfile.TemporaryDirectory(prefix='homelibre-text-',dir=output.parent) as directory:
             intermediate = Path(directory) / 'reading.epub'
             spooled = module.to_epub(source, intermediate, warnings, api, cancel_check=cancel_check, **metadata)
             stream_images = dict(check=cancel_check, progress=metadata.get('progress')) if stream_fb2 else None
@@ -6027,7 +6061,7 @@ def mobi_cover_asset(package, html, warnings):
 
 
 def kindle_to_book(source, output, warnings, target_extension, **metadata):
-    with tempfile.TemporaryDirectory(prefix='homelib-kindle-convert-',dir=output.parent) as directory:
+    with tempfile.TemporaryDirectory(prefix='homelibre-kindle-convert-',dir=output.parent) as directory:
         root = Path(directory); manifest = root / 'result.json'; work = root / 'unpack'
         args = [sys.executable, '-I', '-B', str(Path(__file__).with_name('kindle_input.py')), str(source), str(manifest), str(work)]
         tools_root=Path(metadata.get('tools_root') or Path(__file__).resolve().parent.parent)
@@ -6043,10 +6077,10 @@ def kindle_to_book(source, output, warnings, target_extension, **metadata):
                     raise ConversionError('Повреждена таблица записей MOBI. Попробуйте открыть другую копию книги.')
                 stream.seek(offset)
                 record = stream.read(40)
-                if record[12:14] != b'\0\0' and not (tools_root / 'bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll').is_file():
+                if record[12:14] != b'\0\0' and not runtime_file(tools_root / 'bookconvert/vendor/calibre_legacy/native/HomeLibreLegacy.dll').is_file():
                     raise ComponentRequired(optional_component_id('LegacyBooks',tools_root),
                         'Для этого старого варианта Mobipocket нужен дополнительный кодек calibre.')
-        args.append(str(tools_root/'bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll'))
+        args.append(str(runtime_file(tools_root / 'bookconvert/vendor/calibre_legacy/native/HomeLibreLegacy.dll')))
         args.append(str(tools_root/'kindle'))
         try:
             process = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
@@ -6509,7 +6543,7 @@ def convert_book(source, destination, **metadata):
             raise ConversionError(str(error)) from error
         if not skip_damaged_image:
             raise
-        with tempfile.TemporaryDirectory(prefix='homelib-fb2-image-recovery-', dir=Path(destination).absolute().parent) as folder:
+        with tempfile.TemporaryDirectory(prefix='homelibre-fb2-image-recovery-', dir=Path(destination).absolute().parent) as folder:
             recovered = Path(folder) / Path(source).name
             recovered.write_bytes(error.book)
             report = _convert_book(recovered, destination, **metadata)
@@ -6668,7 +6702,7 @@ def _convert_book(source, destination, **metadata):
         }.get(extension, 'Этот формат пока не поддерживается конвертером FB2/EPUB. Сохраните книгу в исходном формате.')
         raise ConversionError(explanation)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary_name = tempfile.mkstemp(prefix='.homelib-convert-', suffix='.tmp', dir=destination.parent)
+    handle, temporary_name = tempfile.mkstemp(prefix='.homelibre-convert-', suffix='.tmp', dir=destination.parent)
     os.close(handle); temporary = Path(temporary_name); warnings = set(); text_only_source = None
     spooled_fb2 = False
     inherited_fb2_issues = Counter()
@@ -6732,7 +6766,7 @@ def _convert_book(source, destination, **metadata):
             spec = importlib.util.spec_from_file_location('homelib_image_quality', Path(__file__).with_name('image_quality.py'))
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
             api = type('ConversionAPI', (), {name: value for name, value in globals().items() if not name.startswith('__')})
-            text_only_source = tempfile.TemporaryDirectory(prefix='homelib-text-source-',dir=destination.parent)
+            text_only_source = tempfile.TemporaryDirectory(prefix='homelibre-text-source-',dir=destination.parent)
             prepared = Path(text_only_source.name)/('source'+extension)
             try: removed = module.without_images(api,source,prepared,extension,warnings)
             except module.NoTextContent as error: raise ConversionError(str(error)) from error
@@ -6863,7 +6897,7 @@ def _write_progress(path, text):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='HomeLib Ru — локальная конвертация книг')
+    parser = argparse.ArgumentParser(description='HomeLibre — локальная конвертация книг')
     parser.add_argument('source'); parser.add_argument('destination'); parser.add_argument('--report')
     parser.add_argument('--title', default=''); parser.add_argument('--author', default=''); parser.add_argument('--language', default='')
     parser.add_argument('--resource-root')

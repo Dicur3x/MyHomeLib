@@ -39,7 +39,7 @@ foreach ($name in $converterFiles) {
     }
 }
 $legacyRoot = Join-Path $destinationDirectory 'vendor/calibre_legacy/native'
-$legacyDll = Join-Path $legacyRoot 'HomeLibLegacy.dll'
+$legacyDll = Join-Path $legacyRoot 'HomeLibreLegacy.dll'
 $legacyManifest = Join-Path $legacyRoot 'RUNTIME.json'
 if (-not (Test-Path -LiteralPath $legacyDll -PathType Leaf) -or
     -not (Test-Path -LiteralPath $legacyManifest -PathType Leaf)) {
@@ -69,12 +69,12 @@ $xpsRoot = Join-Path $destinationDirectory '../xps'
 $xpsInfo = Get-Content -LiteralPath (Join-Path $xpsRoot 'RUNTIME.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($xpsInfo.platform -ne $Platform -or
     $xpsInfo.PSObject.Properties.Name -notcontains 'openxps_source_sha256' -or
-    $xpsInfo.openxps_source_sha256 -ine (Get-FileHash -LiteralPath (Join-Path $repositoryRoot 'Utils/HomeLibXps/OpenXpsNative.cs')).Hash -or
-    $xpsInfo.source_sha256 -ine (Get-FileHash -LiteralPath (Join-Path $repositoryRoot 'Utils/HomeLibXps/HomeLibXps.cs')).Hash -or
-    $xpsInfo.sha256 -ine (Get-FileHash -LiteralPath (Join-Path $xpsRoot 'HomeLibXps.exe')).Hash) {
+    $xpsInfo.openxps_source_sha256 -ine (Get-FileHash -LiteralPath (Join-Path $repositoryRoot 'Utils/HomeLibreXps/OpenXpsNative.cs')).Hash -or
+    $xpsInfo.source_sha256 -ine (Get-FileHash -LiteralPath (Join-Path $repositoryRoot 'Utils/HomeLibreXps/HomeLibreXps.cs')).Hash -or
+    $xpsInfo.sha256 -ine (Get-FileHash -LiteralPath (Join-Path $xpsRoot 'HomeLibreXps.exe')).Hash) {
     throw 'XPS renderer requires rebuilding: scripts/prepare-xps-runtime.ps1.'
 }
-$xpsReader = [IO.BinaryReader]::new([IO.File]::OpenRead((Join-Path $xpsRoot 'HomeLibXps.exe')))
+$xpsReader = [IO.BinaryReader]::new([IO.File]::OpenRead((Join-Path $xpsRoot 'HomeLibreXps.exe')))
 try {
     $xpsReader.BaseStream.Position = 0x3c
     $xpsReader.BaseStream.Position = $xpsReader.ReadInt32() + 4

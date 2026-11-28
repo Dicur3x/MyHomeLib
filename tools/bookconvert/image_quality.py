@@ -604,7 +604,7 @@ def apply(api, book, target_extension, profile, tools_root, progress, options_fi
         profile = 'high'
     if profile not in (*PACKING_PROFILES, 'ask', 'none'): raise api.ConversionError('Неизвестное качество изображений.')
     if profile == 'none':
-        with tempfile.TemporaryDirectory(prefix='homelib-image-quality-', dir=book.parent) as temporary:
+        with tempfile.TemporaryDirectory(prefix='homelibre-image-quality-', dir=book.parent) as temporary:
             candidate = Path(temporary)/('text-only'+target_extension)
             try:
                 removed = without_images(api, book, candidate, target_extension,
@@ -682,7 +682,7 @@ def apply(api, book, target_extension, profile, tools_root, progress, options_fi
     if not small and not tool.is_file():
         raise api.ComponentRequired(api.optional_component_id('ImageProcessing', runtime_root),
                                     'Для сжатия изображений нужен модуль обработки изображений HomeLibre Images.')
-    with tempfile.TemporaryDirectory(prefix='homelib-image-quality-', dir=book.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix='homelibre-image-quality-', dir=book.parent) as temporary:
         directory = Path(temporary); samples = None; sample_indices = []
         if profile == 'ask':
             candidate = directory/('text-only'+target_extension)

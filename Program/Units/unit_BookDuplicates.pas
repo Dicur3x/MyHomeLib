@@ -866,17 +866,16 @@ begin
   // Automatic selection never removes a card with personal data.
   FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID='+
     '(SELECT min(BookID) FROM Candidates c WHERE c.Identity=g.Identity) WHERE Manual=0 AND Selected=1');
-  FStage.ExecSQL('WITH RankedGroups AS MATERIALIZED ('+
-    'SELECT g.GroupID,g.Identity,min(p.Position) AS Best FROM DuplicateGroups g '+
+  FStage.ExecSQL('WITH RankedCards AS MATERIALIZED ('+
+    'SELECT g.GroupID,c.BookID,c.Protected,p.Position,min(p.Position) OVER(PARTITION BY g.GroupID) AS Best '+
+    'FROM DuplicateGroups g '+
     'JOIN Candidates c USING(Identity) LEFT JOIN RegularSourceChoices s USING(SourceID) '+
     'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption '+
-    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000 GROUP BY g.GroupID '+
-    'HAVING count(DISTINCT p.Position)=g.Count AND '+
-    'coalesce(max(CASE WHEN c.Protected<>0 THEN p.Position END),min(p.Position))=min(p.Position)) '+
-    'UPDATE DuplicateGroups AS g SET KeepID=c.BookID,Selected=1 FROM RankedGroups r '+
-    'JOIN temp.SourcePriority p ON p.Position=r.Best '+
-    'JOIN Candidates c ON c.Identity=r.Identity JOIN RegularSourceChoices s ON s.SourceID=c.SourceID '+
-    'AND s.PriorityCaption=p.Name WHERE g.GroupID=r.GroupID');
+    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000), Winners AS MATERIALIZED ('+
+    'SELECT GroupID,max(CASE WHEN Position=Best THEN BookID END) AS KeepID FROM RankedCards GROUP BY GroupID '+
+    'HAVING count(Position)=count(*) AND sum(Position=Best)=1 '+
+    'AND sum(CASE WHEN Protected<>0 AND Position<>Best THEN 1 ELSE 0 END)=0) '+
+    'UPDATE DuplicateGroups AS g SET KeepID=w.KeepID,Selected=1 FROM Winners w WHERE g.GroupID=w.GroupID');
   Result:=FStage.QuerySingleInt('SELECT changes()');
 end;
 
@@ -896,8 +895,8 @@ end;
 procedure TBookDuplicatePlan.PlanLinkedPromotions(Combined: Boolean);
 var Planned, Current:TSQLiteQuery; Name:string; BookID:Integer;
 begin
-  // Every ranked source must be distinct and the current file must have one
-  // exact alias. That alias remains available until its physical deletion.
+  // The chosen first-ranked file and the alias of the current file must each
+  // be unique. The alias remains available until its physical deletion.
   FStage.ExecSQL('WITH Ranked AS MATERIALIZED ('+
     'SELECT c.BookID,min(p.Position) AS Best FROM LinkedCopies c '+
     'JOIN LinkedPrimarySources b USING(BookID) JOIN LinkedSourceChoices a ON a.SourceID=b.SourceID '+
@@ -905,13 +904,13 @@ begin
     'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption '+
     'WHERE b.Manual=0 '+
     IfThen(Combined,'AND c.BookID NOT IN (SELECT BookID FROM temp.MixedCards) ','')+
-    'GROUP BY c.BookID HAVING count(DISTINCT p.Position)=count(*) AND min(p.Position)<min(k.Position) '+
+    'GROUP BY c.BookID HAVING count(p.Position)=count(*) AND min(p.Position)<min(k.Position) '+
     'AND sum(p.Position=k.Position)=0 AND max(c.Manual)=0 AND count(DISTINCT c.PhysicalIdentity)=count(*)), '+
     'Original AS MATERIALIZED (SELECT BookID,min(CopyKey) AS CopyKey FROM LinkedOriginals '+
     'JOIN Ranked USING(BookID) GROUP BY BookID HAVING count(*)=1) '+
     'INSERT INTO LinkedPromotions SELECT r.BookID,o.CopyKey,c.CopyKey,c.SourceID,c.Archive,c.PhysicalIdentity FROM Ranked r '+
     'JOIN Original o USING(BookID) JOIN LinkedCopies c USING(BookID) JOIN LinkedSourceChoices s USING(SourceID) '+
-    'JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption AND p.Position=r.Best');
+    'JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption AND p.Position=r.Best GROUP BY r.BookID HAVING count(*)=1');
   if Combined then
     FStage.ExecSQL('INSERT INTO LinkedPromotions SELECT w.BookID,min(o.CopyKey),c.CopyKey,c.SourceID,c.Archive,c.PhysicalIdentity '+
       'FROM temp.MixedWinners w JOIN LinkedOriginals o USING(BookID) JOIN LinkedCopies c ON c.CopyKey=w.CopyKey '+
@@ -1052,10 +1051,11 @@ begin
       'JOIN LinkedCopies c USING(BookID) LEFT JOIN LinkedSourceChoices s USING(SourceID) '+
       'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption), '+
       'Best AS MATERIALIZED (SELECT GroupID,min(Rank) AS Rank FROM Files GROUP BY GroupID '+
-      'HAVING count(*) BETWEEN 3 AND 1000 AND count(DISTINCT Rank)=count(*) AND max(Manual)=0 '+
+      'HAVING count(*) BETWEEN 3 AND 1000 AND count(Rank)=count(*) AND max(Manual)=0 '+
       'AND count(DISTINCT FileIdentity)=count(FileIdentity)) '+
       'INSERT INTO temp.MixedWinners SELECT f.GroupID,f.BookID,f.CopyKey FROM Files f JOIN Best USING(GroupID,Rank) '+
-      'WHERE NOT EXISTS(SELECT 1 FROM temp.MixedCards c WHERE c.GroupID=f.GroupID AND c.BookID<>f.BookID AND c.Protected<>0)');
+      'WHERE NOT EXISTS(SELECT 1 FROM temp.MixedCards c WHERE c.GroupID=f.GroupID AND c.BookID<>f.BookID AND c.Protected<>0) '+
+      'AND (SELECT count(*) FROM Files t WHERE t.GroupID=f.GroupID AND t.Rank=f.Rank)=1');
     LinkedPlan.PlanLinkedPromotions(True);
     LinkedStage.ExecSQL('DELETE FROM temp.MixedWinners WHERE CopyKey<>'''' AND '+
       'BookID NOT IN (SELECT BookID FROM LinkedPromotions)');

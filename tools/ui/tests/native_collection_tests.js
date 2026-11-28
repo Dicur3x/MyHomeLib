@@ -93,6 +93,7 @@ modes.push('update-manual-reopen','feedback529-series');
 modes.push('toolbar-icon-theme');
 modes.push('reader-scroll-live','reader-wheel-routing','diagnostics-view');
 if (viewsMode === 'reading-progress-column') modes.push(viewsMode);
+if (viewsMode === 'reader-cache-names') modes.push(viewsMode);
 modes.push('reader-associations','duplicate-unified','duplicate-file-removal','duplicate-source','duplicate-linked-mass','review-formatting');
 modes.push('book-preview-manual-height');
 if (viewsMode==='duplicate-linked-audit') {
@@ -130,7 +131,8 @@ modes.push('estimate-failure-visibility');
 modes.push('export-cache-lifecycle');
 modes.push('save-settings-sync');
 modes.push('script-export-paths');
-const explicitViewModes = ['backup-restore', 'library-update-apply'];
+modes.push('catalog-metadata-editor');
+const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "backup-restore": ["PASS snapshot restore creates an isolated catalog"],
@@ -251,6 +253,7 @@ const requiredViews = {
   "conversion-menu": ["PASS zero-script raw collection actual context menu converts to .epub", "PASS zero-script raw collection actual context menu converts to .fb2"],
   "collection-metadata-sync": ["PASS strict complete bounded metadata", "PASS real FB2/ZIP read-only preview", "PASS stale ID/path/root/source/late edits fail closed", "PASS canceled preview writes nothing", "PASS resumed fill preserves its committed chunk", "PASS resumable metadata scan", "PASS same-plan annotation selection", "PASS metadata cache invalidates"],
   "reader-cache-performance": ["PROFILE managed input 8MB cold_ms=", "PASS managed input identity preserves native locks, dependency edits, overlapping readers, cancellation and same-size replacement after release", "PASS held managed input avoids repeated full payload scans"],
+  "reader-cache-names": ["PASS cache names, locked retry, collision, dependency stamps and saved history identity"],
   "compact-book-views": ["PASS compact book views keep complete rows at minimum and normal height cases=72"],
   "book-preview-layout": ["PASS book batch applies one final native viewport size dark=0 dpi=96", "PASS book batch applies one final native viewport size dark=1 dpi=192", "PASS annotation text cache preserves external Text Lines and native handle restoration dark=0 dpi=96", "PASS annotation text cache preserves external Text Lines and native handle restoration dark=1 dpi=192", "PASS fixed information footer dark=0 dpi=96", "PASS fixed information footer dark=0 dpi=144", "PASS fixed information footer dark=0 dpi=192", "PASS fixed information footer dark=1 dpi=96", "PASS fixed information footer dark=1 dpi=144", "PASS fixed information footer dark=1 dpi=192", "PASS source bytes/profile preserved; short/long/cover/gallery/scroll/DPI/native click/cycling checked"],
   "metadata-fill-layout": ["PASS metadata form captions/footer/defaults fit normal and minimum window dark=0 dpi=96", "PASS metadata form captions/footer/defaults fit normal and minimum window dark=0 dpi=144", "PASS metadata form captions/footer/defaults fit normal and minimum window dark=0 dpi=192", "PASS metadata form captions/footer/defaults fit normal and minimum window dark=1 dpi=96", "PASS metadata form captions/footer/defaults fit normal and minimum window dark=1 dpi=144", "PASS metadata form captions/footer/defaults fit normal and minimum window dark=1 dpi=192"],
@@ -358,6 +361,7 @@ function filterCaptionPasses(subcase) {
     `PASS annotation caption complete theme=${dark}`];
 }
 function requiredPasses(executable, mode) {
+  if (mode==='catalog-metadata-editor') return ['PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];
   if (mode === 'reading-progress-column') return ['PASS reading progress from catalogue and group sorts numerically and restores optional column', ...[96,144,192].map(dpi => `PASS compact reading progress fits 100% and reloads at DPI ${dpi}`)];
   if (mode==='flibrary-source-preparation' || mode==='packed-pdf-preparation' || mode==='packed-usr-zip') return requiredViews[mode];
@@ -863,7 +867,7 @@ function run(executable, mode, subcase = "") {
         if(staged.status!==0)throw Error('Image use fixture failed: '+staged.stdout+staged.stderr);
       } else if(mode==='flibrary-quality') for(const name of ['kindle','bookconvert','xps']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true,filter:item=>!item.split(path.sep).includes('__pycache__')&&!/\.pyc$/i.test(item)});
     }
-    if (/update/.test(mode) || mode === 'optional-components' || mode === 'minimal-first-install' || mode === 'post530') {
+    if ((/update/.test(mode) && mode !== 'library-update-sources') || mode === 'optional-components' || mode === 'minimal-first-install' || mode === 'post530') {
       // Complete distribution-only component inventory; no reader profiles.
       for (const name of ['7zip','djvu']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true});
       for (const name of ['AlReader','SumatraPDF']) {

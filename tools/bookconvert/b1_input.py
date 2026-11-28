@@ -299,7 +299,7 @@ def convert(api, source, output, target, warnings, metadata):
     suffix = Path(name).suffix.lower()
     if not re.fullmatch(r'\.[a-z0-9]{1,10}', suffix):
         suffix = '.bin'
-    with tempfile.TemporaryDirectory(prefix='HomeLibRu-b1-') as folder:
+    with tempfile.TemporaryDirectory(prefix='HomeLibre-b1-') as folder:
         book = Path(folder) / ('book' + suffix)
         book.write_bytes(content)
         if api.detect_input(book) in {'.b1', '.ha'}:

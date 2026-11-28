@@ -287,6 +287,8 @@ type
     function EnsureAuthor(const Author: TAuthorData): TAuthorData;
     procedure SetBookAuthors(const BookID: Integer; const Authors: TBookAuthors; Replace: Boolean);
     procedure SetBookGenres(const BookID: Integer; const Genres: TBookGenres; Replace: Boolean);
+    procedure SaveCatalogMetadata(const Original, Edited: TBookRecord;
+      const Cycles: TBookSeries; CyclesChanged: Boolean);
 
     function FindOrCreateSeries(const Title: string): Integer; overload;
     procedure SetSeriesTitle(const SeriesID: Integer; const NewSeriesTitle: string; KeepPreviousTitle: Boolean = False);
@@ -2895,19 +2897,20 @@ begin
     FSystemData.GetCollection(DatabaseID).ChangeBookSeriesID(OldSeriesID, NewSeriesID, DatabaseID)
   else
   begin
-    PrimaryBooks := TList<Integer>.Create;
+    PrimaryBooks := nil;
     try
-      Query := FDatabase.NewQuery(SQL_PRIMARY_BOOKS);
-      try
-        Query.SetParam(0, OldSeriesID);
-        Query.Open;
-        while not Query.Eof do
-        begin
-          PrimaryBooks.Add(Query.FieldAsInt(0));
-          Query.Next;
-        end;
-      finally
-        FreeAndNil(Query);
+      if NewSeriesID=NO_SERIES_ID then
+      begin
+        PrimaryBooks:=TList<Integer>.Create;
+        Query:=FDatabase.NewQuery(SQL_PRIMARY_BOOKS,[OldSeriesID]);
+        try
+          Query.Open;
+          while not Query.Eof do
+          begin
+            PrimaryBooks.Add(Query.FieldAsInt(0));
+            Query.Next;
+          end;
+        finally Query.Free; end;
       end;
 
       OwnTransaction := not FDatabase.InTransaction;
@@ -3526,6 +3529,13 @@ begin
   // indexing transaction. Empty metadata is an intentional replacement.
   FDatabase.ExecSQL('SAVEPOINT PublisherSeriesUpdate');
   try
+    if (SourceKey<>MANUAL_PUBLISHER_SERIES_KEY) and
+      (FDatabase.QuerySingleInt('SELECT COUNT(*) FROM PublisherSeries_Index WHERE BookID=? AND SourceKey=?',
+        [BookKey.BookID,MANUAL_PUBLISHER_SERIES_KEY])>0) then
+    begin
+      FDatabase.ExecSQL('RELEASE SAVEPOINT PublisherSeriesUpdate');
+      Exit;
+    end;
     if Assigned(ExpectedBook) then
     begin
       // Compare the persisted identity under the same transaction as every
@@ -3983,6 +3993,96 @@ begin
       Include(Result[N].BookProps, bpIsLocal); Query.Next;
     end;
   finally Query.Free; end;
+end;
+
+procedure TBookCollection_SQLite.SaveCatalogMetadata(const Original, Edited: TBookRecord;
+  const Cycles: TBookSeries; CyclesChanged: Boolean);
+var Current, Updated: TBookRecord; BookID, SeriesID: Integer; AuthorsChanged, GenresChanged: Boolean;
+  function SameAuthors(const Left, Right: TBookAuthors): Boolean;
+  begin
+    if Length(Left)<>Length(Right) then Exit(False);
+    for var I:=0 to High(Left) do
+      if (Left[I].LastName<>Right[I].LastName) or (Left[I].FirstName<>Right[I].FirstName) or
+        (Left[I].MiddleName<>Right[I].MiddleName) then Exit(False);
+    Result:=True;
+  end;
+  function SameGenres(const Left, Right: TBookGenres): Boolean;
+  begin
+    if Length(Left)<>Length(Right) then Exit(False);
+    for var I:=0 to High(Left) do
+      if Left[I].GenreCode<>Right[I].GenreCode then Exit(False);
+    Result:=True;
+  end;
+begin
+  if (Original.BookKey.DatabaseID<>CollectionID) or (Original.BookKey.BookID<=0) or
+    not Original.BookKey.IsSameAs(Edited.BookKey) then
+    raise EInvalidOperation.Create('Выбранная запись больше недоступна.');
+  if InBulkOperation then raise EInvalidOperation.Create('Другая операция меняет коллекцию. Повторите позже.');
+  BookID:=Original.BookKey.BookID;
+  BeginBulkOperation;
+  try
+    GetBookRecord(Original.BookKey,Current,True);
+    if (Current.FileName='') or (Current.LibID<>Original.LibID) or
+      (Current.Folder<>Original.Folder) or (Current.FileName<>Original.FileName) or
+      (Current.FileExt<>Original.FileExt) or (Current.InsideNo<>Original.InsideNo) then
+      raise EInvalidOperation.Create('Запись изменилась. Откройте сведения о книге снова.');
+    Updated:=Current;
+    Updated.PublisherSeriesKnown:=False;
+    if Original.Title<>Edited.Title then Updated.Title:=Edited.Title;
+    if Original.Lang<>Edited.Lang then Updated.Lang:=Edited.Lang;
+    if Original.KeyWords<>Edited.KeyWords then Updated.KeyWords:=Edited.KeyWords;
+    if Original.Annotation<>Edited.Annotation then Updated.Annotation:=Edited.Annotation;
+    if Original.Translators<>Edited.Translators then Updated.Translators:=Edited.Translators;
+    if Original.Publisher<>Edited.Publisher then Updated.Publisher:=Edited.Publisher;
+    if Original.City<>Edited.City then Updated.City:=Edited.City;
+    if Original.PubYear<>Edited.PubYear then Updated.PubYear:=Edited.PubYear;
+    if Original.ISBN<>Edited.ISBN then Updated.ISBN:=Edited.ISBN;
+    AuthorsChanged:=not SameAuthors(Original.Authors,Edited.Authors);
+    GenresChanged:=not SameGenres(Original.Genres,Edited.Genres);
+    if AuthorsChanged then Updated.Authors:=Copy(Edited.Authors);
+    if GenresChanged then Updated.Genres:=Copy(Edited.Genres);
+    Updated.Normalize;
+    UpdateBookMetadataDelta(Current,Updated,False);
+    if AuthorsChanged then
+    begin
+      for var I:=0 to High(Updated.Authors) do
+        Updated.Authors[I].AuthorID:=InsertAuthorIfMissing(Updated.Authors[I]);
+      SetBookAuthors(BookID,Updated.Authors,True);
+    end;
+    if GenresChanged then SetBookGenres(BookID,Updated.Genres,True);
+    if CyclesChanged then
+    begin
+      var Previous:=GetBookSeries(Original.BookKey);
+      FDatabase.ExecSQL('DELETE FROM Series_List WHERE BookID=?',[BookID]);
+      Updated.SeriesID:=NO_SERIES_ID; Updated.Series:=''; Updated.SeqNumber:=0;
+      for var I:=0 to High(Cycles) do
+      begin
+        SeriesID:=FindOrCreateSeries(Cycles[I].SeriesTitle);
+        FDatabase.ExecSQL('INSERT INTO Series_List (BookID,SeriesID,SeqNumber,IsPrimary,OrdNum) '+
+          'VALUES (?,?,?,?,?)',[BookID,SeriesID,Cycles[I].SeqNumber,I=0,I]);
+        if I=0 then
+        begin
+          Updated.SeriesID:=SeriesID; Updated.Series:=GetSeriesTitle(SeriesID);
+          Updated.SeqNumber:=Cycles[I].SeqNumber;
+        end;
+      end;
+      if Updated.SeriesID=NO_SERIES_ID then
+        FDatabase.ExecSQL('UPDATE Books SET SeriesID=NULL,SeqNumber=NULL WHERE BookID=?',[BookID])
+      else
+        FDatabase.ExecSQL('UPDATE Books SET SeriesID=?,SeqNumber=? WHERE BookID=?',
+          [Updated.SeriesID,Updated.SeqNumber,BookID]);
+      for var Item in Previous do
+        FDatabase.ExecSQL('DELETE FROM Series WHERE SeriesID=? AND NOT EXISTS '+
+          '(SELECT 1 FROM Series_List WHERE SeriesID=?)',[Item.SeriesID,Item.SeriesID]);
+    end;
+    if Edited.PublisherSeriesKnown then
+      InternalSetBookPublisherSeries(Original.BookKey,Edited.PublisherSeries,MANUAL_PUBLISHER_SERIES_KEY);
+    FSystemData.UpdateBook(Updated);
+    EndBulkOperation(True);
+  except
+    if InBulkOperation then EndBulkOperation(False);
+    raise;
+  end;
 end;
 
 procedure TBookCollection_SQLite.UpdateBookMetadataDelta(const Before: TBookRecord; BookRecord: TBookRecord; UpdateUserCard: Boolean);

@@ -40,7 +40,7 @@ def package(repo, platform, output):
     manifest = {"format": 1, "release": TAG, "component": "WebP", "version": VERSION,
                 "platform": platform, "files": [{"path": n, "size": len(b),
                 "sha256": hashlib.sha256(b).hexdigest()} for n, b in sorted(payload.items())]}
-    payload["HomeLibRu.update.json"] = json_bytes(manifest)
+    payload["HomeLibre.update.json"] = json_bytes(manifest)
     output.mkdir(parents=True, exist_ok=True)
     target = output / f"WebP-{VERSION}-{platform}.zip"
     # Exclusive creation protects an already published component from a silent

@@ -159,7 +159,7 @@ def read(book, extension):
             if not pages or len(pages) > 5000: book.fail('В комиксе нет страниц или их слишком много.')
             def order(value):
                 return [int(piece) if piece.isdigit() else piece.casefold() for piece in re.split(r'(\d+)',value)]
-            with tempfile.TemporaryDirectory(prefix='homelib-comic-frames-',dir=book.work_root) as directory:
+            with tempfile.TemporaryDirectory(prefix='homelibre-comic-frames-',dir=book.work_root) as directory:
                 expanded=[];prepared_bytes=0;root=Path(directory)
                 for index,name in enumerate(sorted(pages,key=order)):
                     if Path(name).suffix.lower() in {'.tif','.tiff'}:

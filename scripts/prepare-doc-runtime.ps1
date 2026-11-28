@@ -16,9 +16,9 @@ function Assert-Hash([string]$Path,[string]$Expected) {
         throw "DOC component differs from its release pin: $Path"
     }
 }
-Assert-Hash (Join-Path $repository 'Utils\HomeLibDoc\HomeLibDoc.cs') $pin.source_sha256
-Assert-Hash (Join-Path $repository 'Utils\HomeLibDoc\DocVmlFigures.cs') $pin.vml_source_sha256
-Assert-Hash (Join-Path $repository 'Utils\HomeLibDoc\DrawingMlFigures.cs') $pin.drawingml_source_sha256
+Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\HomeLibreDoc.cs') $pin.source_sha256
+Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\DocVmlFigures.cs') $pin.vml_source_sha256
+Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\DrawingMlFigures.cs') $pin.drawingml_source_sha256
 if ($Copy) {
     $cachePath = [System.IO.Path]::GetFullPath($CacheRoot)
     if ($cachePath.StartsWith('E:',[System.StringComparison]::OrdinalIgnoreCase)) {throw 'Drive E is prohibited.'}
@@ -41,20 +41,23 @@ if ($Copy) {
         } finally {$archive.Dispose()}
         Assert-Hash $destination $package.sha256
     }
-    $helper = Join-Path $repository 'Utils\HomeLibDoc\Out\HomeLibDoc.exe'
+    $helper = Join-Path $repository 'Utils\HomeLibreDoc\Out\HomeLibreDoc.exe'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+        $helper = Join-Path $repository 'Utils\HomeLibreDoc\Out\HomeLibDoc.exe'
+    }
     Assert-Hash $helper $pin.helper_sha256
-    Copy-Item -LiteralPath $helper -Destination (Join-Path $runtime 'HomeLibDoc.exe') -Force
+    Copy-Item -LiteralPath $helper -Destination (Join-Path $runtime 'HomeLibreDoc.exe') -Force
     Copy-Item -LiteralPath $pinPath -Destination (Join-Path $runtime 'DOC_RUNTIME.json') -Force
     foreach ($license in @('DocSharp-MIT.txt','b2xtranslator-BSD-3-Clause.txt')) {
         Copy-Item -LiteralPath (Join-Path $repository "Installer\DocReaderLicenses\$license") -Destination (Join-Path $runtime $license) -Force
     }
-    Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $runtime 'HomeLibDoc-MIT.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $runtime 'HomeLibreDoc-MIT.txt') -Force
 }
-Assert-Hash (Join-Path $runtime 'HomeLibDoc.exe') $pin.helper_sha256
+Assert-Hash (Join-Path $runtime 'HomeLibreDoc.exe') $pin.helper_sha256
 foreach ($package in $pin.packages) {Assert-Hash (Join-Path $runtime $package.file) $package.sha256}
 Assert-Hash (Join-Path $runtime 'DOC_RUNTIME.json') (Get-FileHash -LiteralPath $pinPath).Hash
 foreach ($license in @('DocSharp-MIT.txt','b2xtranslator-BSD-3-Clause.txt')) {
     Assert-Hash (Join-Path $runtime $license) (Get-FileHash -LiteralPath (Join-Path $repository "Installer\DocReaderLicenses\$license")).Hash
 }
-Assert-Hash (Join-Path $runtime 'HomeLibDoc-MIT.txt') (Get-FileHash -LiteralPath (Join-Path $repository 'LICENSE')).Hash
+Assert-Hash (Join-Path $runtime 'HomeLibreDoc-MIT.txt') (Get-FileHash -LiteralPath (Join-Path $repository 'LICENSE')).Hash
 Write-Output "Pinned bundled DOC reader verified ($Platform; AnyCPU helper)."

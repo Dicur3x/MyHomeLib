@@ -634,14 +634,16 @@ procedure TCollectionTransferCopy.Put(const Name,Value:string);
 begin FState.RemovePair(Name).Free; FState.AddPair(Name,Value); end;
 
 function TCollectionTransferCopy.Temporary:string;
-var Name:string; ID:TGUID;
+var Name,Prefix:string; ID:TGUID;
 begin
   Name:=Text('temporary');
-  if not Name.StartsWith('.homelib-transfer-') or not Name.EndsWith('.tmp') then
+  Prefix:='.homelibre-transfer-';
+  if not Name.StartsWith(Prefix) then Prefix:='.homelib-transfer-';
+  if not Name.StartsWith(Prefix) or not Name.EndsWith('.tmp') then
     raise EReadError.Create('Некорректное имя временной копии.');
-  var Token:=Copy(Name,Length('.homelib-transfer-')+1,Length(Name)-Length('.homelib-transfer-')-4);
+  var Token:=Copy(Name,Length(Prefix)+1,Length(Name)-Length(Prefix)-4);
   ID:=StringToGUID(Token);
-  if Name<>'.homelib-transfer-'+GUIDToString(ID)+'.tmp' then raise EReadError.Create('Некорректное имя временной копии.');
+  if Name<>Prefix+GUIDToString(ID)+'.tmp' then raise EReadError.Create('Некорректное имя временной копии.');
   Result:=TPath.Combine(ExtractFilePath(FEntry.Destination),Name);
 end;
 
@@ -853,7 +855,7 @@ begin
     begin
       // A crash between CREATE_NEW and recording its ID can leave an unknown
       // empty temporary. Do not adopt/delete it: a fresh name resumes safely.
-      Put('temporary','.homelib-transfer-'+GUIDToString(TGUID.NewGuid)+'.tmp');
+      Put('temporary','.homelibre-transfer-'+GUIDToString(TGUID.NewGuid)+'.tmp');
       Put('phase','planned'); SaveState; Point('after-attempt-intent',FDirectory);
       Space(Source.Total);
       Guard:=CreateFile(PChar(DeletionNativePath(Temporary)),GENERIC_READ or GENERIC_WRITE,

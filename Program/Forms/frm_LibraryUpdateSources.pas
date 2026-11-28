@@ -300,7 +300,8 @@ begin
     (LegacyPackingSourceRoot(Settings.ExpandCollectionFileName(VarToStr(Collection.GetProperty(PROP_DATAFILE))))<>'');
   Caption:='Источники обновлений — '+Collection.CollectionDisplayName;
   PixelsPerInch:=96; Font.PixelsPerInch:=96; Font.Name:='Segoe UI'; Font.Size:=9;
-  ClientWidth:=900; ClientHeight:=580; Constraints.MinWidth:=480; Constraints.MinHeight:=280;
+  ClientWidth:=900; ClientHeight:=IfThen(Length(FSources)=0,380,520);
+  Constraints.MinWidth:=480; Constraints.MinHeight:=280;
   Position:=poOwnerFormCenter;
   FFooter:=TPanel.Create(Self); FFooter.Parent:=Self; FFooter.Align:=alBottom; FFooter.BevelOuter:=bvNone;
   FBody:=TSourceScrollBox.Create(Self); FBody.Parent:=Self; FBody.Align:=alClient;
@@ -403,8 +404,11 @@ begin
     FFooter.Height:=Rows*(Height+Gap)+Gap;
     for I:=0 to High(FButtons) do FButtons[I].SetBounds(Gap+(I mod PerRow)*(Width+Gap),
       Gap+(I div PerRow)*(Height+Gap),Width,Height);
-    FIntro.SetBounds(Gap,Gap,Max(1,FHeader.ClientWidth-6*Gap),MulDiv(64,DPI,96));
-    FList.Height:=MulDiv(32+22*EnsureRange(FList.Items.Count,2,8),DPI,96);
+    Canvas.Font.Assign(FIntro.Font); R:=Rect(0,0,Max(1,FHeader.ClientWidth-6*Gap),0);
+    DrawText(Canvas.Handle,PChar(FIntro.Caption),Length(FIntro.Caption),R,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+    FIntro.SetBounds(Gap,Gap,Max(1,FHeader.ClientWidth-6*Gap),R.Height);
+    FHeader.Height:=Max(MulDiv(46,DPI,96),R.Height+2*Gap);
+    FList.Height:=MulDiv(32+22*EnsureRange(FList.Items.Count,4,8),DPI,96);
     Canvas.Font.Assign(FReport.Font); R:=Rect(0,0,Max(1,FBody.ClientWidth),0);
     DrawText(Canvas.Handle,PChar(FReport.Caption),Length(FReport.Caption),R,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
     FReport.Height:=Max(MulDiv(100,DPI,96),R.Height+2*Gap);

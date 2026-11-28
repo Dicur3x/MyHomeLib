@@ -70,6 +70,7 @@ type
 
 implementation
 
+uses unit_MHLTheme;
 
 constructor TMHLStaticTip.Create(AOwner: TComponent);
 begin
@@ -136,7 +137,10 @@ begin
 
   Rect := ClientRect;
 
-  Canvas.Brush.Color := Self.Color;
+  if MHLThemeDark or MHLThemeCustomized then
+    Canvas.Brush.Color := MHLThemeField
+  else
+    Canvas.Brush.Color := Self.Color;
   Canvas.Brush.Style := bsSolid;
   if LGlassEnabled then
     FillGlassRect(Canvas, Rect)

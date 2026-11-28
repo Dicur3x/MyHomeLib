@@ -49,7 +49,7 @@ def run(args):
         install_processing_package(args.package, root, args.platform)
         image = json.loads((args.images / 'RUNTIME.json').read_text(encoding='utf-8-sig'))
         assert image['platform'] == args.platform and image['sha256'] == digest(args.images / 'HomeLibImages.exe')
-        assert image['source_sha256'] == digest(Path(__file__).resolve().parents[2] / 'Utils/HomeLibXps/HomeLibXps.cs')
+        assert image['source_sha256'] == digest(Path(__file__).resolve().parents[2] / 'Utils/HomeLibreXps/HomeLibreXps.cs')
         shutil.copytree(args.images, root / 'tools/images', dirs_exist_ok=True)
         descriptor(root, args.platform, 'ImageProcessing', '3.0.0.14', 'tools/images/COMPONENT.json', [
             'tools/images/HomeLibImages.exe', 'tools/images/RUNTIME.json', 'tools/images/HomeLibImages-MIT.txt'])

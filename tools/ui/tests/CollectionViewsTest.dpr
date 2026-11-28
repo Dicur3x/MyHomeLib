@@ -10,7 +10,7 @@ uses
   unit_BookCompressionIndex, unit_BookCompressionPlan, unit_ReaderHistoryAliases, unit_ReaderHistoryEvidence,
   unit_CollectionTransferCatalogue, unit_CollectionTransferPlan, unit_CollectionTransferJournal,
   unit_CollectionTransferOperation, unit_CollectionTransferRegistry,
-  unit_Utils, frm_search, frm_MCPSetup, frm_OPDS, frm_add_nonfb2, Xml.XMLDoc, Xml.XMLIntf,
+  unit_Utils, frm_search, frm_MCPSetup, frm_OPDS, frm_add_nonfb2, frm_edit_book_info, Xml.XMLDoc, Xml.XMLIntf,
   unit_CatalogComponents, unit_MetabibReader, unit_MetabibWriter, unit_FormatComponents, unit_ComponentRemoval, unit_ComponentUsage, frm_ComponentMaintenance,
   unit_StartupCatalog, unit_FLibraryCompat, unit_BookCompressionRestored, unit_BookViewSessions,
   unit_LibraryUpdateIdentity, unit_LibraryUpdateSources, unit_LibraryUpdateFetch, unit_LibraryUpdateReview, unit_LibraryUpdateHistory, unit_LibraryUpdateJournal, unit_Lib_Updates, frm_LibraryUpdateSources,
@@ -2760,6 +2760,66 @@ begin
   Require(Result > 0, 'Fixture book was not inserted');
 end;
 
+procedure TestCatalogMetadataEditor(const Collection: IBookCollection; BookID: Integer);
+var Key: TBookKey; Before, After: TBookRecord; Cycles, Automatic: TBookSeries;
+begin
+  Key:=CreateBookKey(BookID,Collection.CollectionID);
+  Collection.GetBookRecord(Key,Before,True);
+  Require((Collection.GetEditURL(Before.LibID)<>'') and (Before.Folder='unmounted-archive.zip'),
+    'The archived import fixture must also have a website edit link');
+  frmMain.acEditBookMetadata.OnUpdate(frmMain.acEditBookMetadata);
+  Require(frmMain.acEditBookMetadata.Enabled,'An imported book cannot edit its local catalog card');
+  TThread.ForceQueue(nil,
+    procedure
+    var Editor: TfrmEditBookInfo;
+    begin
+      Require(Screen.ActiveForm is TfrmEditBookInfo,'The catalog edit action did not open its editor');
+      Editor:=TfrmEditBookInfo(Screen.ActiveForm);
+      Require(Editor.edT.Text=Before.Title,'The editor loaded another book');
+      Require(Editor.sgCycles.Cells[0,1]='Alpha series','An existing series is missing from the editor');
+      Editor.edT.Text:='Corrected title';
+      Editor.edPublisher.Text:='Corrected publisher';
+      Editor.edCity.Text:='Corrected city';
+      Editor.edPubYear.Text:='1899';
+      Editor.edISBN.Text:='978-0123456789';
+      Editor.edTranslators.Text:='Один переводчик';
+      Editor.edKeyWords.Text:='Исправленные ключевые слова';
+      Editor.cbLang.Text:='en';
+      Editor.memAnnotation.Text:='Исправленная аннотация';
+      Editor.memAnnotation.Modified:=True;
+      Editor.lvAuthors.Items[0].Caption:='Исправленная фамилия';
+      Editor.sgCycles.Cells[1,1]:='12';
+      Editor.sgCycles.Cells[0,2]:='A second cycle';
+      Editor.SeriesEditText(Editor.sgCycles,0,2,'A second cycle');
+      Editor.sgCycles.Cells[1,2]:='3';
+      Editor.sgPublisherSeries.Cells[0,1]:='A publisher series';
+      Editor.SeriesEditText(Editor.sgPublisherSeries,0,1,'A publisher series');
+      Editor.sgPublisherSeries.Cells[1,1]:='7';
+      Collection.SetProgress(Key,43);
+      Editor.btnOk.Click;
+      Require(Editor.SavedChanges and (Editor.ModalResult=mrOk),'The catalog card was not saved');
+    end);
+  frmMain.acEditBookMetadata.Execute;
+  Collection.GetBookRecord(Key,After,True);
+  Cycles:=Collection.GetBookSeries(Key);
+  Require((After.Title='Corrected title') and (After.Publisher='Corrected publisher') and
+    (After.City='Corrected city') and (After.PubYear=1899) and (After.ISBN='978-0123456789') and
+    (After.Translators='Один переводчик') and (After.KeyWords='Исправленные ключевые слова') and
+    (After.Annotation='Исправленная аннотация') and (After.Lang='en') and
+    (After.Authors[0].LastName='Исправленная фамилия'),'Edited fields did not persist in the collection');
+  Require((Length(Cycles)=2) and Cycles[0].IsPrimary and (After.SeqNumber=12) and
+    (Cycles[1].SeriesTitle='A second cycle') and (Cycles[1].SeqNumber=3),'Edited series or volume numbers did not persist');
+  TSeriesHelper.Add(Automatic,0,'Reindexed publisher series',1,False);
+  Collection.CompletePublisherSeriesIndex(Key,Automatic,'automatic-fixture-key');
+  var PublisherSeries:=Collection.GetBookPublisherSeries(Key);
+  Require((Length(PublisherSeries)=1) and (PublisherSeries[0].SeriesTitle='A publisher series') and
+    (PublisherSeries[0].SeqNumber=7),'Reindexing overwrote the manual publisher series');
+  Require((After.Progress=43) and (After.LibID=Before.LibID) and (After.Folder=Before.Folder) and
+    (After.FileName=Before.FileName) and (After.FileExt=Before.FileExt) and (After.Size=Before.Size),
+    'Editing metadata rewrote the unrelated progress or book-file location');
+  Writeln('PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data');
+end;
+
 {$I CollectionTransferReaderHistoryTests.inc}
 
 procedure TestMainCatalogueRecent(const Collection: IBookCollection; const Selected: TBookRecord);
@@ -4396,6 +4456,36 @@ end;
 
 function ReaderAllCatalogRows(DB:TSQLiteDatabase):string; forward;
 {$I LibraryUpdateWindowTests.inc}
+
+procedure TestEntitySelectionAfterLostRelease;
+var Form: TForm; Tree: TVirtualStringTree; Selection: Integer; Start, Finish, Further: TPoint;
+begin
+  Form:=TForm.CreateNew(nil);
+  try
+    Tree:=TVirtualStringTree.Create(Form); Tree.Parent:=Form; Tree.Align:=alClient;
+    Tree.TreeOptions.SelectionOptions:=[toFullRowSelect,toRightClickSelect,toMultiSelect];
+    Tree.RootNodeCount:=12;
+    Form.SetBounds(50,50,420,380); Form.Show; Form.Update;
+    Start:=Point(Tree.ClientWidth-24,Tree.GetDisplayRect(Tree.GetFirst,NoColumn,False).CenterPoint.Y);
+    Finish:=Point(2,Start.Y+Tree.DefaultNodeHeight*4);
+    Further:=Point(2,Start.Y+Tree.DefaultNodeHeight*7);
+    SendMessage(Tree.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(Start.X,Start.Y));
+    Require(tsDrawSelPending in Tree.TreeStates,'Fixture did not start a pending rectangle in row whitespace');
+    Selection:=Tree.SelectedCount;
+    SendMessage(Tree.Handle,WM_MOUSEMOVE,0,MakeLParam(Finish.X,Finish.Y));
+    Require(not Tree.IsMouseSelecting and (Tree.SelectedCount=Selection),'Hover started selection after the button was released');
+    SendMessage(Tree.Handle,WM_LBUTTONUP,0,MakeLParam(Finish.X,Finish.Y));
+
+    SendMessage(Tree.Handle,WM_LBUTTONDOWN,MK_LBUTTON,MakeLParam(Start.X,Start.Y));
+    SendMessage(Tree.Handle,WM_MOUSEMOVE,MK_LBUTTON,MakeLParam(Finish.X,Finish.Y));
+    Selection:=Tree.SelectedCount;
+    Require(Tree.IsMouseSelecting and (Selection>1),'Dragging with the button held must still select several rows');
+    SendMessage(Tree.Handle,WM_MOUSEMOVE,0,MakeLParam(Further.X,Further.Y));
+    Require(not Tree.IsMouseSelecting and (Tree.SelectedCount=Selection),'Hover extended an abandoned rectangle');
+    SendMessage(Tree.Handle,WM_LBUTTONUP,0,MakeLParam(Further.X,Further.Y));
+  finally Form.Free; end;
+  Writeln('PASS authors and series stop pending and active selection when the mouse button is released');
+end;
 
 procedure TestAdjacentSeriesSelection(const Collection: IBookCollection; OneID, TwoID: Integer);
 var Node, FirstBook: PVirtualNode; Data: PSeriesData; Book: PBookRecord;
@@ -6565,6 +6655,8 @@ begin
     if (ParamStr(1)='catalogue-performance') or (ParamStr(1)='query-batch') then
       Writeln('TRACE cache-clear symbol RVA ',IntToHex(NativeUInt(@unit_BookCache.ClearBookCache)-NativeUInt(HInstance),8));
     Application.Initialize;
+    if ParamStr(1)='entity-selection-release' then
+    begin TestEntitySelectionAfterLostRelease; Halt(0); end;
     if ParamStr(1)='reader-html-pictures' then
     begin
       Require(CoInitializeEx(nil,COINIT_APARTMENTTHREADED)>=0,'COM initialization failed');
@@ -6687,6 +6779,11 @@ begin
       Two := SystemDB.GetCollection(TwoID);
       FirstBook := AddBook(One, 'Alpha uk', 'Alpha', 'uk', 'Alpha series', 'prose_contemporary');
       LastBook := AddBook(One, 'Alpha ru', 'Alpha', 'ru', 'Alpha series', 'prose_contemporary');
+      if ParamStr(1)='catalog-metadata-editor' then
+      begin
+        One.SetFolder(CreateBookKey(LastBook,OneID),'unmounted-archive.zip');
+        One.AddBookSeries(LastBook,'Another cycle',1);
+      end;
       if ParamStr(1)='book-information' then
       begin
         var LocalBook: TBookRecord;
@@ -6849,6 +6946,8 @@ begin
         Require(Settings.ActiveCollection = OneID, 'Startup fallback selected the wrong collection');
         Writeln('PASS deferred startup keeps saved book, view and collection fallback');
       end
+      else if ParamStr(1)='catalog-metadata-editor' then
+        TestCatalogMetadataEditor(One,LastBook)
       else if ParamStr(1) = 'view-sessions' then
         TestBookViewSessions(OneID, TwoID)
       else if ParamStr(1) = 'minimal-first-install' then TestMinimalFirstInstall531
@@ -7140,6 +7239,7 @@ begin
       else if ParamStr(1) = 'compact-book-views' then TestCompactBookViews
       else if ParamStr(1) = 'update-repair' then TestUpdateRepair
       else if ParamStr(1) = 'reader-cache-performance' then TestReaderCachePerformance
+      else if ParamStr(1) = 'reader-cache-names' then TestReaderCacheNames
       else if ParamStr(1) = 'book-preview-adaptive' then TestAdaptiveBookPreview
       else if ParamStr(1) = 'book-preview-manual-height' then TestAdaptiveBookPreview(True)
       else if ParamStr(1) = 'book-preview-reviews' then TestSavedReviewPreview(One, LastBook)

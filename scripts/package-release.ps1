@@ -32,9 +32,7 @@ $releaseIdentity = Get-Content -LiteralPath (Join-Path $repositoryRoot 'Installe
 $release = $releaseIdentity.release
 $outputSubdirectory = if ($Platform -eq 'Win32') { 'Program\Out\Bin' } else { 'Program\Out\Bin64' }
 $runtimeDirectory = Join-Path $repositoryRoot $outputSubdirectory
-# Beta 2 is the bridge for clients which only recognise HomeLibRu*.zip.
-# Its updated parser accepts HomeLibre*.zip, used from beta 3 onwards.
-$archiveBrand = if ([version]$releaseIdentity.version -lt [version]'3.0.0.3') { 'HomeLibRu' } else { 'HomeLibre' }
+$archiveBrand = 'HomeLibre'
 $baseArchiveName = if ($Platform -eq 'Win32') { "$archiveBrand.zip" } else { "${archiveBrand}_x64.zip" }
 $archiveSuffix = if ($Full) { '_full.zip' }
     elseif ([version]$releaseIdentity.version -ge [version]'3.0.0.16') { '_compact.zip' }
@@ -45,16 +43,10 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
 $archivePath = Join-Path $OutputDirectory $archiveName
-# Beta 14 already accepts the regular portable archive. Keep historical
-# packaging reproducible and use beta 14 as the bridge from beta 13.
-$compatibilityArchivePath = if (-not $Full -and [version]$releaseIdentity.version -lt [version]'3.0.0.15') {
-    Join-Path $OutputDirectory $baseArchiveName
-} else { $null }
+$manifestName = 'HomeLibre.update.json'
+$coreFiles = @('HomeLibre.exe', 'HomeLibreUpdater.exe', 'sqlite3.dll', 'LICENSE', 'NOTICE')
 if (Test-Path -LiteralPath $archivePath) {
     throw "Archive already exists; choose a new output directory: $archivePath"
-}
-if ($compatibilityArchivePath -and (Test-Path -LiteralPath $compatibilityArchivePath)) {
-    throw "Compatibility archive already exists: $compatibilityArchivePath"
 }
 
 # Preparation is explicit: this verifies the runtime without changing it.
@@ -69,12 +61,12 @@ function Assert-PackageDiskSpace {
     if ($workVolume.AvailableFreeSpace -lt 512MB) { throw 'В рабочей папке упаковки нужно оставить резерв 512 МБ.' }
 }
 Assert-PackageDiskSpace
-$stagingRoot = Join-Path $temporaryDirectory ('homelibru-package-' + [guid]::NewGuid().ToString('N'))
+$stagingRoot = Join-Path $temporaryDirectory ('homelibre-package-' + [guid]::NewGuid().ToString('N'))
 $payloadDirectory = Join-Path $stagingRoot 'payload'
 [System.IO.Directory]::CreateDirectory($payloadDirectory) | Out-Null
 [IO.File]::WriteAllText((Join-Path $stagingRoot '.package-stage'), 'HomeLibre release packaging v1')
 try {
-    foreach ($name in @('HomeLibre.exe', 'HomeLibRu.exe', 'HomeLibRuUpdater.exe', 'sqlite3.dll', 'LICENSE', 'NOTICE')) {
+    foreach ($name in $coreFiles) {
         Copy-Item -LiteralPath (Join-Path $runtimeDirectory $name) -Destination $payloadDirectory
     }
     & (Join-Path $PSScriptRoot 'check-release-identity.ps1') -RuntimeDirectory $payloadDirectory `
@@ -152,9 +144,8 @@ try {
         distribution = $(if ($Full) { 'full' } else { 'minimal' }); files = $manifestFiles }
     if ($null -ne $offline) { $manifest.bundle = @($offline.components) }
     if ($Full) { $manifest.offline_prerequisites = $true }
-    # Keep this transport manifest at the legacy ZIP root: older clients read
-    # it before running the new updater. It is not an installed payload file.
-    [IO.File]::WriteAllText((Join-Path $payloadDirectory 'HomeLibRu.update.json'),
+    # The package manifest does not become an installed payload file.
+    [IO.File]::WriteAllText((Join-Path $payloadDirectory $manifestName),
         ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 
     # No whole-runtime copy: Data, Presets, INI files, logs, old EXEs and test
@@ -179,7 +170,13 @@ try {
     Assert-PackageDiskSpace
     $archive = [System.IO.Compression.ZipFile]::OpenRead($temporaryArchive)
     try {
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName -imatch '(^|/)\.?(?:MyHomeLib|HomeLib(?!re))') {
+                throw "Outdated application filename in release archive: $($entry.FullName)"
+            }
+        }
         if (-not $Full) {
+            $allowedRoot = $coreFiles + $manifestName
             foreach ($entry in $archive.Entries) {
                 $coreResource = $entry.FullName -ceq 'tools/updates/COMPONENTS.json' -or
                     $entry.FullName -cmatch '^tools/genres/genres_(fb2|nonfb2)(_(bg|en|uk))?\.glst$'
@@ -191,13 +188,12 @@ try {
                     $entry.FullName -in @('HomeLibReader.exe', 'HomeLibreReader.exe', 'MHLMcpServer.exe', 'HomeLibRu.url', 'HomeLibre.url', 'libzstd.dll')) {
                     throw "Optional payload leaked into minimal catalogue archive: $($entry.FullName)"
                 }
-                if (-not $entry.FullName.Contains('/') -and $entry.FullName -notin @(
-                    'HomeLibre.exe', 'HomeLibRu.exe', 'HomeLibRuUpdater.exe', 'sqlite3.dll', 'LICENSE', 'NOTICE', 'HomeLibRu.update.json')) {
+                if (-not $entry.FullName.Contains('/') -and $entry.FullName -notin $allowedRoot) {
                     throw "Unexpected file in minimal catalogue root: $($entry.FullName)"
                 }
             }
         }
-        foreach ($name in @('HomeLibre.exe', 'HomeLibRu.exe', 'LICENSE', 'NOTICE')) {
+        foreach ($name in $coreFiles) {
             if ($null -eq $archive.GetEntry($name)) {
                 throw "Release archive is missing $name"
             }
@@ -208,40 +204,11 @@ try {
     }
     [System.IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
     Move-Item -LiteralPath $temporaryArchive -Destination $archivePath
-    if ($compatibilityArchivePath) {
-        # Published clients through beta 13 reject unknown root EXE names.
-        # They still see the old-name compatibility launcher and transport the
-        # real catalogue under an accepted tools path. The matching updater
-        # journals its final destination as HomeLibre.exe; it is never run here.
-        $transportName = 'tools/updates/catalogue/HomeLibre.exe'
-        $transportPath = Join-Path $payloadDirectory $transportName
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $transportPath)) | Out-Null
-        Move-Item -LiteralPath (Join-Path $payloadDirectory 'HomeLibre.exe') -Destination $transportPath
-        $applicationEntry = @($manifestFiles | Where-Object { $_.path -ceq 'HomeLibre.exe' })
-        if ($applicationEntry.Count -ne 1) { throw 'Missing canonical catalogue manifest entry.' }
-        $applicationEntry[0].path = $transportName
-        [IO.File]::WriteAllText((Join-Path $payloadDirectory 'HomeLibRu.update.json'),
-            ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
-        $temporaryBridge = Join-Path $stagingRoot $baseArchiveName
-        [IO.Compression.ZipFile]::CreateFromDirectory($payloadDirectory, $temporaryBridge,
-            [IO.Compression.CompressionLevel]::Optimal, $false)
-        $bridge = [IO.Compression.ZipFile]::OpenRead($temporaryBridge)
-        try {
-            if ($null -ne $bridge.GetEntry('HomeLibre.exe') -or
-                $null -eq $bridge.GetEntry($transportName) -or
-                $null -eq $bridge.GetEntry('HomeLibRu.exe')) { throw 'Invalid compatibility archive layout.' }
-        } finally { $bridge.Dispose() }
-        Move-Item -LiteralPath $temporaryBridge -Destination $compatibilityArchivePath
-    }
     [pscustomobject]@{
         Release = $release
         Platform = $Platform
         Archive = $archivePath
         SHA256 = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
-        CompatibilityArchive = $compatibilityArchivePath
-        CompatibilitySHA256 = $(if ($compatibilityArchivePath) {
-            (Get-FileHash -LiteralPath $compatibilityArchivePath -Algorithm SHA256).Hash
-        } else { $null })
     }
 }
 finally {

@@ -15,8 +15,8 @@ function RemoveReaderSessionFiles(const Request: TReaderSessionRequest): Boolean
 
 implementation
 
-uses Winapi.Windows, System.IOUtils, System.RegularExpressions, Vcl.ExtCtrls,
-  unit_MHLExternalTools, unit_BookCache, unit_Diagnostics, unit_ProgramUpdatePaths;
+uses Winapi.Windows, System.IOUtils, Vcl.ExtCtrls,
+  unit_MHLExternalTools, unit_BookCache, unit_Diagnostics, unit_ProgramUpdatePaths, unit_ReaderRestartState;
 
 const READER_PROCESS_QUERY_LIMITED = $1000;
 
@@ -49,10 +49,9 @@ function RemoveReaderSessionFiles(const Request: TReaderSessionRequest): Boolean
 var Folder, FileName: string; Attributes, Code: DWORD;
 begin
   Result:=False;
-  if not TRegEx.IsMatch(Request.ID,'\A[0-9a-f]{32}\z') then Exit;
   Folder:=ExcludeTrailingPathDelimiter(ExtractFileDir(Request.RequestFile));
-  if (ExtractFileName(Request.RequestFile)<>'request.json') or
-    (ExtractFileName(Folder)<>'HomeLibReader-session-'+Request.ID) then Exit;
+  if (Request.ID='') or (ExtractFileName(Request.RequestFile)<>'request.json') or
+    (ReaderSessionFolderID(ExtractFileName(Folder))<>Request.ID) then Exit;
   Attributes:=GetFileAttributes(PChar(UpdateIOPath(Folder)));
   if Attributes=INVALID_FILE_ATTRIBUTES then
   begin

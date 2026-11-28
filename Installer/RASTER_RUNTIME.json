@@ -49,8 +49,8 @@
     "path": "HomeLibDjvu.exe",
     "architecture": "Win32",
     "sha256": "68b8c5f03944f5457e2447bdf8397704902fb5d5dc4e92c15f7a2ad199c2c6a0",
-    "source": "Utils/HomeLibDjvu/HomeLibDjvu.dpr",
-    "recovery_source": "Utils/HomeLibDjvu/unit_DjvuRecovery.pas",
+    "source": "Utils/HomeLibreDjvu/HomeLibreDjvu.dpr",
+    "recovery_source": "Utils/HomeLibreDjvu/unit_DjvuRecovery.pas",
     "protocol": "Program/Units/unit_DjvuProtocol.pas",
     "license": "GPL-2.0-or-later"
   }

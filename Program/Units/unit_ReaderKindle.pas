@@ -119,7 +119,7 @@ begin
     LegacyScript := Settings.AppPath+'tools\bookconvert\kindle_input.py';
     if UseBasicConversion and FileExists(LegacyScript) then
       ResultStamp := ResultStamp+'|'+THashSHA2.GetHashStringFromFile(LegacyScript);
-    Result := ExistingBookCacheFile(TPath.Combine(BookCachePath,'homelib-kindle-'+
+    Result := ExistingBookCacheFile(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'kindle-'+
       Copy(THashSHA2.GetHashString(SourceFile),1,32)+'.epub'));
     StampFile := Result+'.source';
     if FileExists(Result) and FileExists(StampFile) then
@@ -129,7 +129,7 @@ begin
       end; except end;
     if Assigned(OnStage) then OnStage('Подготовка книги Kindle для чтения…');
     Writer := TBookCacheWrite.Create(OriginalSource); Log := TStringStream.Create('',TEncoding.UTF8);
-    Work := TPath.Combine(Settings.TempDir,'homelib-kindle-'+TGUID.NewGuid.ToString);
+    Work := TPath.Combine(Settings.TempDir,BOOK_CACHE_FILE_PREFIX+'kindle-'+TGUID.NewGuid.ToString);
     try
       Temporary := Writer.TemporaryName(Result,True); TemporaryStamp := Writer.TemporaryName(StampFile);
       Started := GetTickCount64;

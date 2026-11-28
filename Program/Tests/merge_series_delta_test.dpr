@@ -360,7 +360,7 @@ procedure TestManualCatalogNames;
 var Collection: IBookCollection; Plan: TSeriesAliasPlan; Favorites: TAuthorFavorites;
   CID, A, B, C, OldSeries, NewSeries, OldAuthor, NewAuthor, Reimported: Integer;
   First, Second, Book: TBookRecord; FinalAuthor: TAuthorData;
-  Before, Profile, ExpectedReview, BackupFolder: string; Rejected: Boolean; Rows: TSeriesRows;
+  Before, Profile, ExpectedReview, BackupFolder: string; Rejected, Copied: Boolean; Rows: TSeriesRows;
   Snapshot: TCollectionBackupPlan; Cleanup: TCollectionBackupRemovalPlan;
 
   procedure CheckBookPreview;
@@ -464,7 +464,12 @@ begin
     except on E: EAbort do Rejected:=True; end;
     Require(Rejected and (SnapshotDatabase(CollectionFile(Collection))=Before),'Cancellation changed the collection');
     Plan.PreviewSelection(cnSeries,[OldSeries,NewSeries],NewSeries,Default(TAuthorData),'Общий цикл');
-    Plan.Apply('',nil,nil);
+    Copied:=False;
+    var HasPersonalSeries:=SystemDB.HasBookSeriesReferences(CID,[OldSeries]);
+    Plan.Apply('',
+      procedure(const Stage: string; Current, Total: Integer)
+      begin Copied:=Copied or Stage.StartsWith('Резервная копия'); end,nil);
+    Require(Copied=HasPersonalSeries,'Backup should match whether the merge writes both databases');
     Collection.GetBookRecord(CreateBookKey(A,CID),Book,True);
     Require((Book.SeriesID=NewSeries) and (Book.Series='Общий цикл') and (Book.SeqNumber=9),
       'Series merge lost the selected series number');
@@ -477,6 +482,30 @@ begin
     Collection.GetBookRecord(CreateBookKey(Reimported,CID),Book,True);
     Require((Book.SeriesID=NewSeries) and (Book.Authors[0].AuthorID=NewAuthor) and (Book.SeqNumber=11),
       'Import recreated a retired series or author');
+
+    A:=MakeBook(Collection,'fast-a','fast-a','Быстрый цикл А',600,1,'','Несвязанный первый');
+    B:=MakeBook(Collection,'fast-b','fast-b','Быстрый цикл Б',700,2,'','Несвязанный второй');
+    Collection.GetBookRecord(CreateBookKey(A,CID),First,False);
+    Collection.GetBookRecord(CreateBookKey(B,CID),Second,False);
+    Require(not SystemDB.HasBookSeriesReferences(CID,[First.SeriesID]),'Fast series fixture has personal data');
+    Plan.PreviewSelection(cnSeries,[First.SeriesID,Second.SeriesID],Second.SeriesID,Default(TAuthorData),'Быстрый цикл');
+    Copied:=False;
+    Plan.Apply('',
+      procedure(const Stage: string; Current, Total: Integer)
+      begin Copied:=Copied or Stage.StartsWith('Резервная копия'); end,nil);
+    Require(not Copied,'Unlinked series made a full database backup');
+    Collection.GetBookRecord(CreateBookKey(A,CID),Book,False);
+    Require((Book.SeriesID=Second.SeriesID) and (Book.SeqNumber=1),'Fast series merge lost membership');
+    FinalAuthor:=Second.Authors[0]; FinalAuthor.LastName:='Объединённый автор';
+    Plan.PreviewSelection(cnAuthors,[First.Authors[0].AuthorID,Second.Authors[0].AuthorID],
+      Second.Authors[0].AuthorID,FinalAuthor,'');
+    Plan.Apply('',
+      procedure(const Stage: string; Current, Total: Integer)
+      begin Copied:=Copied or Stage.StartsWith('Резервная копия'); end,nil);
+    Require(not Copied,'Unlinked authors made a full database backup');
+    Collection.GetBookRecord(CreateBookKey(A,CID),Book,False);
+    Require(Book.Authors[0].AuthorID=Second.Authors[0].AuthorID,'Fast author merge lost membership');
+    Writeln('PASS manual name merges avoid a full snapshot when only the catalogue changes');
     Writeln('PASS manual catalog names: preview, cancel, authors, favorites, series conflicts and reimport');
   finally Plan.Free; end;
 end;

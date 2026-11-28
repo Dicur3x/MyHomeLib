@@ -1,7 +1,7 @@
 ﻿program MetabibExportTest;
 
 {$APPTYPE CONSOLE}
-{$R '..\..\..\Program\MyhomeLib.dres'}
+{$R '..\..\..\Program\HomeLibre.dres'}
 
 uses
   NativeRegressionGuard,

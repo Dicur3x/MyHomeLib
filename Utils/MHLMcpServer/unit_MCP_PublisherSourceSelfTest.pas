@@ -132,7 +132,7 @@ var
 
   function BatchDirectories: TArray<string>;
   begin
-    Result := TDirectory.GetDirectories(Root, 'homelib-publisher-*');
+    Result := TDirectory.GetDirectories(Root, 'homelibre-publisher-*');
   end;
 
 begin
@@ -144,7 +144,7 @@ begin
   SavedTemp := GetEnvironmentVariable('TEMP');
   SavedTmp := GetEnvironmentVariable('TMP');
   CreateGUID(ID);
-  Root := TPath.Combine(OriginalTempPath, 'homelib-source-selftest-' + GUIDToString(ID));
+  Root := TPath.Combine(OriginalTempPath, 'homelibre-source-selftest-' + GUIDToString(ID));
   TDirectory.CreateDirectory(Root);
   Summary := TJSONObject.Create;
   try
@@ -281,7 +281,7 @@ begin
         Directory: string;
       begin
         if not CancelRequested then
-          for Directory in TDirectory.GetDirectories(Root, 'homelib-publisher-*') do
+          for Directory in TDirectory.GetDirectories(Root, 'homelibre-publisher-*') do
             if Length(TDirectory.GetFiles(Directory, '*.fb2')) > 0 then
             begin
               SawBatchFile := True;
@@ -320,7 +320,7 @@ begin
     RestoreEnvironment('TMP', SavedTmp);
     Summary.Free;
     if not StartsText(OriginalTempPath, ExpandFileName(Root)) or
-       not StartsText('homelib-source-selftest-', ExtractFileName(Root)) then
+       not StartsText('homelibre-source-selftest-', ExtractFileName(Root)) then
       raise Exception.Create('Refusing cleanup outside the source self-test directory');
     TDirectory.Delete(Root, True);
   end;

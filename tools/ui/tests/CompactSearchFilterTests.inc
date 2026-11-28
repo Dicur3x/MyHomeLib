@@ -123,6 +123,19 @@ begin
     frmMain.edFTitle.Text:='Alpha ru';
     frmMain.DoApplyFilter(nil);
     ExpectTitles(frmMain.tvBooksSR,['Alpha ru']);
+    if not Settings.ShowInfoPanel then frmMain.acShowBookInfoPanel.Execute;
+    var SearchResult:=frmMain.tvBooksSR.GetFirst;
+    frmMain.tvBooksSR.FocusedNode:=SearchResult;
+    frmMain.tvBooksTreeChange(frmMain.tvBooksSR,SearchResult);
+    Require(Assigned(SearchResult) and frmMain.ipnlSearch.DetailsButton.Visible,'Search result has no book card');
+    ShowPage(PAGE_AUTHORS);
+    frmMain.ipnlSearch.SetPreviewStatus('Existing search preview');
+    frmMain.tbtnCatalogSearch.Click;
+    Require((frmMain.ActiveControl=frmMain.edFTitle) and (frmMain.tvBooksSR.FocusedNode=SearchResult) and
+      (frmMain.ipnlSearch.PreviewStatusText='Existing search preview'),'Returning to search reloaded the existing book card');
+    frmMain.edFTitle.Perform(WM_CHAR,Ord('Q'),0);
+    Require(frmMain.edFTitle.Text='Q','Returning to search did not accept keyboard input');
+    frmMain.edFTitle.Text:='Alpha ru';
     Require((frmMain.miFastBookSearch.ShortCut=VK_F3) and
       (frmMain.miFastBookSearch.Parent=frmMain.miBook),'F3 is missing from the Book menu');
     Require((frmMain.miAddToGroup.Caption='Добавить в группу') and

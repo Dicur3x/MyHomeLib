@@ -19,6 +19,12 @@ import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 import zlib
 
+_runtime_names_spec = importlib.util.spec_from_file_location(
+    'homelibre_runtime_names', Path(__file__).with_name('runtime_names.py'))
+_runtime_names = importlib.util.module_from_spec(_runtime_names_spec)
+_runtime_names_spec.loader.exec_module(_runtime_names)
+runtime_file = _runtime_names.runtime_file
+
 SUPPORTED = {'.pdf', '.djvu', '.djv', '.dju', '.djvm', '.djm'}
 PDF_PAGES_PER_DOCUMENT = 24
 
@@ -688,7 +694,7 @@ def estimate_mixed_pdf(book, convert_page, groups, count, measure_text, check):
             if check is not None:
                 check()
             convert_page(index, text)
-        with tempfile.TemporaryDirectory(prefix='homelib-pdf-text-', dir=book.work_root) as directory:
+        with tempfile.TemporaryDirectory(prefix='homelibre-pdf-text-', dir=book.work_root) as directory:
             epub = Path(directory) / 'text.epub'
             text.finish(epub)
             if book.image_export['target'] == '.fb2':
@@ -1149,7 +1155,7 @@ def read_djvu(book, tools):
     used, renderer = tools / 'djvu' / 'djvused.exe', tools / 'djvu' / 'ddjvu.exe'
     if not used.is_file() or (not book.omit_images and not renderer.is_file()):
         book.require('DjVuLibre', 'Для этой книги нужен модуль чтения DjVu.')
-    with djvu_source(book.source, tools / 'djvu' / 'HomeLibDjvu.exe',
+    with djvu_source(book.source, runtime_file(tools / 'djvu' / 'HomeLibreDjvu.exe'),
                      getattr(book, 'work_root', None)) as (source, recovered):
         read_djvu_pages(book, used, renderer, source, recovered)
         if recovered:

@@ -12,6 +12,13 @@ const archive = path.join(root, 'release.zip'), unpacked = path.join(root, 'unpa
 const tester = fs.realpathSync(testerArg);
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const read = filename => fs.readFileSync(filename);
+function rootFile(directory, names) {
+  const found = names.filter(name => fs.existsSync(path.join(directory, name)));
+  assert.equal(found.length, 1, 'Expected one file from ' + names.join(', '));
+  return found[0];
+}
+const manifestNames = ['HomeLibre.update.json', 'HomeLibRu.update.json'];
+const helperNames = ['HomeLibreUpdater.exe', 'HomeLibRuUpdater.exe'];
 function execute(exe, args) {
   const run = cp.spawnSync(exe, args, {encoding: 'utf8', windowsHide: true, timeout: 60000});
   assert.ifError(run.error); assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -30,7 +37,8 @@ function files(folder, prefix = '') {
 }
 fs.copyFileSync(candidateArg, archive);
 unpack(previousArg, installation); unpack(archive, unpacked);
-const manifest = JSON.parse(read(path.join(unpacked, 'HomeLibRu.update.json')));
+const manifestName = rootFile(unpacked, manifestNames);
+const manifest = JSON.parse(read(path.join(unpacked, manifestName)));
 assert.equal(manifest.release, expectedRelease);
 const payload = new Set(manifest.files.map(entry => entry.path));
 assert.equal(payload.size, manifest.files.length);
@@ -39,7 +47,7 @@ for (const entry of manifest.files) {
   assert.equal(bytes.length, entry.size); assert.equal(sha(bytes), entry.sha256);
   assert(!/^(Data|Presets)\//i.test(entry.path));
 }
-assert.deepEqual(files(unpacked).sort(), [...payload, 'HomeLibRu.update.json'].sort());
+assert.deepEqual(files(unpacked).sort(), [...payload, manifestName].sort());
 fs.writeFileSync(path.join(installation, 'uselocaldata'), '');
 // Build disposable data with the current fixture generator. Older releases
 // contain obsolete self-test expectations for empty FB2 descriptors. Restore
@@ -76,7 +84,7 @@ for (const [name, contents] of Object.entries(profiles)) {
 }
 const installedName = name => name === 'tools/updates/catalogue/HomeLibre.exe' ? 'HomeLibre.exe' : name;
 const installedPayload = new Set([...payload].map(installedName));
-const protectedFiles = files(installation).filter(name => !installedPayload.has(name) && name !== 'HomeLibRu.update.json');
+const protectedFiles = files(installation).filter(name => !installedPayload.has(name) && !manifestNames.includes(name));
 const before = protectedFiles.map(name => sha(read(path.join(installation, name))));
 execute(tester, ['--prepare', archive, sha(read(archive)), manifest.release, job]);
 execute(tester, ['--install', job, installation]);
@@ -90,11 +98,12 @@ if (readerArg) {
   const readerJob = path.join(root, 'reader-job'), combined = path.join(root, 'combined');
   fs.copyFileSync(readerArg, readerArchive);
   unpack(readerArchive, readerFiles);
-  const reader = JSON.parse(read(path.join(readerFiles, 'HomeLibRu.update.json')));
+  const reader = JSON.parse(read(path.join(readerFiles, rootFile(readerFiles, manifestNames))));
   assert.equal(reader.component, 'HomeLibReader');
-  const helper = 'HomeLibRuUpdater.exe';
+  const helper = rootFile(unpacked, helperNames);
+  const readerHelper = rootFile(readerFiles, helperNames);
   const catalogueHelperHash = sha(read(path.join(unpacked, helper)));
-  assert.notEqual(sha(read(path.join(readerFiles, helper))), catalogueHelperHash,
+  assert.notEqual(sha(read(path.join(readerFiles, readerHelper))), catalogueHelperHash,
     'Use a Reader package from a different release to exercise the shared updater collision');
   execute(tester, ['--prepare-component', readerArchive, sha(read(readerArchive)), reader.release,
     readerJob, reader.component, reader.version]);

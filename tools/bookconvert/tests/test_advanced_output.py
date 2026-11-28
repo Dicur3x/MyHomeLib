@@ -367,7 +367,7 @@ class AdvancedOutputTest(unittest.TestCase):
                         notices = conversion.damaged_content_warnings(result['warnings'])
                         fields = 'ISBN, жанры и темы, сведения о правах' if form == 'onix' else 'ISBN'
                         expected = (f'{conversion.KFX_METADATA_LOSS} {profile.upper()} — {fields}. '
-                                    'Чтобы сохранить эти сведения, выберите EPUB или AZW3.')
+                                    'Чтобы сохранить эти сведения в файле, выберите AZW3 для переноса по USB или EPUB для отправки через Send to Kindle.')
                         self.assertEqual(notices, [] if form == 'unlabelled' else [expected])
                 self.assertEqual(source.read_bytes(), original)
                 for node in nodes:

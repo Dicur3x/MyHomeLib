@@ -15,7 +15,7 @@ function ReaderAdapterURL(const Package: TReaderAdapterPackage): string;
 
 implementation
 
-uses System.SysUtils, System.IOUtils;
+uses System.SysUtils, System.IOUtils, unit_MHLExternalTools;
 
 {$I ReaderAdapterPackages.inc}
 
@@ -44,7 +44,7 @@ function ReaderAdapterRequired(const AppPath, ID: string): Boolean;
 begin
   Result:=False;
   for var Name in ReaderAdapterFiles(ID) do
-    if not FileExists(TPath.Combine(AppPath,Name)) then Exit(True);
+    if not FileExists(RuntimeFilePath(TPath.Combine(AppPath,Name))) then Exit(True);
 end;
 
 function ReaderAdapterURL(const Package: TReaderAdapterPackage): string;

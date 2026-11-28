@@ -235,6 +235,23 @@ begin
       Guard(ParamStr(2));
       Writeln(Ord(ComponentNeedsRepair(ParamStr(2),ParamStr(3))));
     end
+    else if Mode='--component-brand' then
+    begin
+      Guard(ParamStr(2)); Guard(ParamStr(3));
+      var Metadata:=TFile.ReadAllText(ParamStr(2),TEncoding.UTF8);
+      var Feed:=TFile.ReadAllText(ParamStr(3),TEncoding.UTF8);
+      var SourceURL:=ComponentMirrorFeedURL(Metadata);
+      if not SourceURL.EndsWith('/'+ParamStr(4)) then
+        raise Exception.Create('Wrong component feed asset');
+      var ComponentInfo: TProgramRelease;
+      if not ParseComponentMirror(Metadata,Feed,'HomeLibReader','3.0.0.18',ComponentInfo) or
+        not ComponentInfo.DownloadURL.EndsWith('/'+ParamStr(5)) then
+        raise Exception.Create('Wrong Reader package asset');
+      if not ValidComponentArchiveName(ParamStr(5),'HomeLibReader','3.0.0.18',ProgramUpdatePlatform) or
+        ValidComponentArchiveName('HomeLibreReader-3.0.0.19-'+ProgramUpdatePlatform+'.zip',
+          'HomeLibReader','3.0.0.18',ProgramUpdatePlatform) then
+        raise Exception.Create('Wrong Reader package version validation');
+    end
     else if Mode='--prepared-helper' then
     begin
       Guard(ParamStr(2));
@@ -280,7 +297,7 @@ begin
           FixtureWorker.OnlyIDs:=TArray<string>.Create('DocSharp');
           FixtureWorker.SetDocSharpMirror(ParamStr(5),
             TFile.ReadAllText(TPath.Combine(ParamStr(4),'local-mirror-release.json'),TEncoding.UTF8),
-            TFile.ReadAllText(TPath.Combine(ParamStr(4),COMPONENT_FEED_NAME),TEncoding.UTF8));
+            TFile.ReadAllText(TPath.Combine(ParamStr(4),LEGACY_COMPONENT_FEED_NAME),TEncoding.UTF8));
         end;
       end
       else
@@ -441,10 +458,10 @@ begin
           raise Exception.Create('Fixture stops after its first replacement');
         end);
     end
-    else if Mode = '--install' then
+    else if (Mode = '--install') or (Mode = '--install-canonical') then
     begin
       Job := ParamStr(2); Target := ParamStr(3); Guard(Job); Guard(Target);
-      InstallProgramUpdate(Job, Target, nil, StrToIntDef(ParamStr(4), -1));
+      InstallProgramUpdate(Job, Target, nil, StrToIntDef(ParamStr(4), -1), Mode='--install-canonical');
     end
     else if Mode = '--rollback' then
     begin

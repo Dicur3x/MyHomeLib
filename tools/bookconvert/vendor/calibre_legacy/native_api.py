@@ -14,7 +14,12 @@ def select(path=None):
 
 def configure(path=None):
     global _library
-    path = Path(path) if path else Path(__file__).parent/'native/HomeLibLegacy.dll'
+    if path:
+        path = Path(path)
+    else:
+        path = Path(__file__).parent / 'native/HomeLibreLegacy.dll'
+        if not path.is_file():
+            path = path.with_name('HomeLibLegacy.dll')
     _library = ctypes.CDLL(str(path.resolve()))
     _library.hl_lzx.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_void_p,ctypes.c_int,ctypes.c_int]
     _library.hl_lzx.restype = ctypes.c_int

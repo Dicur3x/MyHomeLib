@@ -4,6 +4,10 @@ interface
 
 uses Winapi.Windows;
 
+const READER_SESSION_PREFIX = 'HomeLibreReader-session-';
+
+function ReaderSessionFolderID(const Name: string): string;
+
 // A per-process receipt refers to an existing Reader session, never a copy of
 // the book. The process creation time prevents reuse after Windows reuses a PID.
 function ReaderProcessStamp(Process: THandle): string;
@@ -18,7 +22,17 @@ implementation
 
 uses System.SysUtils, System.Classes, System.IOUtils, System.JSON, unit_ProgramUpdatePaths;
 
-const RESTART_SESSION_PREFIX = 'HomeLibReader-session-';
+function ReaderSessionFolderID(const Name: string): string;
+const PriorPrefix = 'HomeLibReader-session-';
+begin
+  Result:='';
+  var ID := '';
+  if Name.StartsWith(READER_SESSION_PREFIX) then ID:=Name.Substring(Length(READER_SESSION_PREFIX))
+  else if Name.StartsWith(PriorPrefix) then ID:=Name.Substring(Length(PriorPrefix));
+  if Length(ID)<>32 then Exit;
+  for var C in ID do if not CharInSet(C,['0'..'9','a'..'f']) then Exit;
+  Result:=ID;
+end;
 
 function ReaderProcessStamp(Process: THandle): string;
 var Created, Exited, Kernel, User: TFileTime;
@@ -38,19 +52,14 @@ begin
 end;
 
 function OwnedRestartRequest(const Profile, RequestFile: string): Boolean;
-var Folder, Name, ID: string;
+var Folder: string;
 begin
   Result:=False;
   if (RequestFile='') or not TPath.IsPathRooted(RequestFile) or
     not SameText(ExtractFileName(RequestFile),'request.json') then Exit;
   Folder:=ExtractFileDir(TPath.GetFullPath(RequestFile));
   if not SameFileName(ExtractFileDir(Folder),ReaderRestartDirectory(Profile)) then Exit;
-  Name:=ExtractFileName(Folder);
-  if not Name.StartsWith(RESTART_SESSION_PREFIX) then Exit;
-  ID:=Name.Substring(Length(RESTART_SESSION_PREFIX));
-  if Length(ID)<>32 then Exit;
-  for var C in ID do if not CharInSet(C,['0'..'9','a'..'f']) then Exit;
-  Result:=True;
+  Result:=ReaderSessionFolderID(ExtractFileName(Folder))<>'';
 end;
 
 procedure PublishReaderRestart(const Profile, RequestFile: string);

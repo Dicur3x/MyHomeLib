@@ -515,16 +515,9 @@ begin
 end;
 
 function IsPreparationPartial(const Name:string):Boolean;
-const Prefix='.homelib-data-';
-var Token,Ext:string; ID:TGUID;
 begin
-  Result:=False; Ext:=ExtractFileExt(Name);
-  if Name.StartsWith(Prefix) and ((Ext='.tmp') or (Ext='.bak')) then
-  begin
-    Token:=Copy(Name,Length(Prefix)+1,Length(Name)-Length(Prefix)-Length(Ext));
-    try ID:=StringToGUID(Token); except on E:EConvertError do Exit; end;
-    Exit(Token=GUIDToString(ID));
-  end;
+  if IsAtomicDataTemporaryFile(Name) then Exit(True);
+  Result:=False;
   if (Length(Name)<>52) or not Name.StartsWith('report.json.') or not Name.EndsWith('.partial') then Exit;
   for var I:=13 to 44 do if not CharInSet(Name[I],['a'..'f','0'..'9']) then Exit;
   Result:=True;
@@ -875,8 +868,8 @@ begin
   for var Name in ['convert_book.py','pack_collection.py','image_quality.py','image_input.py','external_image_preparation.py',
     'restored_book_validation.py','nested_epub_compression.py','container_image_quality.py','MODULAR_RUNTIME.json'] do
     Add('bookconvert/'+Name,TPath.Combine(FOptions.ToolsRoot,'bookconvert/'+Name));
-  Add('image-engine',TPath.Combine(FOptions.ToolsRoot,'images/HomeLibImages.exe'));
-  Add('image-config',TPath.Combine(FOptions.ToolsRoot,'images/HomeLibImages.exe.config'));
+  Add('image-engine',RuntimeFilePath(TPath.Combine(FOptions.ToolsRoot,'images/HomeLibImages.exe')));
+  Add('image-config',RuntimeFilePath(TPath.Combine(FOptions.ToolsRoot,'images/HomeLibImages.exe.config')));
   Add('jpeg-xl-decoder',TPath.Combine(FOptions.ToolsRoot,'jpeg-xl/djxl.exe'));
   Add('webp-decoder',TPath.Combine(FOptions.ToolsRoot,'webp/libwebp.dll'));
   for var Folder in ['images','pdfium','djvu','jpeg-xl','jpegxl','webp','kindle'] do

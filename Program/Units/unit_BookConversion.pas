@@ -365,7 +365,7 @@ begin
   if not ModularBookProcessingAvailable(AppPath) then
     raise EMHLComponentRequired.Create('BookProcessing','Для создания '+UpperCase(TargetExtension.TrimLeft(['.']))+
       ' нужна общая обработка FB2/EPUB. Дополнительные декодеры других форматов в неё не входят.');
-  Work:=TPath.Combine(TPath.GetFullPath(TempRoot),'homelib-convert-'+TGUID.NewGuid.ToString);
+  Work:=TPath.Combine(TPath.GetFullPath(TempRoot),'homelibre-convert-'+TGUID.NewGuid.ToString);
   LastDiagnosticStage:='';
   LogDiagnosticTrace('conversion-start','Книга: '+Title+sLineBreak+'Исходный файл: '+SourceFile+sLineBreak+
     'Форматы: '+Extension+' → '+TargetExtension+sLineBreak+'Файл назначения: '+TargetFile+sLineBreak+

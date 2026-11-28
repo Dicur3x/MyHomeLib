@@ -45,6 +45,7 @@ class LegacyCompressionHistoryTests(unittest.TestCase):
         result = Packer(dict(version=1, dataset='legacy-fixture', engine='illustrations-ppmd',
             images='maximum', plan=str(plan), output=str(output), seven_zip=str(SEVEN), tools_root=TOOLS)).execute()
         self.assertEqual(result.image_books_optimized, 1)
+        (output / 'HomeLibre-compressed.json').rename(output / 'HomeLibRu-compressed.json')
         with database(output / 'generations' / result.generation / 'locations.sqlite') as db:
             folder, filename, ext = db.execute('SELECT folder,filename,ext FROM locations WHERE book_id=1').fetchone()
         catalogue = output / 'collection.hlc2'

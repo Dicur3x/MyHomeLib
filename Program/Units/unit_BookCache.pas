@@ -4,6 +4,10 @@ interface
 
 uses System.Classes, System.SysUtils;
 
+const
+  BOOK_CACHE_FILE_PREFIX = 'homelibre-';
+  BOOK_CACHE_FOLDER = 'HomeLibre-BookCache';
+
 type
   TBookCacheWrite = class
   private
@@ -18,6 +22,8 @@ type
   end;
 
 function BookCachePath: string;
+function IsBookCacheName(const Name: string): Boolean;
+function CanonicalBookCacheName(const Name: string): string;
 function CurrentBookCacheFile(const FileName: string): string;
 function ExistingBookCacheFile(const FileName: string): string;
 function BookCacheMigrationBusy: Boolean;
@@ -48,6 +54,11 @@ implementation
 uses Winapi.Windows, System.IOUtils, System.Generics.Collections,
   System.Generics.Defaults, System.SyncObjs, System.JSON, System.Hash,
   unit_Settings, unit_Consts, unit_BookOutput, dm_user;
+
+const
+  LEGACY_CACHE_PREFIX = 'homelib-';
+  LEGACY_CACHE_FOLDER = 'HomeLibRu-BookCache';
+  CACHE_SIDECARS: array[0..2] of string = ('.origin','.source','.retire');
 
 type
   TCacheEntry = record
@@ -85,6 +96,28 @@ var CacheGuard: TObject; SessionCachePath, LegacyRoot: string;
 procedure StartCacheMigration; forward;
 procedure StartMaintenance; forward;
 
+function IsBookCacheName(const Name: string): Boolean;
+begin
+  Result:=Name.StartsWith(BOOK_CACHE_FILE_PREFIX,True) or Name.StartsWith(LEGACY_CACHE_PREFIX,True);
+end;
+
+function CanonicalBookCacheName(const Name: string): string;
+begin
+  Result:=Name;
+  if Name.StartsWith(LEGACY_CACHE_PREFIX,True) then
+    Result:=BOOK_CACHE_FILE_PREFIX+Copy(Name,Length(LEGACY_CACHE_PREFIX)+1,MaxInt);
+end;
+
+function OtherCacheFileName(const Path: string): string;
+var Name: string;
+begin
+  Name:=ExtractFileName(Path);
+  if Name.StartsWith(BOOK_CACHE_FILE_PREFIX,True) then
+    Name:=LEGACY_CACHE_PREFIX+Copy(Name,Length(BOOK_CACHE_FILE_PREFIX)+1,MaxInt)
+  else Name:=CanonicalBookCacheName(Name);
+  Result:=ExtractFilePath(Path)+Name;
+end;
+
 function CachePathKey(const Path: string): string;
 begin
   // The extended spelling is used for Windows I/O. Cache identities and
@@ -120,7 +153,8 @@ end;
 function PrivateRoot(const Root: string): Boolean;
 begin
   Result:=SameFileName(Root,CachePathKey(TPath.Combine(Settings.DataPath,'BookCache'))) or
-    SameText(ExtractFileName(ExcludeTrailingPathDelimiter(Root)),'HomeLibRu-BookCache') or
+    SameText(ExtractFileName(ExcludeTrailingPathDelimiter(Root)),BOOK_CACHE_FOLDER) or
+    SameText(ExtractFileName(ExcludeTrailingPathDelimiter(Root)),LEGACY_CACHE_FOLDER) or
     ((LegacyRoot<>'') and SameFileName(Root,LegacyRoot));
 end;
 
@@ -157,7 +191,7 @@ begin
     if SessionCachePath='' then
     begin
       if Settings.BookCacheDirectory='' then SessionCachePath:=CachePathKey(TPath.Combine(Settings.DataPath,'BookCache'))
-      else SessionCachePath:=TPath.Combine(CachePathKey(Settings.BookCacheDirectory),'HomeLibRu-BookCache');
+      else SessionCachePath:=TPath.Combine(CachePathKey(Settings.BookCacheDirectory),BOOK_CACHE_FOLDER);
       if Settings.ReadDir<>'' then LegacyRoot:=ExcludeTrailingPathDelimiter(CachePathKey(Settings.ReadPath));
       Root:=Settings.BookCachePreviousPath;
       if Root.StartsWith('[') then
@@ -167,7 +201,12 @@ begin
           for Item in TJSONArray(Value) do if Item is TJSONString then AddPendingRoot(Item.Value);
         finally Value.Free; end;
       end else AddPendingRoot(Root);
-      // Only owned, stamped homelib-* files in the legacy reading directory move.
+      if Settings.BookCacheDirectory<>'' then
+      begin
+        Root:=TPath.Combine(CachePathKey(Settings.BookCacheDirectory),LEGACY_CACHE_FOLDER);
+        if SafeFolder(Root) then AddPendingRoot(Root);
+      end;
+      // Only owned, stamped cache files in the legacy reading directory move.
       if (LegacyRoot<>'') and SafeFolder(LegacyRoot) then AddPendingRoot(LegacyRoot);
       if PendingRoots.Count>0 then begin SavePendingRoots; StartCacheMigration; end;
       StartMaintenance;
@@ -182,7 +221,7 @@ begin
   Result:=False;
   if FileName='' then Exit;
   Parent:=TPath.GetDirectoryName(CachePathKey(FileName));
-  Name:=LowerCase(ExtractFileName(FileName)); if not Name.StartsWith('homelib-') then Exit;
+  Name:=ExtractFileName(FileName); if not IsBookCacheName(Name) then Exit;
   Root:=''; TMonitor.Enter(CacheGuard);
   try
     BookCachePath;
@@ -258,7 +297,7 @@ var Folder, Name: string; Search: TSearchRec; Entry: TCacheEntry;
 begin
   Result:=TList<TCacheEntry>.Create; if not SafeFolder(Root) then Exit;
   for Folder in [Root,TPath.Combine(Root,WEBP_READER_CACHE_FOLDER)] do
-    if SafeFolder(Folder) and (FindFirst(TPath.Combine(BookOutputPath(Folder),'homelib-*'),faAnyFile,Search)=0) then
+    if SafeFolder(Folder) and (FindFirst(TPath.Combine(BookOutputPath(Folder),'homelib*'),faAnyFile,Search)=0) then
     try
       repeat
         Name:=TPath.Combine(Folder,Search.Name);
@@ -290,6 +329,74 @@ begin
   CacheIndex.AddOrSetValue(Entry.Name,Entry); TInterlocked.Add(IndexBytes,Entry.Size);
 end;
 
+procedure RenameLegacyCacheFiles(const Root: string);
+  function OwnedLegacyEntry(const Name: string): Boolean;
+  var Tail, Stamp: string;
+  begin
+    Result:=False;
+    if not CacheFileExists(Name+'.origin') or not ManagedFile(Name+'.origin') then Exit;
+    Tail:=Copy(ExtractFileName(Name),Length(LEGACY_CACHE_PREFIX)+1,MaxInt);
+    if (Tail<>'') and CharInSet(Tail[1],['0'..'9']) then Exit(True);
+    for var Prefix in ['archive-','b1-','comic-','detected-','djvu-','doc-','epub-recovered-',
+      'kfx-view-','kindle-','legacy-','metadata-','office-','pdf-encoding-','unrestored-'] do
+      if Tail.StartsWith(Prefix,True) then Exit(True);
+    if not CacheFileExists(Name+'.source') or not ManagedFile(Name+'.source') then Exit;
+    try
+      if TFile.GetSize(BookOutputPath(Name+'.source'))>1024*1024 then Exit;
+      Stamp:=TFile.ReadAllText(BookOutputPath(Name+'.source'),TEncoding.UTF8);
+      Result:=Stamp.StartsWith('external-reader-display-v1|');
+    except
+      // A stamp we cannot read is not evidence of ownership.
+    end;
+  end;
+  procedure RenameEntry(const Name: string);
+  var Destination, Suffix: string; Members: TArray<string>; Moved: Integer; PinUntil: UInt64;
+  begin
+    if not ManagedFile(Name) or not OwnedLegacyEntry(Name) or
+      (ReaderPins.TryGetValue(CachePathKey(Name),PinUntil) and (PinUntil>GetTickCount64)) then Exit;
+    Destination:=OtherCacheFileName(Name);
+    if GetFileAttributes(PChar(BookOutputPath(Destination)))<>INVALID_FILE_ATTRIBUTES then
+      Destination:=TPath.Combine(ExtractFileDir(Destination),BOOK_CACHE_FILE_PREFIX+'previous-'+
+        TGUID.NewGuid.ToString+ExtractFileExt(Destination));
+    Members:=[];
+    for Suffix in CACHE_SIDECARS do
+    begin
+      if GetFileAttributes(PChar(BookOutputPath(Destination+Suffix)))<>INVALID_FILE_ATTRIBUTES then Exit;
+      if CacheFileExists(Name+Suffix) then
+      begin
+        if not ManagedFile(Name+Suffix) then Exit;
+        Members:=Members+[Suffix];
+      end;
+    end;
+    // Publish the book after its metadata. If Windows has the book open or
+    // another instance creates the destination, keep the old entry readable.
+    Members:=Members+['']; Moved:=0;
+    for Suffix in Members do
+    begin
+      if not MoveFileEx(PChar(BookOutputPath(Name+Suffix)),PChar(BookOutputPath(Destination+Suffix)),
+        MOVEFILE_WRITE_THROUGH) then
+      begin
+        for var I:=Moved-1 downto 0 do
+          MoveFileEx(PChar(BookOutputPath(Destination+Members[I])),PChar(BookOutputPath(Name+Members[I])),
+            MOVEFILE_WRITE_THROUGH);
+        Exit;
+      end;
+      Inc(Moved);
+    end;
+    RemoveIndex(Name);
+  end;
+begin
+  if not SafeFolder(Root) then Exit;
+  for var Folder in [Root,TPath.Combine(Root,WEBP_READER_CACHE_FOLDER)] do
+    if SafeFolder(Folder) then
+      for var Name in TDirectory.GetFiles(BookOutputPath(Folder),LEGACY_CACHE_PREFIX+'*') do
+      begin
+        TMonitor.Enter(CacheGuard);
+        try RenameEntry(Name);
+        finally TMonitor.Exit(CacheGuard); end;
+      end;
+end;
+
 procedure TCacheMaintenance.Execute;
 var Roots: TArray<string>; List, Part: TList<TCacheEntry>; Entry, Old: TCacheEntry;
   Root: string; Revision: UInt64; Total: Int64; Attempt: Integer;
@@ -301,6 +408,12 @@ begin
       TMonitor.Enter(CacheGuard);
       try Roots:=PendingRoots.ToArray; Roots:=Roots+[SessionCachePath]; Revision:=CacheRevision;
       finally TMonitor.Exit(CacheGuard); end;
+      // Keep the cache path stable while renewing names in its private roots.
+      for Root in Roots do
+      begin
+        if Terminated then Exit;
+        if not SameFileName(Root,LegacyRoot) then RenameLegacyCacheFiles(Root);
+      end;
       List:=TList<TCacheEntry>.Create;
       try
         for Root in Roots do
@@ -392,7 +505,7 @@ begin
   Result:=ManagedFile(Name) and (not CacheFileExists(Name) or System.SysUtils.DeleteFile(BookOutputPath(Name)));
   if Result then
   begin
-    for Suffix in ['.origin','.source','.retire'] do
+    for Suffix in CACHE_SIDECARS do
       if ManagedFile(Name+Suffix) then System.SysUtils.DeleteFile(BookOutputPath(Name+Suffix));
     RemoveIndex(Name);
   end;
@@ -647,7 +760,7 @@ function TBookCacheWrite.TemporaryName(const Destination: string; KeepExtension:
 begin
   // A short sibling keeps atomic publication on the same volume without
   // repeating the (possibly long) cache destination and stamp suffix.
-  Result:=TPath.Combine(ExtractFileDir(Destination),'homelib-.pending-'+
+  Result:=TPath.Combine(ExtractFileDir(Destination),BOOK_CACHE_FILE_PREFIX+'.pending-'+
     IntToStr(GetCurrentProcessId)+'-'+TGUID.NewGuid.ToString);
   if KeepExtension then Result:=Result+ExtractFileExt(Destination);
   Result:=BookOutputPath(Result);
@@ -713,7 +826,7 @@ function CurrentBookCacheFile(const FileName: string): string;
 var OldRoot, BestRoot, Relative, Name: string;
 begin
   Result:=FileName; Name:=CachePathKey(FileName);
-  if not LowerCase(ExtractFileName(Name)).StartsWith('homelib-') then Exit;
+  if not IsBookCacheName(ExtractFileName(Name)) then Exit;
   Result:=Name;
   TMonitor.Enter(CacheGuard);
   try
@@ -727,20 +840,36 @@ begin
 end;
 
 function ExistingBookCacheFile(const FileName: string): string;
-var Candidate, Relative, Root: string;
+var Candidate, Relative, Root, Directory, Name: string;
+  function Available(const Path: string; out Existing: string): Boolean;
+  var Other: string;
+  begin
+    Existing:=Path; Result:=ManagedFile(Path) and CacheFileExists(Path);
+    if Result then Exit;
+    Other:=OtherCacheFileName(Path);
+    if not SameFileName(Other,Path) and ManagedFile(Other) and CacheFileExists(Other) then
+    begin
+      Existing:=Other;
+      if ExtractFileName(Other).StartsWith(LEGACY_CACHE_PREFIX,True) then
+        ReaderPins.AddOrSetValue(CachePathKey(Other),GetTickCount64+30000);
+      Result:=True;
+    end;
+  end;
 begin
   TMonitor.Enter(CacheGuard);
   try
     Result:=CurrentBookCacheFile(FileName);
     if Result='' then Exit;
-    if CacheFileExists(Result) then Exit(BookOutputPath(Result));
-    if CacheFileExists(FileName) then Exit(BookOutputPath(FileName));
     BookCachePath;
+    if not ManagedFile(Result) then Exit(BookOutputPath(Result));
+    Directory:=ExtractFileDir(Result); Name:=CanonicalBookCacheName(ExtractFileName(Result));
+    Result:=TPath.Combine(Directory,Name);
+    if Available(Result,Candidate) then Exit(BookOutputPath(Candidate));
+    if not SameFileName(FileName,Result) and Available(FileName,Candidate) then Exit(BookOutputPath(Candidate));
     if not WithinRoot(Result,SessionCachePath) then Exit(BookOutputPath(Result));
     Relative:=Copy(Result,Length(IncludeTrailingPathDelimiter(SessionCachePath))+1,MaxInt);
     for Root in PendingRoots do
-    begin Candidate:=TPath.Combine(Root,Relative);
-      if ManagedFile(Candidate) and CacheFileExists(Candidate) then Exit(BookOutputPath(Candidate)); end;
+      if Available(TPath.Combine(Root,Relative),Candidate) then Exit(BookOutputPath(Candidate));
     Result:=BookOutputPath(Result);
   finally TMonitor.Exit(CacheGuard); end;
 end;
@@ -844,6 +973,12 @@ begin
       if Migration.Terminated and (LastMigrationError='') then LastMigrationError:='Перенос остановлен. Можно продолжить или выбрать другую папку.';
       if (Migration.Error='') and not Migration.Terminated then
       begin
+        for var Root in PendingRoots do
+          if SameText(ExtractFileName(Root),LEGACY_CACHE_FOLDER) and SafeFolder(Root) then
+          begin
+            RemoveDir(BookOutputPath(TPath.Combine(Root,WEBP_READER_CACHE_FOLDER)));
+            RemoveDir(BookOutputPath(Root));
+          end;
         PendingRoots.Clear;
         if LegacyRoot<>'' then Settings.ReadDir:='';
         SavePendingRoots; Inc(CacheRevision);
@@ -876,14 +1011,14 @@ begin
   OldRoot:=CachePathKey(BookCachePath);
   if Directory='' then NewRoot:=CachePathKey(TPath.Combine(Settings.DataPath,'BookCache'))
   else if SameFileName(CachePathKey(Directory),OldRoot) then NewRoot:=OldRoot
-  else NewRoot:=TPath.Combine(CachePathKey(Directory),'HomeLibRu-BookCache');
+  else NewRoot:=TPath.Combine(CachePathKey(Directory),BOOK_CACHE_FOLDER);
   if SameFileName(OldRoot,NewRoot) then begin if not BookCacheMigrationBusy then RetryBookCacheMigration; Exit; end;
   if BookCacheMigrationBusy then raise Exception.Create('Дождитесь завершения переноса кэша или остановите его.');
   for Root in PendingRoots.ToArray+[OldRoot] do
     if WithinRoot(NewRoot,Root) or WithinRoot(Root,NewRoot) then
       raise Exception.Create('Новая папка кэша не должна быть вложена в прежнюю папку или содержать её.');
   ForceDirectories(BookOutputPath(NewRoot)); if not SafeFolder(NewRoot) then raise Exception.Create('Выберите обычную папку для кэша.');
-  Probe:=TPath.Combine(NewRoot,'homelib-write-probe-'+TGUID.NewGuid.ToString);
+  Probe:=TPath.Combine(NewRoot,BOOK_CACHE_FILE_PREFIX+'write-probe-'+TGUID.NewGuid.ToString);
   Handle:=CreateFile(PChar(BookOutputPath(Probe)),GENERIC_WRITE,0,nil,CREATE_NEW,
     FILE_ATTRIBUTE_TEMPORARY or FILE_FLAG_DELETE_ON_CLOSE,0);
   if Handle=INVALID_HANDLE_VALUE then RaiseLastOSError; CloseHandle(Handle);

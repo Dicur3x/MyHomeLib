@@ -27,17 +27,14 @@ SolidCompression=yes
 LicenseFile=Common\License.txt
 VersionInfoVersion = {#AppVersion}
 AppName = {#MyAppName}
-; Preserve the existing installation and profile paths for upgrades.
-DefaultDirName = {autopf}\MyHomeLib\
+; UsePreviousAppDir preserves the selected folder of a registered installation.
+DefaultDirName = {autopf}\HomeLibre
 DefaultGroupName = {#MyAppName}
 AppVerName = {#MyAppName + " v. " + ReleaseVersion}
 UninstallDisplayIcon = {app}\{#AppExeName}
 AppPublisherURL = {#AppURL}
 AppSupportURL = {#AppURL}
 AppUpdatesURL = {#AppURL}
-
-[Dirs]
-Name: "{userappdata}\MyHomeLib"; Permissions: everyone-modify
 
 [Icons]
 Name: {group}\{#MyAppName}; Filename: {app}\{#AppExeName}; WorkingDir: {app}; IconFilename: {app}\{#AppExeName}; IconIndex: 0; Comment: {#MyAppName}
@@ -62,7 +59,7 @@ Source: {#FullSourcePath}; DestDir: {app}; DestName: {#AppExeName}; Flags: repla
 Source: {#LibFolder + 'sqlite3.dll'}; DestDir: {app}; Flags: replacesameversion
 
 Source: {#SourceFolder + 'MHLMcpServer.exe'}; DestDir: {app}; Flags: replacesameversion
-Source: {#SourceFolder + 'HomeLibRuUpdater.exe'}; DestDir: {app}; Flags: replacesameversion
+Source: {#SourceFolder + 'HomeLibreUpdater.exe'}; DestDir: {app}; Flags: replacesameversion
 Source: Components.json; DestDir: {app}\tools\updates; DestName: COMPONENTS.json; Flags: replacesameversion
 
 Source: {#SourceFolder + 'Icons\MHLIcons.dll'}; DestDir: {app}\Icons; Flags: replacesameversion
@@ -72,9 +69,9 @@ Source: {#SourceFolder + 'libzstd.dll'}; DestDir: {app}; Flags: replacesameversi
 ; Read-only 7z support and JPEG XL conversion for compact FLibrary torrents.
 ; The preparation script also places the third-party licences under tools, so
 ; copying the complete tree is both less fragile and licence-correct.
-Source: {#SourceFolder + 'tools\*'}; DestDir: {app}\tools; Flags: recursesubdirs createallsubdirs
+Source: {#SourceFolder + 'tools\*'}; DestDir: {app}\tools; Flags: recursesubdirs createallsubdirs; Excludes: "HomeLibRu*,HomeLibReader*,HomeLibDjvu*,HomeLibDoc*,HomeLibEpubPdf*,HomeLibLegacyDoc*,HomeLibPDF*,HomeLibXps*,MyHomeLib*"
 
-; Portable readers are kept under one predictable root. MyHomeLib resolves
+; Portable readers are kept under one predictable root. HomeLibre resolves
 ; their relative paths against {app}, so changed working directories do not
 ; affect book opening. Take them from the platform build output so x64 gets
 ; the x64 SumatraPDF executable and x86 gets the x86 one.
@@ -91,7 +88,7 @@ Source: Common\genres_fb2_en.glst; DestDir: {app}\tools\genres; Flags: replacesa
 Source: Common\genres_nonfb2_en.glst; DestDir: {app}\tools\genres; Flags: replacesameversion
 Source: Common\genres_fb2_bg.glst; DestDir: {app}\tools\genres; Flags: replacesameversion
 Source: Common\genres_nonfb2_bg.glst; DestDir: {app}\tools\genres; Flags: replacesameversion
-Source: Common\collections.ini; DestDir: {userappdata}\MyHomeLib; Flags: onlyifdoesntexist
+Source: Common\collections.ini; DestDir: {app}; Flags: onlyifdoesntexist
 Source: Common\Help\*; DestDir: {app}\Help; Flags: recursesubdirs
 Source: Common\HomeLibre.url; DestDir: {app}; Flags: replacesameversion
 Source: Common\LICENSE; DestDir: {app}; Flags: replacesameversion

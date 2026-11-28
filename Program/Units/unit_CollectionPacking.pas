@@ -48,7 +48,7 @@ type
     FOptions: TCollectionPackingOptions;
     FWork, FPlanFile, FCatalogFile, FPersonalFile, FPrepared, FError: string;
     FPlan: TSQLiteDatabase;
-    FLease: THandle;
+    FLease, FLegacyLease: THandle;
     FCanceled: TSnapshotCanceled;
     FProgress: TCollectionPackingProgress;
     FCancelStarted: UInt64;
@@ -111,8 +111,12 @@ uses System.IOUtils, System.Hash, System.Math, System.StrUtils,
   unit_CollectionPackingPublisher;
 
 const
-  PACKING_LEASE = 'HomeLibRu-native-packing.lock';
-  PACKING_MARKER = 'HomeLibRu-compressed.json';
+  PACKING_LEASE = 'HomeLibre-native-packing.lock';
+  LEGACY_PACKING_LEASE = 'HomeLibRu-native-packing.lock';
+  PACKING_MARKER = 'HomeLibre-compressed.json';
+  LEGACY_PACKING_MARKER = 'HomeLibRu-compressed.json';
+  PACKING_JOB_MARKER = 'HomeLibre-job.json';
+  LEGACY_PACKING_JOB_MARKER = 'HomeLibRu-job.json';
   PACKING_PROFILES: array[TPackingImageProfile] of string = ('original','balanced','economy','maximum','original');
   PACKING_JOB_KIND = 'HomeLibRu collection packing snapshots';
   DEFERRED_COLUMNS = '(kind INTEGER NOT NULL,book_id INTEGER NOT NULL,source_key TEXT NOT NULL,'+
@@ -336,6 +340,7 @@ begin
   Profile:=pipOriginal;
   Grayscale:=False;
   Marker:=TPath.Combine(Folder,PACKING_MARKER);
+  if not FileExists(Marker) then Marker:=TPath.Combine(Folder,LEGACY_PACKING_MARKER);
   if not FileExists(Marker) then Exit(False);
   if (GetFileAttributes(PChar(Marker)) and FILE_ATTRIBUTE_REPARSE_POINT<>0) or
     (TFile.GetSize(Marker)>4096) then
@@ -548,7 +553,8 @@ end;
 constructor TCollectionPackingSnapshot.Create(const Options: TCollectionPackingOptions);
 var Catalog: TSQLiteDatabase;
 begin
-  inherited Create; FLease:=INVALID_HANDLE_VALUE; FOptions:=Options; FStarted:=GetTickCount64;
+  inherited Create; FLease:=INVALID_HANDLE_VALUE; FLegacyLease:=INVALID_HANDLE_VALUE;
+  FOptions:=Options; FStarted:=GetTickCount64;
   if FOptions.ImageGrayscale and not PackingReducesImageQuality(FOptions.ImageProfile) then
     raise EArgumentException.Create('Оттенки серого доступны при сжатии иллюстраций.');
   if (FOptions.ImageProfile=pipJpegXL) and
@@ -579,7 +585,8 @@ begin
   try ID:=StringToGUID(Copy(ExtractFileName(Folder),6,MaxInt)); except Exit; end;
   if not SameFileName(ExtractFileDir(Folder),FOptions.OutputRoot) then Exit;
   if (GetFileAttributes(PChar(Folder)) and (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_DIRECTORY))<>FILE_ATTRIBUTE_DIRECTORY then Exit;
-  Marker:=TPath.Combine(Folder,'HomeLibRu-job.json');
+  Marker:=TPath.Combine(Folder,PACKING_JOB_MARKER);
+  if not FileExists(Marker) then Marker:=TPath.Combine(Folder,LEGACY_PACKING_JOB_MARKER);
   if not FileExists(Marker) or
     (GetFileAttributes(PChar(Marker)) and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)<>0) or
     (TFile.GetSize(Marker)>4096) then Exit;
@@ -597,7 +604,7 @@ begin
       not MatchText(ExtractFileName(Name),['source.hlc2','source.hlc2-wal','source.hlc2-shm','source.hlc2-journal',
         'personal.hlc2','personal.hlc2-wal','personal.hlc2-shm','personal.hlc2-journal',
         'plan.sqlite','plan.sqlite-journal','plan.sqlite-wal','plan.sqlite-shm',
-        'job.json','cancel.marker','HomeLibRu-job.json']) then Exit;
+        'job.json','cancel.marker',PACKING_JOB_MARKER,LEGACY_PACKING_JOB_MARKER]) then Exit;
   for Name in Files do
     if not SameFileName(Name,Marker) and not Winapi.Windows.DeleteFile(PChar(Name)) then Exit;
   // Keep the marker until everything else has gone, so a failed cleanup can
@@ -626,6 +633,7 @@ begin
     FreeAndNil(FPlan);
     if FWork<>'' then try RemoveOwnedJob(FWork); except end;
   finally
+    if FLegacyLease<>INVALID_HANDLE_VALUE then CloseHandle(FLegacyLease);
     if FLease<>INVALID_HANDLE_VALUE then CloseHandle(FLease);
     inherited;
   end;
@@ -648,41 +656,47 @@ procedure TCollectionPackingSnapshot.ClearNotifications;
 begin FCanceled:=nil; FProgress:=nil; end;
 
 procedure TCollectionPackingSnapshot.AcquireOutputLease;
-var Info: TByHandleFileInformation; Error: Cardinal;
+  procedure OpenLease(const Name: string; Mode: DWORD; var Handle: THandle);
+  var Info: TByHandleFileInformation; Error: Cardinal;
+  begin
+    Handle:=CreateFile(PChar(TPath.Combine(FOptions.OutputRoot,Name)),
+      GENERIC_READ or GENERIC_WRITE,0,nil,Mode,FILE_ATTRIBUTE_NORMAL or FILE_FLAG_OPEN_REPARSE_POINT,0);
+    if Handle=INVALID_HANDLE_VALUE then
+    begin
+      Error:=GetLastError;
+      if (Mode=OPEN_EXISTING) and (Error=ERROR_FILE_NOT_FOUND) then Exit;
+      if Error=ERROR_SHARING_VIOLATION then
+        raise Exception.Create('Эта папка уже обрабатывается другой операцией сжатия. Дождитесь её завершения.');
+      RaiseLastOSError(Error);
+    end;
+    if not GetFileInformationByHandle(Handle,Info) then RaiseLastOSError;
+    if (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)<>0) or
+      (Info.nFileSizeHigh<>0) or (Info.nFileSizeLow<>0) then
+      raise Exception.Create('В папке находится посторонний файл блокировки сжатия.');
+  end;
 begin
   if FLease<>INVALID_HANDLE_VALUE then raise Exception.Create('Эта операция сжатия уже начата.');
   ForceDirectories(FOptions.OutputRoot);
-  // An exclusive handle works across processes and also rejects a second
-  // operation on the same thread. Windows releases it after a process crash.
-  FLease:=CreateFile(PChar(TPath.Combine(FOptions.OutputRoot,PACKING_LEASE)),
-    GENERIC_READ or GENERIC_WRITE,0,nil,OPEN_ALWAYS,
-    FILE_ATTRIBUTE_NORMAL or FILE_FLAG_OPEN_REPARSE_POINT,0);
-  if FLease=INVALID_HANDLE_VALUE then
-  begin
-    Error:=GetLastError;
-    if Error=ERROR_SHARING_VIOLATION then
-      raise Exception.Create('Эта папка уже обрабатывается другой операцией сжатия. Дождитесь её завершения.');
-    RaiseLastOSError(Error);
-  end;
-  if not GetFileInformationByHandle(FLease,Info) then RaiseLastOSError;
-  if (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)<>0) or
-    (Info.nFileSizeHigh<>0) or (Info.nFileSizeLow<>0) then
-    raise Exception.Create('В папке находится посторонний файл блокировки сжатия.');
+  OpenLease(PACKING_LEASE,OPEN_ALWAYS,FLease);
+  // An earlier HomeLibre version may still hold the original lock file.
+  OpenLease(LEGACY_PACKING_LEASE,OPEN_EXISTING,FLegacyLease);
 end;
 
 procedure TCollectionPackingSnapshot.InitializeOutput;
-var Marker, Temporary: string; ExistingProfile: TPackingImageProfile; ExistingGrayscale: Boolean; Obj: TJSONObject;
+var Marker, OldMarker, Temporary: string; ExistingProfile: TPackingImageProfile; ExistingGrayscale: Boolean; Obj: TJSONObject;
 begin
   Marker:=TPath.Combine(FOptions.OutputRoot,PACKING_MARKER);
-  if not FileExists(Marker) and DirectoryExists(FOptions.OutputRoot) then
+  OldMarker:=TPath.Combine(FOptions.OutputRoot,LEGACY_PACKING_MARKER);
+  if not FileExists(Marker) and not FileExists(OldMarker) and DirectoryExists(FOptions.OutputRoot) then
     for var Name in TDirectory.GetFileSystemEntries(FOptions.OutputRoot) do
-      if not SameText(ExtractFileName(Name),PACKING_LEASE) then
+      if not MatchText(ExtractFileName(Name),[PACKING_LEASE,LEGACY_PACKING_LEASE]) then
         raise Exception.Create('Для новой сжатой копии нужна пустая папка.');
   AcquireOutputLease;
   if TryReadPackingImageProfile(FOptions.OutputRoot,ExistingProfile,ExistingGrayscale,FOptions.Dataset) then
   begin
     if (ExistingProfile<>FOptions.ImageProfile) or (ExistingGrayscale<>FOptions.ImageGrayscale) then
       raise Exception.Create('Для этой папки выбран другой профиль сжатия. Повторно выберите папку.');
+    if not FileExists(Marker) and not MoveFile(PChar(OldMarker),PChar(Marker)) then RaiseLastOSError;
     Exit;
   end;
   Obj:=TJSONObject.Create;
@@ -718,7 +732,7 @@ begin
   try
     Marker.AddPair('version',TJSONNumber.Create(1)); Marker.AddPair('kind',PACKING_JOB_KIND);
     Marker.AddPair('dataset',FOptions.Dataset);
-    TFile.WriteAllText(TPath.Combine(FWork,'HomeLibRu-job.json'),Marker.ToJSON,TEncoding.UTF8);
+    TFile.WriteAllText(TPath.Combine(FWork,PACKING_JOB_MARKER),Marker.ToJSON,TEncoding.UTF8);
   finally Marker.Free; end;
   FCatalogFile:=TPath.Combine(FWork,'source.hlc2');
   FPersonalFile:=TPath.Combine(FWork,'personal.hlc2');

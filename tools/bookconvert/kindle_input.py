@@ -65,7 +65,9 @@ def main():
     if encrypted:
         prepared=work/'prepared.mobi'
         decoder=Path(__file__).with_name('legacy_helper.py')
-        native=Path(sys.argv[4]).resolve() if len(sys.argv)>4 else decoder.parent/'vendor/calibre_legacy/native/HomeLibLegacy.dll'
+        native = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else decoder.parent/'vendor/calibre_legacy/native/HomeLibreLegacy.dll'
+        if len(sys.argv) <= 4 and not native.is_file():
+            native = native.with_name('HomeLibLegacy.dll')
         result=subprocess.run([sys.executable,'-I','-B','-X','utf8',str(decoder),str(source),str(prepared),
                                '--kindle','--native-library',str(native)],capture_output=True,timeout=60,creationflags=0x08000000)
         if result.returncode:raise ValueError(result.stderr.decode('utf-8',errors='replace')[-1400:])

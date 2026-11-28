@@ -19,6 +19,7 @@ import tomllib
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
+canonical_runtime_name = runpy.run_path(str(REPO / 'scripts/runtime-package-names.py'))['canonical_runtime_name']
 spec = importlib.util.spec_from_file_location('reader_packages', REPO/'scripts/package-reader-components.py')
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
@@ -206,11 +207,11 @@ def webview_renderer(platform, sdk):
         }
     helper.binary_platform(files[loader], platform)
     compiler = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework/v4.0.30319/csc.exe'
-    source = REPO / 'Utils/HomeLibEpubPdf/HomeLibEpubPdf.cs'
+    source = REPO / 'Utils/HomeLibreEpubPdf/HomeLibreEpubPdf.cs'
     with tempfile.TemporaryDirectory(prefix='homelibre-webview2-build-') as folder:
         build = Path(folder)
         (build / core).write_bytes(files[core])
-        target = build / 'HomeLibEpubPdf.exe'
+        target = build / 'HomeLibreEpubPdf.exe'
         subprocess.run([str(compiler), '/nologo', '/codepage:65001', '/optimize+', '/target:exe',
                         '/platform:' + arch, '/out:' + str(target), '/r:' + str(build / core),
                         '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
@@ -253,7 +254,7 @@ def epub_pdf_payload(platform, source):
             'https://pypi.org/project/pypdf/6.21.4/#files\n'
             'WebView2 SDK 1.0.3967.48: https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3967.48\n'
             'The required Microsoft WebView2 Runtime is distributed separately by Microsoft.\n'
-            'The print host and worker source are in epub_pdf_output.py and Utils/HomeLibEpubPdf/HomeLibEpubPdf.cs.\n'
+            'The print host and worker source are in epub_pdf_output.py and Utils/HomeLibreEpubPdf/HomeLibreEpubPdf.cs.\n'
             'Source repository: https://github.com/Dicur3x/MyHomeLib\n').encode('ascii'),
     }
     files.update(webview_renderer(platform, verified('microsoft.web.webview2.1.0.3967.48.nupkg',
@@ -300,7 +301,7 @@ def book_processing_sources():
         workers['tools/bookconvert/catalogdump/' + name] = REPO/'tools/catalogdump'/name
     files.update({name: path.read_bytes() for name, path in workers.items()})
     files['tools/bookconvert/MODULAR_API.txt'] = b'1\n'
-    required = ['tools/python/python.exe', 'tools/bookconvert/convert_book.py',
+    required = ['tools/python/python.exe', 'tools/bookconvert/convert_book.py', 'tools/bookconvert/runtime_names.py',
                 'tools/bookconvert/MODULAR_API.txt', 'tools/bookconvert/IMAGE_CONTAINER_API.txt', 'tools/python/python313.dll',
                 'tools/bookconvert/SAVE_OPTIONS_API.txt', 'tools/bookconvert/pdf_legacy_encoding.py',
                 'tools/bookconvert/pdf_truetype_mapping.py',
@@ -314,7 +315,7 @@ def book_processing_sources():
 
 
 def legacy_doc_rich_payload(platform):
-    project = REPO / 'Utils/HomeLibLegacyDocRich'
+    project = REPO / 'Utils/HomeLibreLegacyDocRich'
     target = KFX_BUILD['TARGETS'][platform][0]
     source_paths = [project / 'Cargo.toml', project / 'Cargo.lock', project / 'docboss-drawings.patch',
                     REPO / 'scripts/build-legacy-doc-rich.py', *(project / 'src').rglob('*.rs')]
@@ -332,7 +333,7 @@ def legacy_doc_rich_payload(platform):
     if checkout is None:
         raise ValueError('Pinned Docboss source is missing from the Cargo cache')
     notices = [f"Docboss {docboss['version']}\nhttps://github.com/4thel00z/docboss/tree/{docboss_source}\n"
-               "HomeLibre applies Utils/HomeLibLegacyDocRich/docboss-drawings.patch to preserve legacy Word drawings."
+               "HomeLibre applies Utils/HomeLibreLegacyDocRich/docboss-drawings.patch to preserve legacy Word drawings."
                .encode()]
     notices.extend((checkout / filename).read_bytes() for filename in ('LICENSE-MIT', 'LICENSE-APACHE'))
     for package in lock['package']:
@@ -354,13 +355,15 @@ def legacy_doc_rich_payload(platform):
 def legacy_doc_payload(version, platform):
     if tuple(map(int, version.split('.'))) < (3, 0, 0, 16):
         return {}
-    project = REPO / 'Utils/HomeLibLegacyDoc'
+    project = REPO / 'Utils/HomeLibreLegacyDoc'
     build = project / 'bin/Release/net462'
-    executable = 'HomeLibLegacyDoc.exe'
+    executable = 'HomeLibreLegacyDoc.exe'
     if not (build / executable).is_file():
-        raise ValueError('Build Utils/HomeLibLegacyDoc in Release with its locked NuGet packages first')
+        executable = 'HomeLibLegacyDoc.exe'
+    if not (build / executable).is_file():
+        raise ValueError('Build Utils/HomeLibreLegacyDoc in Release with its locked NuGet packages first')
     if any((build / executable).stat().st_mtime_ns < (project / name).stat().st_mtime_ns
-           for name in ('HomeLibLegacyDoc.csproj', 'Program.cs', 'packages.lock.json')):
+           for name in ('HomeLibreLegacyDoc.csproj', 'Program.cs', 'packages.lock.json')):
         raise ValueError('Rebuild HomeLibLegacyDoc from the current source')
     dependencies = next(iter(json.loads((project / 'packages.lock.json').read_bytes())['dependencies'].values()))
     cache = Path(os.environ.get('NUGET_PACKAGES', Path.home() / '.nuget/packages'))
@@ -401,14 +404,19 @@ def verify_book_processing_sources(manifest, descriptor):
     current.update(legacy_doc)
     required.extend(legacy_doc)
     recorded = {entry['path']: entry['sha256'] for entry in manifest['files']}
+    def recorded_name(name):
+        canonical = canonical_runtime_name(name)
+        return canonical if canonical in recorded else name
     if tuple(map(int, manifest['version'].split('.'))) >= PDF_FONT_REPAIR_VERSION:
         if recorded.get(PDF_FONT_WHEEL_PATH) != PDF_FONT_WHEEL_SHA256:
             raise ValueError('BookProcessing PDF font runtime differs from the pinned wheel')
         required.extend(('tools/bookconvert/pdf_font_encoding.py', PDF_FONT_WHEEL_PATH))
-    mismatches = [name for name, data in current.items() if not matches_checkout_source(name, data, recorded.get(name))]
+    mismatches = [name for name, data in current.items()
+                  if not matches_checkout_source(name, data, recorded.get(recorded_name(name)))]
     if mismatches:
         raise ValueError('BookProcessing differs from release source: ' + ', '.join(sorted(mismatches)))
     for name in required:
+        name = recorded_name(name)
         if name not in recorded or descriptor['identities'].get(name) != recorded[name]:
             raise ValueError('BookProcessing runtime checksum differs from the release manifest: ' + name)
 
@@ -423,6 +431,10 @@ def verify_epub_pdf_source(manifest):
 
 def payload_for(platform, component, kindle_export_root=None, advanced_export_root=None, opds_tls_go=None,
                 kfx_export_root=None, image_processing_root=None):
+    def aliased_required(payload, name):
+        current = canonical_runtime_name(name)
+        return current if current in payload else name
+
     if component == 'OPDSTls':
         return opds_tls_payload(platform, opds_tls_go)
     if component == 'EpubPdfExport':
@@ -442,12 +454,13 @@ def payload_for(platform, component, kindle_export_root=None, advanced_export_ro
     elif component == 'ImageProcessing':
         source = Path(image_processing_root)/platform if image_processing_root else runtime/'images'
         payload = tree(source, 'tools/images', ('COMPONENT.json',))
-        required = ['tools/images/HomeLibImages.exe', 'tools/images/RUNTIME.json', 'tools/images/HomeLibImages-MIT.txt']
+        required = [aliased_required(payload, name) for name in (
+            'tools/images/HomeLibImages.exe', 'tools/images/RUNTIME.json', 'tools/images/HomeLibImages-MIT.txt')]
         helper.binary_platform(payload[required[0]], platform)
         descriptor = json.loads(payload[required[1]].decode('utf-8-sig'))
         if descriptor['processor'] != 'Images only; no XPS document reader' or helper.digest(payload[required[0]]) != descriptor['sha256']:
             raise ValueError('Image processor must be built in images-only mode')
-        if descriptor['source_sha256'] != helper.digest((REPO/'Utils/HomeLibXps/HomeLibXps.cs').read_bytes()):
+        if descriptor['source_sha256'] != helper.digest((REPO/'Utils/HomeLibreXps/HomeLibreXps.cs').read_bytes()):
             raise ValueError('Image processor is stale; rebuild it from current source')
     elif component == 'Kindle':
         payload = tree(runtime/'kindle', 'tools/kindle', ('python', 'COMPONENT.json'))
@@ -481,7 +494,8 @@ def payload_for(platform, component, kindle_export_root=None, advanced_export_ro
     elif component == 'LegacyBooks':
         payload = tree(runtime/'bookconvert/vendor/calibre_legacy', 'tools/bookconvert/vendor/calibre_legacy', ('COMPONENT.json',))
         payload['tools/bookconvert/legacy_helper.py'] = (REPO/'tools/bookconvert/legacy_helper.py').read_bytes()
-        required = ['tools/bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll', 'tools/bookconvert/legacy_helper.py']
+        required = [aliased_required(payload, 'tools/bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll'),
+                    'tools/bookconvert/legacy_helper.py']
         helper.binary_platform(payload[required[0]], platform)
     elif component == 'LegacyOffice':
         payload = tree(runtime/'office', 'tools/office', ('COMPONENT.json',))
@@ -492,7 +506,8 @@ def payload_for(platform, component, kindle_export_root=None, advanced_export_ro
             helper.binary_platform(payload[name], 'Win64')
     else:
         payload = tree(runtime/'xps', 'tools/xps', ('COMPONENT.json',))
-        required = ['tools/xps/HomeLibXps.exe', 'tools/xps/RUNTIME.json', 'tools/xps/HomeLibXps-MIT.txt']
+        required = [aliased_required(payload, name) for name in (
+            'tools/xps/HomeLibXps.exe', 'tools/xps/RUNTIME.json', 'tools/xps/HomeLibXps-MIT.txt')]
         helper.binary_platform(payload[required[0]], platform)
     for name in required:
         if name not in payload or not payload[name]:
@@ -502,7 +517,7 @@ def payload_for(platform, component, kindle_export_root=None, advanced_export_ro
         runtime_info = json.loads(payload[prefix + 'RUNTIME.json'])
         if (runtime_info.get('platform') != platform or runtime_info.get('gif_static_api') != 1 or
                 runtime_info.get('gif_stream_api') != 1 or
-                runtime_info.get('source_sha256') != helper.digest((REPO / 'Utils/HomeLibXps/HomeLibXps.cs').read_bytes()) or
+                runtime_info.get('source_sha256') != helper.digest((REPO / 'Utils/HomeLibreXps/HomeLibreXps.cs').read_bytes()) or
                 runtime_info.get('sha256') != helper.digest(payload[required[0]])):
             raise ValueError('Rebuild the image/XPS helper from the current source before packaging it')
     # Components must be independently installable; no two new archives own
@@ -526,15 +541,20 @@ def package(output, platform, component, version, kindle_export_root=None, advan
                 raise ValueError('The PDF font runtime differs from the pinned ' + PDF_FONT_WHEEL)
             payload[PDF_FONT_WHEEL_PATH] = data
             required.extend(('tools/bookconvert/pdf_font_encoding.py', PDF_FONT_WHEEL_PATH))
+    canonical_payload = {canonical_runtime_name(name): data for name, data in payload.items()}
+    if len(canonical_payload) != len(payload):
+        raise ValueError('Two component files map to the same installed name')
+    payload = canonical_payload
+    required = [canonical_runtime_name(name) for name in required]
     descriptor = dict(format=1, component=component, platform=platform, version=version,
                       required=required, identities={name:helper.digest(payload[name]) for name in required})
     payload[DESCRIPTORS[component]] = helper.json_bytes(descriptor)
     manifest = dict(format=1, release=helper.publication_tag(helper.COMPONENT_RELEASE_TAG),
                     platform=platform, component=component, version=version,
                     files=[dict(path=name, size=len(data), sha256=helper.digest(data)) for name,data in sorted(payload.items())])
-    payload['HomeLibRu.update.json'] = helper.json_bytes(manifest)
+    payload['HomeLibre.update.json'] = helper.json_bytes(manifest)
     output.mkdir(parents=True, exist_ok=True)
-    target = output/f'HomeLibRu-{component}-{version}-{platform}.zip'
+    target = output/f'HomeLibre-{component}-{version}-{platform}.zip'
     with target.open('xb') as stream, zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in sorted(payload.items()):
             info=zipfile.ZipInfo(name,(2026,10,28,0,0,0)); info.compress_type=zipfile.ZIP_DEFLATED
@@ -581,11 +601,11 @@ if __name__ == '__main__':
     with (options.output/'format-components.json').open('xb') as stream:
         stream.write(helper.json_bytes(dict(format=1, components=entries)))
     feed=helper.json_bytes(dict(format=1, components=entries))
-    with (options.output/'HomeLibRu.components.json').open('xb') as stream:
+    with (options.output/'HomeLibre.components.json').open('xb') as stream:
         stream.write(feed)
     metadata=dict(draft=False,prerelease=False,tag_name=helper.COMPONENT_RELEASE_TAG,
-        assets=assets+[dict(name='HomeLibRu.components.json',size=len(feed),
-            browser_download_url='https://github.com/Dicur3x/MyHomeLib/releases/download/'+helper.COMPONENT_RELEASE_TAG+'/HomeLibRu.components.json')])
+        assets=assets+[dict(name='HomeLibre.components.json',size=len(feed),
+            browser_download_url='https://github.com/Dicur3x/MyHomeLib/releases/download/'+helper.COMPONENT_RELEASE_TAG+'/HomeLibre.components.json')])
     with (options.output/'local-mirror-release.json').open('xb') as stream:
         stream.write(helper.json_bytes(metadata))
     with (options.output/'format-component-assets.json').open('xb') as stream:

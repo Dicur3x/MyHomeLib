@@ -1,11 +1,11 @@
 {
   "format": 1,
-  "release": "3.0.0_pre1.18",
-  "version": "3.0.0.18",
+  "release": "3.0.0_pre1.19",
+  "version": "3.0.0.19",
   "components_version": "3.0.0.5",
-  "display_version": "3.0 beta 18",
+  "display_version": "3.0 beta 19",
   "component_versions": {
-    "BookProcessing": "3.0.0.18",
+    "BookProcessing": "3.0.0.19",
     "ImageProcessing": "3.0.0.17",
     "Kindle": "3.0.0.18",
     "KindleExport": "3.0.0.18",

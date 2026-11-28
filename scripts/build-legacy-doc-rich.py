@@ -13,7 +13,7 @@ import tomllib
 
 
 REPO = Path(__file__).resolve().parent.parent
-PROJECT = REPO / 'Utils/HomeLibLegacyDocRich'
+PROJECT = REPO / 'Utils/HomeLibreLegacyDocRich'
 
 
 def build(targets, target_dir, offline):

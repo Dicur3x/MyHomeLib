@@ -55,11 +55,14 @@ type
     procedure CheckCanceled;
     procedure UpdatePersonal(const Authors: TArray<TAuthorFavoriteEntry>;
       Value: Integer; RatingField: Boolean);
+    function MergedAuthorState(const Sources: TBookAuthors; const Target: TAuthorData;
+      out NewKey, PreviousKey: string; out KeepFavorite: Boolean): Boolean;
   public
     constructor Create(const ProfileFile: string);
     destructor Destroy; override;
     procedure Reload;
     procedure SetFavorite(const LastName, FirstName, MiddleName: string; Enabled: Boolean);
+    function NeedsMergedAuthorUpdate(const Sources: TBookAuthors; const Target: TAuthorData): Boolean;
     procedure CarryMergedAuthor(CollectionID: Integer; const Sources: TBookAuthors; const Target: TAuthorData);
     function RemoveFavorites(const AuthorKeys: TArray<string>): Boolean;
     procedure ImportFavorites(const Authors: TArray<TAuthorFavoriteEntry>;
@@ -748,22 +751,33 @@ begin
   Reload;
 end;
 
-procedure TAuthorFavorites.CarryMergedAuthor(CollectionID: Integer; const Sources: TBookAuthors;
-  const Target: TAuthorData);
-var Database: TAFDatabase; Lock: TFileMutex; NewKey, Key, PreviousKey: string;
-  KeepFavorite, SeedBaseline: Boolean;
+function TAuthorFavorites.MergedAuthorState(const Sources: TBookAuthors; const Target: TAuthorData;
+  out NewKey, PreviousKey: string; out KeepFavorite: Boolean): Boolean;
 begin
-  if not FileExists(FFileName) then Exit;
   NewKey:=AuthorFavoriteKey(Target.LastName,Target.FirstName,Target.MiddleName);
   KeepFavorite:=False;
   PreviousKey:=NewKey;
   for var Source in Sources do
   begin
-    Key:=AuthorFavoriteKey(Source.LastName,Source.FirstName,Source.MiddleName);
+    var Key:=AuthorFavoriteKey(Source.LastName,Source.FirstName,Source.MiddleName);
     if FKeys.ContainsKey(Key) then KeepFavorite:=True;
     if Source.AuthorID=Target.AuthorID then PreviousKey:=Key;
   end;
-  if not KeepFavorite and ((PreviousKey=NewKey) or not FPersonal.ContainsKey(PreviousKey)) then Exit;
+  Result:=KeepFavorite or ((PreviousKey<>NewKey) and FPersonal.ContainsKey(PreviousKey));
+end;
+
+function TAuthorFavorites.NeedsMergedAuthorUpdate(const Sources: TBookAuthors; const Target: TAuthorData): Boolean;
+var NewKey, PreviousKey: string; KeepFavorite: Boolean;
+begin
+  Result:=MergedAuthorState(Sources,Target,NewKey,PreviousKey,KeepFavorite);
+end;
+
+procedure TAuthorFavorites.CarryMergedAuthor(CollectionID: Integer; const Sources: TBookAuthors;
+  const Target: TAuthorData);
+var Database: TAFDatabase; Lock: TFileMutex; NewKey, Key, PreviousKey: string;
+  KeepFavorite, SeedBaseline: Boolean;
+begin
+  if not MergedAuthorState(Sources,Target,NewKey,PreviousKey,KeepFavorite) or not FileExists(FFileName) then Exit;
   Database:=OpenWriteProfile(FFileName,Lock);
   try
     Database.Execute('BEGIN IMMEDIATE');

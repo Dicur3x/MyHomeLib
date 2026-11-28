@@ -464,7 +464,7 @@ function ReaderMachineFileName(const FileName: string): Boolean;
 var Name: string; Numeric, Hexadecimal: Boolean; Digits: Integer;
 begin
   Name:=ChangeFileExt(ExtractFileName(FileName),'');
-  if Name.StartsWith('homelib-',True) then Exit(True);
+  if IsBookCacheName(Name) then Exit(True);
   Numeric:=Name<>''; Hexadecimal:=Name<>''; Digits:=0;
   for var Ch in Name do
   begin
@@ -572,17 +572,18 @@ begin
   PendingSuffix:='.pending-4294967295-4294967295-{00000000-0000-0000-0000-000000000000}';
   for var SuffixLength in TArray<Integer>.Create(12,20,32,64) do
   begin
-    NameLimit:=Min(140,MAX_PATH-1-Length(IncludeTrailingPathDelimiter(Folder))-Length('homelib-')-
+    NameLimit:=Min(140,MAX_PATH-1-Length(IncludeTrailingPathDelimiter(Folder))-Length(BOOK_CACHE_FILE_PREFIX)-
       Length(' []')-SuffixLength-Length(Extension)-Length('.source')-Length(PendingSuffix));
     if NameLimit<8 then raise EArgumentException.Create('Папка кэша слишком длинная для имени книги. Выберите более короткий путь в настройках кэша.');
-    Candidate:=ExistingBookCacheFile(TPath.Combine(Folder,'homelib-'+ReaderDisplayPart(DisplayName,NameLimit)+
+    Candidate:=ExistingBookCacheFile(TPath.Combine(Folder,BOOK_CACHE_FILE_PREFIX+ReaderDisplayPart(DisplayName,NameLimit)+
       ' ['+Copy(Identity,1,SuffixLength)+']'+Extension));
     // External readers commonly key their progress by the filename. Reuse a
     // prior owned alias of this exact physical/preparation identity after a
     // catalogue title/author edit; keep the readable name chosen on first use.
     if not FileExists(Candidate) and DirectoryExists(Folder) then
-      for var Prior in TDirectory.GetFiles(Folder,'homelib-*') do
+      for var Prior in TDirectory.GetFiles(Folder,'homelib*') do
       begin
+        if not IsBookCacheName(ExtractFileName(Prior)) then Continue;
         // IOUtils masks treat square brackets as character sets. The stored
         // hash suffix must be compared literally, never used as a mask.
         if not ExtractFileName(Prior).EndsWith(' ['+Copy(Identity,1,SuffixLength)+']'+Extension,True) then Continue;
@@ -956,7 +957,7 @@ begin
   // Only the selected archive entries are copied, with simple local names.
   // The decoder follows that sequence and verifies the contents as usual.
   if Assigned(OnStage) then OnStage('Подготовка томов RAR…');
-  Folder:=TPath.Combine(BookCachePath,'homelib-rar-'+TGUID.NewGuid.ToString);
+  Folder:=TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'rar-'+TGUID.NewGuid.ToString);
   if not CreateDir(Folder) then RaiseLastOSError;
   try
     OuterStamp:=FileStamp(ArchiveFile,True);
@@ -1073,7 +1074,7 @@ begin
       begin
         if ArchiveStamp='' then ArchiveStamp:=SourceStamp(Book,Source,False);
         Stamp:='comic-v1|'+ArchiveStamp;
-        Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,'homelib-comic-'+Copy(THashSHA2.GetHashString(Stamp),1,32)+Extension));
+        Result:=ExistingBookCacheFile(TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'comic-'+Copy(THashSHA2.GetHashString(Stamp),1,32)+Extension));
         if FileExists(Result) and FileExists(Result+'.source') and (TFile.ReadAllText(Result+'.source',TEncoding.UTF8)=Stamp) then
         begin RegisterBookCacheFile(Result,Book.GetBookFileName);Exit;end;
         ForceDirectories(ExtractFileDir(Result)); Writer:=TBookCacheWrite.Create(Book.GetBookFileName);
@@ -1217,7 +1218,7 @@ begin
     if (Extension = FB2_EXTENSION) and ConvertImages then
       Folder := TPath.Combine(Folder, WEBP_READER_CACHE_FOLDER);
     ForceDirectories(Folder);
-    Result := TPath.Combine(Folder, 'homelib-archive-' + Copy(THashSHA2.GetHashString(
+    Result := TPath.Combine(Folder, BOOK_CACHE_FILE_PREFIX+'archive-' + Copy(THashSHA2.GetHashString(
       ArchiveKey + #1 + Member), 1, 32) + Extension);
     if ArchiveStamp='' then ArchiveStamp:=SourceStamp(Book,Source,ConvertImages)
     else ArchiveStamp:=ArchiveStamp+'|'+BoolToStr(ConvertImages,True)+'|'+PROGRAM_RELEASE_VERSION;
@@ -1322,8 +1323,8 @@ begin
   if (Format in [bfFb2, bfFb2Archive]) and ConvertImages then
     Folder := TPath.Combine(Folder, WEBP_READER_CACHE_FOLDER);
   ForceDirectories(Folder);
-  var CopyName:=ReaderCopyName(Book);
-  if not RestoreOriginalImages then CopyName:=CopyName.Insert(Length('homelib-'),'unrestored-');
+  var CopyName:=CanonicalBookCacheName(ReaderCopyName(Book));
+  if not RestoreOriginalImages then CopyName:=CopyName.Insert(Length(BOOK_CACHE_FILE_PREFIX),'unrestored-');
   Result := TPath.Combine(Folder, CopyName);
   Result:=ExistingBookCacheFile(Result);
   StampFile := Result + '.source';

@@ -28,6 +28,7 @@ uses
   StdCtrls,
   ExtCtrls,
   ComCtrls,
+  Grids,
   Forms,
   Dialogs,
   unit_Globals,
@@ -35,15 +36,16 @@ uses
   unit_Events;
 
 type
+  TSaveCatalogMetadata = procedure(const Original, Edited: TBookRecord;
+    const Cycles: TBookSeries; CyclesChanged: Boolean) of object;
+
   TfrmEditBookInfo = class(TForm)
-    edSN: TEdit;
     edT: TEdit;
     btnADelete: TButton;
     btnAChange: TButton;
     btnAddAuthor: TButton;
     lblGenre: TEdit;
     btnGenres: TButton;
-    cbSeries: TComboBox;
     edKeyWords: TEdit;
     cbLang: TComboBox;
     btnNextBook: TButton;
@@ -52,13 +54,17 @@ type
     btnOk: TButton;
     btnCancel: TButton;
     Label1: TLabel;
-    Label3: TLabel;
-    Label4: TLabel;
     Label5: TLabel;
     Label6: TLabel;
     Label7: TLabel;
     gbAuthors: TGroupBox;
-    gbExtraInfo: TGroupBox;
+    pcMetadata: TPageControl;
+    tsBook, tsEdition, tsSeries, tsPublisherSeries: TTabSheet;
+    lblAnnotation, lblPublisher, lblCity, lblPubYear, lblISBN, lblTranslators,
+      lblCycles, lblPublisherSeries: TLabel;
+    memAnnotation: TMemo;
+    edPublisher, edCity, edPubYear, edISBN, edTranslators: TEdit;
+    sgCycles, sgPublisherSeries: TStringGrid;
     btnOpenBook: TButton;
     lvAuthors: TListView;
     procedure FormShow(Sender: TObject);
@@ -72,19 +78,23 @@ type
     procedure btnNextBookClick(Sender: TObject);
     procedure btnPrevBookClick(Sender: TObject);
     procedure btnOpenBookClick(Sender: TObject);
+    procedure SeriesEditText(Sender: TObject; ACol, ARow: Integer; const Value: string);
 
   private
     FCollection: IBookCollection;
-    FBookRecord: TBookRecord;
-    FChanged: Boolean;
+    FOriginal, FBookRecord: TBookRecord;
+    FCycles: TBookSeries;
+    FChanged, FSavedChanges, FCyclesChanged, FPublisherSeriesChanged: Boolean;
 
     FOnHelp: TOnHelpEvent;
     FOnGetBook: TGetBookEvent;
     FOnReadBook: TBookEvent;
-    FOnUpdateBook: TBookEvent;
+    FOnUpdateBook: TSaveCatalogMetadata;
     FOnSelectBook: TSelectBookEvent;
 
     procedure PrepareForm;
+    procedure LoadSeries(Grid: TStringGrid; const Series: TBookSeries);
+    function ReadSeries(Grid: TStringGrid; out Series: TBookSeries): Boolean;
     function SaveData: Boolean;
     procedure DoNextBook(const MoveForward: Boolean);
 
@@ -98,7 +108,8 @@ type
     property OnHelp: TOnHelpEvent read FOnHelp write FOnHelp;
     property OnGetBook: TGetBookEvent read FOnGetBook write FOnGetBook;
     property OnSelectBook: TSelectBookEvent read FOnSelectBook write FOnSelectBook;
-    property OnUpdateBook: TBookEvent read FOnUpdateBook write FOnUpdateBook;
+    property OnUpdateBook: TSaveCatalogMetadata read FOnUpdateBook write FOnUpdateBook;
+    property SavedChanges: Boolean read FSavedChanges;
   end;
 
 var
@@ -118,39 +129,29 @@ uses
 resourcestring
    rstrProvideAtLeastOneAuthor = 'Укажите минимум одного автора!';
    rstrProvideBookTitle = 'Укажите название книги!';
+   rstrInvalidEditionYear = 'Введите год издания от 1 до 9999 или оставьте поле пустым.';
+   rstrInvalidSeriesNumber = 'Введите номер в серии от 1 до 5000 или оставьте ячейку пустой.';
+   rstrRepeatedSeries = 'Укажите каждую серию один раз.';
 
 {$R *.dfm}
 
 procedure TfrmEditBookInfo.DoCreate;
 begin
   inherited;
+  for var Grid in TArray<TStringGrid>.Create(sgCycles,sgPublisherSeries) do
+  begin
+    Grid.Cells[0,0]:='Название серии';
+    Grid.Cells[1,0]:='Номер';
+    Grid.ColWidths[0]:=MulDiv(490,CurrentPPI,96);
+    Grid.ColWidths[1]:=MulDiv(72,CurrentPPI,96);
+  end;
   Localize(Self);
 end;
 
 procedure TfrmEditBookInfo.FormShow(Sender: TObject);
-var
-  SeriesIterator: ISeriesIterator;
-  SeriesData: TSeriesData;
 begin
   Assert(Assigned(FCollection));
-
-  FChanged := False;
-
-  if frmGenreTree.tvGenresTree.GetFirstSelected = nil then
-    FillGenresTree(frmGenreTree.tvGenresTree, FCollection.GetGenreIterator(gmAll));
-
-  cbSeries.Items.BeginUpdate;
-  try
-    cbSeries.Items.Clear;
-    SeriesIterator := FCollection.GetSeriesIterator(smAll);
-    while SeriesIterator.Next(SeriesData) do
-      cbSeries.Items.Add(SeriesData.SeriesTitle);
-  finally
-    cbSeries.Items.EndUpdate;
-  end;
-
   FillGenresTree(frmGenreTree.tvGenresTree, FCollection.GetGenreIterator(gmAll));
-
   PrepareForm;
 end;
 
@@ -161,6 +162,7 @@ var
 begin
   Assert(Assigned(FOnGetBook));
   FOnGetBook(FBookRecord);
+  FOriginal:=FBookRecord;
 
   lvAuthors.Items.Clear;
   for Author in FBookRecord.Authors do
@@ -175,10 +177,69 @@ begin
   lblGenre.Text := TGenresHelper.GetList(FBookRecord.Genres);
 
   edT.Text := FBookRecord.Title;
-  cbSeries.Text := FBookRecord.Series;
-  edSN.Text := IntToStr(FBookRecord.SeqNumber);
   edKeyWords.Text := FBookRecord.KeyWords;
   cbLang.Text := FBookRecord.Lang;
+  edPublisher.Text:=FBookRecord.Publisher;
+  edCity.Text:=FBookRecord.City;
+  edISBN.Text:=FBookRecord.ISBN;
+  edTranslators.Text:=FBookRecord.Translators;
+  edPubYear.Clear;
+  if FBookRecord.PubYear<>0 then edPubYear.Text:=IntToStr(FBookRecord.PubYear);
+  memAnnotation.Text:=FBookRecord.Annotation;
+  memAnnotation.Modified:=False;
+  FCycles:=FCollection.GetBookSeries(FBookRecord.BookKey);
+  LoadSeries(sgCycles,FCycles);
+  LoadSeries(sgPublisherSeries,FBookRecord.PublisherSeries);
+  FChanged:=False; FCyclesChanged:=False; FPublisherSeriesChanged:=False;
+end;
+
+procedure TfrmEditBookInfo.LoadSeries(Grid: TStringGrid; const Series: TBookSeries);
+begin
+  Grid.RowCount:=Length(Series)+2;
+  for var I:=1 to Grid.RowCount-1 do
+  begin
+    Grid.Cells[0,I]:='';
+    Grid.Cells[1,I]:='';
+    if I>Length(Series) then Break;
+    Grid.Cells[0,I]:=Series[I-1].SeriesTitle;
+    if Series[I-1].SeqNumber<>0 then Grid.Cells[1,I]:=IntToStr(Series[I-1].SeqNumber);
+  end;
+end;
+
+procedure TfrmEditBookInfo.SeriesEditText(Sender: TObject; ACol, ARow: Integer; const Value: string);
+var Grid: TStringGrid;
+begin
+  FChanged:=True;
+  Grid:=TStringGrid(Sender);
+  if Grid=sgCycles then FCyclesChanged:=True else FPublisherSeriesChanged:=True;
+  if (ACol=0) and (ARow=Grid.RowCount-1) and (Trim(Value)<>'') then
+    Grid.RowCount:=Grid.RowCount+1;
+end;
+
+function TfrmEditBookInfo.ReadSeries(Grid: TStringGrid; out Series: TBookSeries): Boolean;
+var Title, Text, Error: string; Number: Integer;
+begin
+  Series:=nil;
+  for var Row:=1 to Grid.RowCount-1 do
+  begin
+    Title:=Trim(Grid.Cells[0,Row]);
+    if Title='' then Continue;
+    Text:=Trim(Grid.Cells[1,Row]); Number:=0; Error:='';
+    if (Text<>'') and (not TryStrToInt(Text,Number) or (Number<0) or (Number>5000)) then
+      Error:=rstrInvalidSeriesNumber
+    else
+      for var Item in Series do
+        if SameText(Item.SeriesTitle,Title) then begin Error:=rstrRepeatedSeries; Break; end;
+    if Error<>'' then
+    begin
+      pcMetadata.ActivePage:=TTabSheet(Grid.Parent);
+      Grid.Row:=Row; Grid.SetFocus;
+      MessageDlg(Error,mtError,[mbOk],0);
+      Exit(False);
+    end;
+    TSeriesHelper.Add(Series,NO_SERIES_ID,Title,Number,Length(Series)=0);
+  end;
+  Result:=True;
 end;
 
 procedure TfrmEditBookInfo.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -253,7 +314,11 @@ end;
 
 procedure TfrmEditBookInfo.btnADeleteClick(Sender: TObject);
 begin
-  lvAuthors.DeleteSelected;
+  if Assigned(lvAuthors.Selected) then
+  begin
+    lvAuthors.DeleteSelected;
+    FChanged:=True;
+  end;
 end;
 
 procedure TfrmEditBookInfo.edTChange(Sender: TObject);
@@ -285,7 +350,16 @@ end;
 
 function TfrmEditBookInfo.SaveData: boolean;
 var
- i: Integer;
+  I, Year: Integer;
+  Cycles, PublisherSeries: TBookSeries;
+  function SameSeries(const Left, Right: TBookSeries): Boolean;
+  begin
+    if Length(Left)<>Length(Right) then Exit(False);
+    for var Index:=0 to High(Left) do
+      if (Left[Index].SeriesTitle<>Right[Index].SeriesTitle) or
+        (Left[Index].SeqNumber<>Right[Index].SeqNumber) then Exit(False);
+    Result:=True;
+  end;
 begin
   if not FChanged then
   begin
@@ -306,17 +380,45 @@ begin
     MessageDlg(rstrProvideBookTitle, mtError, [mbOk], 0);
     Exit;
   end;
+  Year:=FOriginal.PubYear;
+  var YearText:=Trim(edPubYear.Text);
+  if YearText='' then Year:=0
+  else if (YearText<>IntToStr(Year)) and
+    (not TryStrToInt(YearText,Year) or (Year<1) or (Year>9999)) then
+  begin
+    pcMetadata.ActivePage:=tsEdition; edPubYear.SetFocus;
+    MessageDlg(rstrInvalidEditionYear,mtError,[mbOk],0);
+    Exit;
+  end;
+  Cycles:=FCycles; PublisherSeries:=FOriginal.PublisherSeries;
+  if FCyclesChanged and not ReadSeries(sgCycles,Cycles) then Exit;
+  if FPublisherSeriesChanged and not ReadSeries(sgPublisherSeries,PublisherSeries) then Exit;
 
   FBookRecord.Title := edT.Text;
   FBookRecord.ClearAuthors;
   for i := 0 to lvAuthors.Items.Count - 1 do
     TAuthorsHelper.Add(FBookRecord.Authors, lvAuthors.Items[i].Caption, lvAuthors.Items[i].SubItems[0], lvAuthors.Items[i].SubItems[1]);
-  FBookRecord.Series := cbSeries.Text;
-  FBookRecord.SeqNumber := StrToIntDef(edSN.Text, 0);
   FBookRecord.KeyWords := edKeyWords.Text;
   FBookRecord.Lang := cbLang.Text;
+  FBookRecord.Publisher:=edPublisher.Text;
+  FBookRecord.City:=edCity.Text;
+  FBookRecord.ISBN:=edISBN.Text;
+  FBookRecord.Translators:=edTranslators.Text;
+  FBookRecord.PubYear:=Year;
+  if memAnnotation.Modified then FBookRecord.Annotation:=Trim(memAnnotation.Text);
+  FBookRecord.PublisherSeriesKnown:=not SameSeries(PublisherSeries,FOriginal.PublisherSeries);
+  FBookRecord.PublisherSeries:=PublisherSeries;
 
-  FOnUpdateBook(FBookRecord);
+  try
+    FOnUpdateBook(FOriginal,FBookRecord,Cycles,not SameSeries(Cycles,FCycles));
+  except
+    on E: Exception do
+    begin
+      MessageDlg('Не удалось сохранить сведения о книге.'+sLineBreak+E.Message,mtError,[mbOk],0);
+      Exit;
+    end;
+  end;
+  FSavedChanges:=True;
   FChanged := False;
 
   Result := True;
