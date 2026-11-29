@@ -3312,15 +3312,12 @@ begin
       Popup.ScaleForPPI(DPI); RequireTabBackground;
       SetMHLTheme(False); SetMHLTheme(True); RequireTabBackground;
     end;
-    Popup.UseReaderComponents; RequireTabBackground;
-    Writeln('PASS catalogue and reader update strips paint the dark palette with enabled and disabled checkbox at 100 to 300 percent');
-    Writeln('PASS update notes retain visible dark/light foreground, content, selection, emphasis, zoom and component switching');
     View.Load('3.0 beta 3 — 04.11.2026'+#10+#10+'# HomeLibre 3.0 beta 3'+#10+#10+
-      '## Читалка'+#10+'- Восстановленный текст beta 3'+#10+#10+
+      '04.11.2026'+#10+#10+'## Читалка'+#10+'- Восстановленный текст beta 3'+#10+#10+
       '3.0 beta 2 — 03.11.2026'+#10+#10+'3.0 beta 1 — 02.11.2026'+#10+'Текст beta 1');
     Require((View.SectionCount=3) and (Pos('04.11.2026',View.SectionHeader(0).Caption)>0) and
       (Pos('Восстановленный текст beta 3',View.PrimaryNotes.Text)>0),
-      'Duplicate Markdown release title split the newest update notes');
+      'Duplicate Markdown title or a standalone publication date split the newest update notes');
     View.SetExpanded(1,True);
     View.SetExpanded(2,True);
     Require((Pos('Автор не опубликовал описание',View.SectionNotes(1).Text)>0) and
@@ -3342,6 +3339,9 @@ begin
         Require(Pos(Phrase,View.PrimaryNotes.Text)>0,'The updater omitted release text: '+Phrase);
       Writeln('PASS the changelog renders the expected release text in the first expanded section');
     end;
+    Popup.UseReaderComponents; RequireTabBackground;
+    Writeln('PASS catalogue and reader update strips paint the dark palette with enabled and disabled checkbox at 100 to 300 percent');
+    Writeln('PASS update notes retain visible dark/light foreground, content, selection, emphasis, zoom and component switching');
     Flush(Output);
   finally Popup.Free; SetMHLTheme(SavedDark); end;
 end;

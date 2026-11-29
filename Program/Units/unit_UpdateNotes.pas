@@ -146,7 +146,12 @@ begin
 end;
 
 function IsReleaseHeading(const Text: string): Boolean;
+var Date: TDateTime;
 begin
+  // A standalone publication date belongs to the description, not to the release list.
+  if (Length(Text)=10) and TRegEx.IsMatch(Text,'^[0-9]{2}\.[0-9]{2}\.[0-9]{4}$') and
+    TryEncodeDate(StrToIntDef(Copy(Text,7,4),0),StrToIntDef(Copy(Text,4,2),0),
+      StrToIntDef(Copy(Text,1,2),0),Date) then Exit(False);
   Result := TRegEx.IsMatch(Text, '^(?:(?:HomeLibre|HomeLib(?: Ru)?) |SQLite |SumatraPDF |DjVuLibre |v)?[0-9]+\.[0-9]+(?:\.[0-9]+)*(?:_pre[0-9]+(?:\.[0-9]+)*| beta [1-9][0-9]*| release)?(?: — [0-9]{2}\.[0-9]{2}\.[0-9]{4})?$');
 end;
 
