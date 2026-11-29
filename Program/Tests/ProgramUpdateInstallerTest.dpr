@@ -217,14 +217,16 @@ begin
     begin
       Guard(ParamStr(2)); Params:=TJSONArray.Create;
       try
+        var InstallationManifest:=TPath.Combine(ParamStr(2),CANONICAL_UPDATE_MANIFEST);
+        if not FileExists(InstallationManifest) then
+          InstallationManifest:=TPath.Combine(ParamStr(2),UPDATE_MANIFEST);
         for var ID in ComponentIDs do
         begin
           Detail:=TJSONObject.Create; Detail.AddPair('id',ID);
           Detail.AddPair('version',InstalledComponentVersion(ParamStr(2),ID));
           Detail.AddPair('repair',TJSONBool.Create(ComponentNeedsRepair(ParamStr(2),ID)));
           Detail.AddPair('inventory',TJSONNumber.Create(Length(InstalledComponentFiles(ParamStr(2),ID))));
-          Detail.AddPair('manifest_inventory',TJSONNumber.Create(Length(ComponentFilesFromManifest(
-            TPath.Combine(ParamStr(2),UPDATE_MANIFEST),ID))));
+          Detail.AddPair('manifest_inventory',TJSONNumber.Create(Length(ComponentFilesFromManifest(InstallationManifest,ID))));
           Params.AddElement(Detail);
         end;
         Writeln(Params.ToJSON);
