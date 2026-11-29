@@ -146,6 +146,7 @@ const
   );
 
   DEFAULTSTRUCTURE = 'AUTHOR;GENRE;TITLE;SERIES;SERNO;FILE;SIZE;LIBID;DEL;EXT;DATE;LANG;LIBRATE;KEYWORDS';
+  ALTERNATE_VERSION_INFO = 'version.inf';
 
 
 function ExtractStrings(Content: PChar; const Separator: Char; Strings: TStrings): Integer;
@@ -754,7 +755,7 @@ begin
         BookCollection.SetProperty(PROP_CONNECTIONSCRIPT, header.Script);
       end;
 
-      if Zip.Find(VERINFO_FILENAME) then
+      if Zip.Find(VERINFO_FILENAME) or Zip.Find(ALTERNATE_VERSION_INFO) then
       begin
         strVersion := Trim(Zip.ExtractToString(Zip.LastName));
         BookCollection.SetProperty(PROP_DATAVERSION,

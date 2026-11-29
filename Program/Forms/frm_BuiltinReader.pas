@@ -244,6 +244,7 @@ type
     FPastEndNotified: Boolean;
     FRequestedNote: TReaderAnnotation;
     FStartPosition: Integer;
+    FInitialSearch: string;
     FBookmarks: TPopupMenu;
     procedure NotifyReadPastEnd;
     procedure ReloadBookmarkMarkers;
@@ -449,7 +450,8 @@ type
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
     procedure OpenBook(const FileName, BookTitle, Identity, SettingsFile, PDFLibrary: string;
-      const OnProgress: TProc<Integer> = nil; StartPosition: Integer = -1);
+      const OnProgress: TProc<Integer> = nil; StartPosition: Integer = -1;
+      const InitialSearch: string = '');
     procedure NextPage;
     procedure PreviousPage;
     procedure ChangeSize(Delta: Integer);
@@ -635,7 +637,7 @@ implementation
 
 {$R '..\Resources\reader-icon.res'}
 
-uses unit_ReaderDOC, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
+uses unit_ReaderDOC, unit_ReaderTextPhrase, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
   System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache;
 
 const
@@ -1907,7 +1909,7 @@ begin
 end;
 
 procedure TfrmBuiltinReader.OpenBook(const FileName, BookTitle, Identity, SettingsFile, PDFLibrary: string;
-  const OnProgress: TProc<Integer>; StartPosition: Integer);
+  const OnProgress: TProc<Integer>; StartPosition: Integer; const InitialSearch: string);
 var Chapter: TPDFChapter;
 begin
   ClosePicture(nil);
@@ -1923,6 +1925,7 @@ begin
   FFileName:=FileName; FIdentity:=Copy(THashSHA2.GetHashString(Identity),1,40);
   FSettingsFile:=SettingsFile; FOnProgress:=OnProgress; FBookTitle:=BookTitle;
   FStartPosition:=StartPosition;
+  FInitialSearch:=InitialSearch;
   FTextEncoding:=rteAutomatic;
   FEncodingMenu.Visible:=ReaderSupportsTextEncoding(FFileName);
   Caption:='HomeLibre — '+BookTitle+' — Читалка';
@@ -1956,6 +1959,10 @@ end;
 procedure TfrmBuiltinReader.LoaderFinished(Sender: TObject);
 var C: TReaderChapter; Chapter: TPDFChapter; SavedPage, PreviousPosition, PreviousLength: Integer;
   ChangingEncoding: Boolean;
+  RequestedSearch, Words: string;
+  MatchExpression: TRegEx;
+  SearchHit: TMatch;
+  FoundSearchHit: Boolean;
 begin
   if FClosing then Exit;
   ChangingEncoding:=FChangingEncoding; FChangingEncoding:=False;
@@ -1998,6 +2005,14 @@ begin
     Exit;
   end;
   PreviousPosition:=VisibleReadingPosition; PreviousLength:=FLength;
+  RequestedSearch:=FInitialSearch;
+  FInitialSearch:='';
+  FoundSearchHit:=False;
+  if (RequestedSearch<>'') and BuildReaderTextPhrase(RequestedSearch,Words,MatchExpression) then
+  begin
+    SearchHit:=MatchExpression.Match(FLoader.Document.PlainText);
+    FoundSearchHit:=SearchHit.Success;
+  end;
   // RichEdit builds its own text buffer. Release the parsing copy first.
   FLoader.Document.ReleasePlainText;
   LoadPresentation(FLoader.Document);
@@ -2041,7 +2056,16 @@ begin
       end;
     end;
   end
-  else begin InvalidateLayout; RestoreSettings; RenderPage; end;
+  else
+  begin
+    InvalidateLayout;
+    RestoreSettings;
+    RenderPage;
+    if FoundSearchHit and (SearchHit.Index+SearchHit.Length<=FLength) then
+      ShowTextMatch(SearchHit.Index,SearchHit.Length)
+    else if RequestedSearch<>'' then
+      FindText(RequestedSearch);
+  end;
   except
     on E: Exception do
     begin

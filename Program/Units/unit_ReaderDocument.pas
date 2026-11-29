@@ -153,6 +153,8 @@ function ReaderDecodeText(const Bytes: TBytes; DetectLegacy: Boolean = False): s
 function ReaderSupportsReflow(const FileName: string): Boolean;
 function ReaderSupportsTextEncoding(const FileName: string): Boolean;
 function ReaderHasCompleteEpubSpine(const FileName: string; const Canceled: TFunc<Boolean>): Boolean;
+function ReaderEpubPlainText(Source: TStream; const Canceled: TFunc<Boolean>): string;
+function ReaderRecoveredFB2PlainText(const Bytes: TBytes; const Canceled: TFunc<Boolean>): string;
 
 implementation
 
@@ -1248,6 +1250,162 @@ begin
     end;
   finally
     if Succeeded(Init) then CoUninitialize;
+  end;
+end;
+
+procedure AppendIndexBodyText(const Node: IXMLDOMNode; Text: TStringBuilder;
+  const Canceled: TFunc<Boolean>; Depth: Integer = 0);
+var Child: IXMLDOMNode; Name: string; Block: Boolean;
+begin
+  if not Assigned(Node) then Exit;
+  if Assigned(Canceled) and Canceled() then Abort;
+  if Depth > 256 then raise EReadError.Create('Слишком глубокая разметка книги.');
+  if Node.nodeType in [NODE_TEXT, NODE_CDATA_SECTION] then
+  begin
+    Text.Append(string(Node.nodeValue));
+    Exit;
+  end;
+  Name := LocalName(Node);
+  if MatchText(Name, ['script', 'style', 'binary', 'head']) then Exit;
+  Block := MatchText(Name, ['body','div','section','article','blockquote','li',
+    'p','pre','br','hr','subtitle','text-author','stanza','v','td','th',
+    'h1','h2','h3','h4','h5','h6']);
+  if Block then Text.AppendLine;
+  Child := Node.firstChild;
+  while Assigned(Child) do
+  begin
+    AppendIndexBodyText(Child, Text, Canceled, Depth + 1);
+    Child := Child.nextSibling;
+  end;
+  if Block then Text.AppendLine;
+end;
+
+function ReaderRecoveredFB2PlainText(const Bytes: TBytes; const Canceled: TFunc<Boolean>): string;
+var Document: IXMLDOMDocument3; Node: IXMLDOMNode; Text: TStringBuilder; Warnings: TStringList;
+begin
+  Warnings := TStringList.Create;
+  try
+    Document := XMLDocument(Bytes, rteAutomatic, Warnings);
+  finally
+    Warnings.Free;
+  end;
+  if not Assigned(Document.documentElement) or (LocalName(Document.documentElement) <> 'fictionbook') then
+    raise EReadError.Create('В файле отсутствует разметка FictionBook.');
+  Text := TStringBuilder.Create;
+  try
+    Node := Document.documentElement.firstChild;
+    while Assigned(Node) do
+    begin
+      if LocalName(Node) = 'body' then AppendIndexBodyText(Node, Text, Canceled);
+      Node := Node.nextSibling;
+    end;
+    Result := Text.ToString.Trim;
+  finally
+    Text.Free;
+  end;
+end;
+
+function ReaderEpubPlainText(Source: TStream; const Canceled: TFunc<Boolean>): string;
+var
+  Archive: TZipFile;
+  Text: TStringBuilder;
+  Paths: TDictionary<string,string>;
+  Navigation: TDictionary<string,Byte>;
+  Warnings: TStringList;
+  Document: IXMLDOMDocument3;
+  Node, Manifest, Spine: IXMLDOMNode;
+  PackagePath, ChapterPath, ID: string;
+  Partial, MissingBody: Boolean;
+  TotalRead: UInt64;
+
+  function LoadPart(const Member: string; IsChapter: Boolean): IXMLDOMDocument3;
+  var Index: Integer; Size: UInt64; Bytes: TBytes;
+  begin
+    if Assigned(Canceled) and Canceled() then Abort;
+    Index := Archive.IndexOf(Member);
+    if Index < 0 then raise EReadError.Create('В EPUB отсутствует раздел «' + Member + '».');
+    Size := Archive.FileInfo[Index].UncompressedSize;
+    if (Size > MAX_DOCUMENT_BYTES) or (TotalRead + Size > MAX_EPUB_BYTES) then
+      raise EReadError.Create('Текст EPUB превышает предел подготовки встроенной читалки.');
+    Inc(TotalRead, Size);
+    Archive.Read(Index, Bytes);
+    if IsChapter then
+    begin
+      Warnings.Clear;
+      Result := XMLDocument(Bytes, rteAutomatic, nil, Warnings, Member, @MissingBody);
+    end
+    else
+      Result := XMLDocument(Bytes);
+  end;
+begin
+  Archive := TZipFile.Create;
+  Text := nil;
+  Paths := nil;
+  Navigation := nil;
+  Warnings := nil;
+  try
+    Text := TStringBuilder.Create;
+    Paths := TDictionary<string,string>.Create;
+    Navigation := TDictionary<string,Byte>.Create;
+    Warnings := TStringList.Create;
+    TotalRead := 0;
+    Archive.Open(Source, zmRead);
+    Document := LoadPart('META-INF/container.xml', False);
+    PackagePath := Attribute(FindNode(Document.documentElement, 'rootfile'), 'full-path');
+    if PackagePath = '' then raise EReadError.Create('В EPUB отсутствует путь к описанию книги.');
+    Document := LoadPart(PackagePath, False);
+    Manifest := FindNode(Document.documentElement, 'manifest');
+    Spine := FindNode(Document.documentElement, 'spine');
+    if not Assigned(Manifest) or not Assigned(Spine) then
+      raise EReadError.Create('В EPUB отсутствует список разделов.');
+    Node := Manifest.firstChild;
+    while Assigned(Node) do
+    begin
+      if LocalName(Node) = 'item' then
+      begin
+        ID := Attribute(Node, 'id');
+        Paths.AddOrSetValue(ID, Attribute(Node, 'href'));
+        if MatchText('nav', Attribute(Node, 'properties').Split([' ',#9,#10,#13])) then
+          Navigation.TryAdd(ID, 0);
+      end;
+      Node := Node.nextSibling;
+    end;
+    Partial := False;
+    Node := Spine.firstChild;
+    while Assigned(Node) do
+    begin
+      if Assigned(Canceled) and Canceled() then Abort;
+      if (LocalName(Node) = 'itemref') and not SameText(Attribute(Node, 'linear'), 'no') then
+      begin
+        ID := Attribute(Node, 'idref');
+        if not Navigation.ContainsKey(ID) then
+        begin
+          if not Paths.TryGetValue(ID, ChapterPath) or (ChapterPath = '') then
+            Partial := True
+          else
+          begin
+            ChapterPath := ReaderZipPath(PackagePath, ChapterPath);
+            if Archive.IndexOf(ChapterPath) < 0 then Partial := True
+            else
+            begin
+              MissingBody := False;
+              Document := LoadPart(ChapterPath, True);
+              if MissingBody then Partial := True
+              else AppendIndexBodyText(FindNode(Document.documentElement, 'body'), Text, Canceled);
+            end;
+          end;
+        end;
+      end;
+      Node := Node.nextSibling;
+    end;
+    Result := Text.ToString.Trim;
+    if Partial and (Result = '') then raise EReadError.Create('В EPUB отсутствует доступный текст разделов.');
+  finally
+    Warnings.Free;
+    Navigation.Free;
+    Paths.Free;
+    Text.Free;
+    Archive.Free;
   end;
 end;
 

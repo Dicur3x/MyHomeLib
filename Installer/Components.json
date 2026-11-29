@@ -180,9 +180,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win32",
-      "version": "3.0.0.19",
-      "archive": "HomeLibreReader-3.0.0.19-Win32.zip",
+      "version": "3.0.0.20",
+      "archive": "HomeLibreReader-3.0.0.20-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.20",
+          "date": "2026-11-30",
+          "notes": "Переход из результатов полнотекстового поиска к совпадению в книге. Улучшено чтение книг из сжатых архивов коллекции."
+        },
         {
           "version": "3.0.0.19",
           "date": "2026-11-29",
@@ -290,9 +295,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win64",
-      "version": "3.0.0.19",
-      "archive": "HomeLibreReader-3.0.0.19-Win64.zip",
+      "version": "3.0.0.20",
+      "archive": "HomeLibreReader-3.0.0.20-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.20",
+          "date": "2026-11-30",
+          "notes": "Переход из результатов полнотекстового поиска к совпадению в книге. Улучшено чтение книг из сжатых архивов коллекции."
+        },
         {
           "version": "3.0.0.19",
           "date": "2026-11-29",

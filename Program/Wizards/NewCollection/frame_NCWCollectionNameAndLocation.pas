@@ -39,6 +39,7 @@ type
     procedure edCollectionFileChange(Sender: TObject);
 
   private
+    FAutoInpxRoot: string;
     procedure ShowPageMessage(const Message: string; AImageIndex: Integer);
     procedure HidePageMessage;
     function IsDataValid(Sender: TObject = nil): Boolean;
@@ -56,6 +57,7 @@ var
 implementation
 
 uses
+  System.IOUtils, System.Generics.Collections,
   unit_Helpers,
   unit_NCWParams,
   unit_Errors,
@@ -74,6 +76,43 @@ rstrShowCollectionType = 'Укажите название коллекции.';
 
 {$R *.dfm}
 
+function SuggestInpxBooksFolder(Archive: TMHLZip; const IndexFile: string): string;
+var IndexFolder, Member: string; ArchiveNames: TList<string>;
+  function ContainsBookArchive(const Folder: string): Boolean;
+  begin
+    for var BaseName in ArchiveNames do
+      if FileExists(TPath.Combine(Folder,BaseName+ZIP_EXTENSION)) or
+        FileExists(TPath.Combine(Folder,BaseName+SEVENZIP_ARCHIVE_EXTENSION)) then Exit(True);
+    Result:=False;
+  end;
+begin
+  Result:='';
+  IndexFolder:=ExtractFileDir(TPath.GetFullPath(IndexFile));
+  ArchiveNames:=TList<string>.Create;
+  try
+    // Match only flat index members. Catalogues with explicit book folders may
+    // have an arbitrary layout and can still select their root manually.
+    for var I:=0 to Archive.FileCount-1 do
+    begin
+      Member:=Archive.FileNames[I];
+      if (Member<>ExtractFileName(Member)) or Member.Contains('/') or Member.Contains(':') or
+        not SameText(ExtractFileExt(Member),INP_EXTENSION) or SameText(Member,EXTRA_INP_FILENAME) then Continue;
+      ArchiveNames.Add(ChangeFileExt(Member,''));
+    end;
+    if ArchiveNames.Count=0 then Exit;
+    if ContainsBookArchive(IndexFolder) then Exit(IndexFolder);
+    try
+      for var Folder in TDirectory.GetDirectories(IndexFolder) do
+        if ContainsBookArchive(Folder) then
+        begin
+          if Result<>'' then Exit('');
+          Result:=Folder;
+        end;
+    except
+      on E: EInOutError do Result:='';
+    end;
+  finally ArchiveNames.Free; end;
+end;
 
 function TframeNCWNameAndLocation.GetCollectionDataFromINPX: boolean;
 var
@@ -98,6 +137,12 @@ begin
       edCollectionName.Text := header.Name;
       edCollectionFile.Text := header.FileName;
       FPParams^.CollectionCode := header.ContentType;
+      if not isOnlineCollection(header.ContentType) and
+        ((Trim(edCollectionRoot.Text)='') or SameText(edCollectionRoot.Text,FAutoInpxRoot)) then
+      begin
+        FAutoInpxRoot:=SuggestInpxBooksFolder(archiver,FPParams^.INPXFile);
+        edCollectionRoot.Text:=FAutoInpxRoot;
+      end;
 
       case FPParams^.CollectionCode of
         CT_PRIVATE_FB:

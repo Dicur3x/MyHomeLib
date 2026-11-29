@@ -1,5 +1,5 @@
 ﻿{ HomeLibre. Original project copyright (C) 2008-2026 Oleksiy Penkov.
-  A manually started, read-only OPDS 1.2 catalog for one local collection. }
+  Read-only OPDS and browser catalogs for one local collection. }
 unit unit_OPDSServer;
 
 interface
@@ -9,6 +9,18 @@ uses
   IdHTTPServer, IdCustomHTTPServer, IdContext, unit_OPDSTlsTransport;
 
 type
+  TOPDSCatalogEntry = record
+    ID, Title, Target, Mime, Language: string;
+    Authors: TArray<string>;
+  end;
+
+  TOPDSCatalogPage = record
+    Title, Route, QueryPrefix: string;
+    Entries: TArray<TOPDSCatalogEntry>;
+    Number: Integer;
+    HasMore, IsBooks: Boolean;
+  end;
+
   THomeLibOPDSServer = class
   private
     FHTTP: TIdHTTPServer;
@@ -22,10 +34,12 @@ type
     procedure Connected(AContext: TIdContext);
     function FeedStart(const Title, Route, Kind: string): string;
     function RootFeed: string;
-    function NavigationFeed(DB: TSQLiteDatabase; const Route: string;
-      const Page: Integer): string;
-    function BooksFeed(DB: TSQLiteDatabase; const Route, Search, Filter: string;
-      const Page: Integer): string;
+    function ReadNavigationPage(DB: TSQLiteDatabase; const Route: string;
+      const Page: Integer): TOPDSCatalogPage;
+    function ReadBooksPage(DB: TSQLiteDatabase; const Route, Search, Filter: string;
+      const Page: Integer): TOPDSCatalogPage;
+    function AtomPage(const Catalog: TOPDSCatalogPage): string;
+    function WebPage(const Catalog: TOPDSCatalogPage; const Search: string): string;
     function ReadBook(DB: TSQLiteDatabase; const BookID: Integer): TBookRecord;
     function GetActive: Boolean;
     procedure StartHTTP(const Collection: TCollectionInfo; Port: Integer;
@@ -39,6 +53,7 @@ type
       const Hostname, Certificate, PrivateKey, Tool: string);
     procedure Stop;
     function CatalogURL(const Host: string): string;
+    function WebURL(const Host: string): string;
     property Active: Boolean read GetActive;
   end;
 
@@ -242,6 +257,11 @@ begin
   Result := 'http://' + Host + ':' + IntToStr(FPort) + FPrefix;
 end;
 
+function THomeLibOPDSServer.WebURL(const Host: string): string;
+begin
+  Result := CatalogURL(Host) + '/web';
+end;
+
 function THomeLibOPDSServer.FeedStart(const Title, Route, Kind: string): string;
 begin
   Result := '<?xml version="1.0" encoding="utf-8"?>' +
@@ -265,8 +285,8 @@ begin
     '</feed>';
 end;
 
-function THomeLibOPDSServer.NavigationFeed(DB: TSQLiteDatabase;
-  const Route: string; const Page: Integer): string;
+function THomeLibOPDSServer.ReadNavigationPage(DB: TSQLiteDatabase;
+  const Route: string; const Page: Integer): TOPDSCatalogPage;
 var
   SQL, Title, Target, Name, ID: string;
   Q: TSQLiteQuery;
@@ -295,7 +315,12 @@ begin
       'WHERE l.SeriesID=s.SeriesID AND b.IsDeleted=0) ORDER BY s.SeriesTitle, s.SeriesID';
   end;
   SQL := SQL + ' LIMIT ? OFFSET ?';
-  Result := FeedStart(Title, Route + '?page=' + IntToStr(Page), NAV_TYPE);
+  Result.Title := Title;
+  Result.Route := Route;
+  Result.QueryPrefix := '';
+  Result.Number := Page;
+  Result.IsBooks := False;
+  SetLength(Result.Entries, PAGE_SIZE);
   Q := DB.NewQuery(SQL, [PAGE_SIZE + 1, Page * PAGE_SIZE]);
   try
     Q.Open;
@@ -303,27 +328,25 @@ begin
     while not Q.Eof and (Count < PAGE_SIZE) do
     begin
       ID := Q.FieldAsString(0); Name := Q.FieldAsString(1);
-      Result := Result + Entry('urn:homelibru:' + Target + ':' + ID,
-        Name, FUpdated, FLinkBase + Target + '?id=' +
-        TNetEncoding.URL.EncodeQuery(ID), BOOK_TYPE);
+      Result.Entries[Count].ID := 'urn:homelibru:' + Target + ':' + ID;
+      Result.Entries[Count].Title := Name;
+      Result.Entries[Count].Target := Target + '?id=' + TNetEncoding.URL.EncodeQuery(ID);
+      Result.Entries[Count].Mime := BOOK_TYPE;
       Inc(Count); Q.Next;
     end;
-    if not Q.Eof then
-      Result := Result + Link('next', FLinkBase + Route + '?page=' + IntToStr(Page + 1), NAV_TYPE);
+    Result.HasMore := not Q.Eof;
+    SetLength(Result.Entries, Count);
   finally
     Q.Free;
   end;
-  if Page > 0 then
-    Result := Result + Link('previous', FLinkBase + Route + '?page=' + IntToStr(Page - 1), NAV_TYPE);
-  Result := Result + '</feed>';
 end;
 
-function THomeLibOPDSServer.BooksFeed(DB: TSQLiteDatabase;
-  const Route, Search, Filter: string; const Page: Integer): string;
+function THomeLibOPDSServer.ReadBooksPage(DB: TSQLiteDatabase;
+  const Route, Search, Filter: string; const Page: Integer): TOPDSCatalogPage;
 var
-  SQL, Condition, Params, Title, ID, Mime, AuthorName: string;
+  SQL, Condition, Params, Title, ID: string;
   Q, Authors: TSQLiteQuery;
-  Count: Integer;
+  Count, AuthorCount: Integer;
 begin
   Title := 'Все книги'; Condition := ''; Params := '';
   if Route = '/author' then
@@ -359,9 +382,14 @@ begin
     Q := DB.NewQuery(SQL, [Search.ToUpper, Search.ToUpper, PAGE_SIZE + 1, Page * PAGE_SIZE])
   else
     Q := DB.NewQuery(SQL, [PAGE_SIZE + 1, Page * PAGE_SIZE]);
-  Result := FeedStart(Title, Route + '?' + Params + 'page=' + IntToStr(Page), BOOK_TYPE);
   Authors := nil;
   try
+    Result.Title := Title;
+    Result.Route := Route;
+    Result.QueryPrefix := Params;
+    Result.IsBooks := True;
+    Result.Number := Page;
+    SetLength(Result.Entries, PAGE_SIZE);
     Q.Open;
     Count := 0;
     Authors := DB.NewQuery('SELECT trim(a.LastName || '' '' || coalesce(a.FirstName, '''') || ' +
@@ -370,31 +398,140 @@ begin
     while not Q.Eof and (Count < PAGE_SIZE) do
     begin
       ID := Q.FieldAsString(0);
-      Mime := DownloadMime(Q.FieldAsString(2));
-      Result := Result + '<entry><id>urn:homelibru:collection:' +
-        IntToStr(FCollection.ID) + ':book:' + ID + '</id><title>' +
-        OPDSXmlEscape(Q.FieldAsString(1)) + '</title><updated>' + FUpdated + '</updated>' +
-        '<content type="text">' + OPDSXmlEscape(Q.FieldAsString(1)) + '</content>';
-      Authors.Reset; Authors.SetParam(0, StrToInt(ID)); Authors.Open;
+      Result.Entries[Count].ID := 'urn:homelibru:collection:' +
+        IntToStr(FCollection.ID) + ':book:' + ID;
+      Result.Entries[Count].Title := Q.FieldAsString(1);
+      Result.Entries[Count].Target := '/book/' + ID + DownloadExtension(Q.FieldAsString(2));
+      Result.Entries[Count].Mime := DownloadMime(Q.FieldAsString(2));
+      Result.Entries[Count].Language := Q.FieldAsString(3);
+      Authors.Reset;
+      Authors.SetParam(0, StrToInt(ID));
+      Authors.Open;
+      AuthorCount := 0;
       while not Authors.Eof do
       begin
-        AuthorName := Authors.FieldAsString(0);
-        Result := Result + '<author><name>' + OPDSXmlEscape(AuthorName) + '</name></author>';
+        SetLength(Result.Entries[Count].Authors, AuthorCount + 1);
+        Result.Entries[Count].Authors[AuthorCount] := Authors.FieldAsString(0);
+        Inc(AuthorCount);
         Authors.Next;
       end;
-      Result := Result + '<dc:language>' + OPDSXmlEscape(Q.FieldAsString(3)) + '</dc:language>' +
-        Link('http://opds-spec.org/acquisition', FLinkBase + '/book/' + ID +
-          DownloadExtension(Q.FieldAsString(2)), Mime) + '</entry>';
-      Inc(Count); Q.Next;
+      Inc(Count);
+      Q.Next;
     end;
-    if not Q.Eof then
-      Result := Result + Link('next', FLinkBase + Route + '?' + Params + 'page=' + IntToStr(Page + 1), BOOK_TYPE);
+    Result.HasMore := not Q.Eof;
+    SetLength(Result.Entries, Count);
   finally
-    Authors.Free; Q.Free;
+    Authors.Free;
+    Q.Free;
   end;
-  if Page > 0 then
-    Result := Result + Link('previous', FLinkBase + Route + '?' + Params + 'page=' + IntToStr(Page - 1), BOOK_TYPE);
+end;
+
+function CatalogPageRoute(const Catalog: TOPDSCatalogPage; Page: Integer): string;
+begin
+  Result := Catalog.Route + '?' + Catalog.QueryPrefix + 'page=' + IntToStr(Page);
+end;
+
+function THomeLibOPDSServer.AtomPage(const Catalog: TOPDSCatalogPage): string;
+var
+  Kind, Author: string;
+  Item: TOPDSCatalogEntry;
+begin
+  if Catalog.IsBooks then Kind := BOOK_TYPE else Kind := NAV_TYPE;
+  Result := FeedStart(Catalog.Title, CatalogPageRoute(Catalog, Catalog.Number), Kind);
+  for Item in Catalog.Entries do
+    if Catalog.IsBooks then
+    begin
+      Result := Result + '<entry><id>' + OPDSXmlEscape(Item.ID) + '</id><title>' +
+        OPDSXmlEscape(Item.Title) + '</title><updated>' + FUpdated + '</updated>' +
+        '<content type="text">' + OPDSXmlEscape(Item.Title) + '</content>';
+      for Author in Item.Authors do
+        Result := Result + '<author><name>' + OPDSXmlEscape(Author) + '</name></author>';
+      Result := Result + '<dc:language>' + OPDSXmlEscape(Item.Language) + '</dc:language>' +
+        Link('http://opds-spec.org/acquisition', FLinkBase + Item.Target, Item.Mime) + '</entry>';
+    end
+    else
+      Result := Result + Entry(Item.ID, Item.Title, FUpdated, FLinkBase + Item.Target, Item.Mime);
+  if Catalog.HasMore then
+    Result := Result + Link('next', FLinkBase + CatalogPageRoute(Catalog, Catalog.Number + 1), Kind);
+  if Catalog.Number > 0 then
+    Result := Result + Link('previous', FLinkBase + CatalogPageRoute(Catalog, Catalog.Number - 1), Kind);
   Result := Result + '</feed>';
+end;
+
+function WebLink(const Href, Title: string): string;
+begin
+  Result := '<a href="' + OPDSXmlEscape(Href) + '">' + OPDSXmlEscape(Title) + '</a>';
+end;
+
+function THomeLibOPDSServer.WebPage(const Catalog: TOPDSCatalogPage; const Search: string): string;
+const
+  Style = 'html{color-scheme:light dark}' +
+    'body{font:1rem/1.5 system-ui,sans-serif;margin:0;padding:1rem}' +
+    'main{max-width:50rem;margin:auto}' +
+    'h1{font-size:clamp(1.35rem,5vw,2rem);margin:.25rem 0 .8rem}' +
+    'h2{font-size:1.15rem;margin:1.3rem 0 .5rem}' +
+    'h1,h2,li{overflow-wrap:anywhere}' +
+    'nav,form{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center}' +
+    'form{margin-top:1rem;gap:.45rem}' +
+    'input,button{box-sizing:border-box;min-height:2.75rem;border:1px solid GrayText;' +
+    'border-radius:.35rem;font:inherit;padding:.35rem .65rem}' +
+    'input{flex:1;min-width:min(12rem,100%)}' +
+    'ul{list-style:none;padding:0;margin:.5rem 0 1rem}' +
+    'li{border-top:1px solid GrayText;padding:.65rem 0}' +
+    'li a{display:inline-block;padding:.15rem 0}';
+var
+  WebBase, VisibleSearch, Ext: string;
+  Item: TOPDSCatalogEntry;
+begin
+  WebBase := FLinkBase + '/web';
+  VisibleSearch := '';
+  if Catalog.Route = '/books' then
+    VisibleSearch := Search;
+  Result := '<!doctype html><html lang="ru"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>' + OPDSXmlEscape(Catalog.Title + ' · ' + FCollection.DisplayName) +
+    '</title><style>' + Style + '</style></head><body><main><h1>' +
+    OPDSXmlEscape(FCollection.DisplayName) + '</h1><nav aria-label="Разделы каталога">' +
+    WebLink(WebBase, 'Все книги') + WebLink(WebBase + '/authors', 'Авторы') +
+    WebLink(WebBase + '/series', 'Серии') + WebLink(WebBase + '/genres', 'Жанры') +
+    '</nav><form action="' + OPDSXmlEscape(WebBase + '/books') + '" method="get">' +
+    '<input type="search" name="q" aria-label="Название или автор" ' +
+    'placeholder="Название или автор" maxlength="200" value="' + OPDSXmlEscape(VisibleSearch) +
+    '"><button type="submit">Найти</button></form><h2>' +
+    OPDSXmlEscape(Catalog.Title) + '</h2>';
+  if Length(Catalog.Entries) = 0 then
+    Result := Result + '<p>Ничего не найдено.</p>'
+  else
+  begin
+    Result := Result + '<ul>';
+    for Item in Catalog.Entries do
+    begin
+      if Catalog.IsBooks then
+      begin
+        Ext := UpperCase(Copy(ExtractFileExt(Item.Target), 2, MaxInt));
+        Result := Result + '<li><strong>' + OPDSXmlEscape(Item.Title) + '</strong>';
+        if Length(Item.Authors) > 0 then
+          Result := Result + '<br>' + OPDSXmlEscape(string.Join(', ', Item.Authors));
+        Result := Result + '<br><a href="' + OPDSXmlEscape(FLinkBase + Item.Target) +
+          '" aria-label="' + OPDSXmlEscape('Скачать «' + Item.Title + '» (' + Ext + ')') +
+          '">Скачать ' + OPDSXmlEscape(Ext) + '</a></li>';
+      end
+      else
+        Result := Result + '<li>' + WebLink(WebBase + Item.Target, Item.Title) + '</li>';
+    end;
+    Result := Result + '</ul>';
+  end;
+  if (Catalog.Number > 0) or Catalog.HasMore then
+  begin
+    Result := Result + '<nav aria-label="Страницы каталога">';
+    if Catalog.Number > 0 then
+      Result := Result + WebLink(WebBase + CatalogPageRoute(Catalog, Catalog.Number - 1), 'Назад');
+    Result := Result + '<span>Страница ' + IntToStr(Catalog.Number + 1) + '</span>';
+    if Catalog.HasMore then
+      Result := Result + WebLink(WebBase + CatalogPageRoute(Catalog, Catalog.Number + 1), 'Дальше');
+    Result := Result + '</nav>';
+  end;
+  Result := Result + '</main></body></html>';
 end;
 
 function THomeLibOPDSServer.ReadBook(DB: TSQLiteDatabase;
@@ -431,6 +568,8 @@ var
   DB: TSQLiteDatabase;
   Book: TBookRecord;
   Stream: TStream;
+  Catalog: TOPDSCatalogPage;
+  IsWeb: Boolean;
 begin
   AResponse.ContentType := 'text/plain';
   AResponse.CharSet := 'utf-8';
@@ -449,6 +588,17 @@ begin
   end;
   Route := Copy(ARequest.Document, Length(FPrefix) + 1, MaxInt);
   if Route = '/' then Route := '';
+  IsWeb := (Route = '/web') or StartsStr('/web/', Route);
+  if IsWeb then
+  begin
+    Route := Copy(Route, 5, MaxInt);
+    if (Route = '') or (Route = '/') then Route := '/books';
+    if IndexStr(Route, ['/authors', '/genres', '/series', '/books', '/author', '/genre', '/cycle']) < 0 then
+    begin
+      AResponse.ResponseNo := 404;
+      Exit;
+    end;
+  end;
   Page := 0;
   if (ARequest.Params.Values['page'] <> '') and
     not TryStrToInt(ARequest.Params.Values['page'], Page) then
@@ -488,11 +638,13 @@ begin
       DB.ExecSQL('BEGIN');
       if (Route = '/authors') or (Route = '/genres') or (Route = '/series') then
       begin
-        Body := NavigationFeed(DB, Route, Page); AResponse.ContentType := NAV_TYPE;
+        Catalog := ReadNavigationPage(DB, Route, Page);
+        AResponse.ContentType := NAV_TYPE;
       end
       else if (Route = '/books') or (Route = '/author') or (Route = '/genre') or (Route = '/cycle') then
       begin
-        Body := BooksFeed(DB, Route, Search, Filter, Page); AResponse.ContentType := BOOK_TYPE;
+        Catalog := ReadBooksPage(DB, Route, Search, Filter, Page);
+        AResponse.ContentType := BOOK_TYPE;
       end
       else if StartsStr('/book/', Route) then
       begin
@@ -544,6 +696,16 @@ begin
       begin
         AResponse.ResponseNo := 404; Exit;
       end;
+      if IsWeb then
+      begin
+        Body := WebPage(Catalog, Search);
+        AResponse.ContentType := 'text/html';
+        AResponse.CustomHeaders.Values['Content-Security-Policy'] :=
+          'default-src ''none''; style-src ''unsafe-inline''; form-action ''self''; base-uri ''none''; frame-ancestors ''none''';
+        AResponse.CustomHeaders.Values['Referrer-Policy'] := 'no-referrer';
+      end
+      else
+        Body := AtomPage(Catalog);
     end;
     AResponse.ContentStream := TStringStream.Create(Body, TEncoding.UTF8);
     AResponse.FreeContentStream := True;

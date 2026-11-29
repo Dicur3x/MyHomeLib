@@ -510,6 +510,90 @@ begin
   finally Plan.Free; end;
 end;
 
+procedure TestManualPublisherSeries;
+const
+  SourceTitle = 'Книжная серия. Выпуски';
+  TargetTitle = 'Книжная серия';
+  FinalTitle = 'Книжная серия издательства';
+  UnrelatedTitle = 'Другая книжная серия';
+var
+  Collection: IBookCollection;
+  Plan: TSeriesAliasPlan;
+  Dialog: TfrmCatalogNameMerge;
+  Preview: TMemo;
+  PublisherSeries: TBookSeries;
+  EditionA, EditionB, EditionC: TBookKey;
+  Book: TBookRecord;
+  CollectionID, SourceID, TargetID: Integer;
+  Before, SystemBefore: string;
+  Rejected: Boolean;
+  function Editions(const Names: array of string; const Numbers: array of Integer): TBookSeries;
+  begin
+    Result:=nil;
+    for var I:=0 to High(Names) do TSeriesHelper.Add(Result,0,Names[I],Numbers[I],False);
+  end;
+  procedure RequireNumber(const Key: TBookKey; Number: Integer);
+  begin
+    PublisherSeries:=Collection.GetBookPublisherSeries(Key);
+    Require((Length(PublisherSeries)>0) and (PublisherSeries[0].SeriesID=TargetID) and
+      (PublisherSeries[0].SeriesTitle=FinalTitle) and (PublisherSeries[0].SeqNumber=Number),
+      'Publisher series membership or number changed');
+  end;
+begin
+  CollectionID:=SystemDB.CreateCollection('Publisher names',Settings.AppPath,'manual-publisher-series.hlc2',
+    CT_EXTERNAL_LOCAL_FB,Settings.AppPath+'genres_fb2.glst');
+  Collection:=SystemDB.GetCollection(CollectionID);
+  EditionA:=CreateBookKey(MakeBook(Collection,'publisher-a','publisher-a',SourceTitle,300,23,'','Иванов'),CollectionID);
+  EditionB:=CreateBookKey(MakeBook(Collection,'publisher-b','publisher-b',TargetTitle,400,35,'','Иванов'),CollectionID);
+  EditionC:=CreateBookKey(MakeBook(Collection,'publisher-c','publisher-c',TargetTitle,400,42,'','Иванов'),CollectionID);
+  Collection.SetBookPublisherSeries(EditionA,Editions([TargetTitle,SourceTitle,UnrelatedTitle],[81,1326,2]));
+  Collection.SetBookPublisherSeries(EditionB,Editions([TargetTitle,SourceTitle],[0,1327]));
+  Collection.SetBookPublisherSeries(EditionC,Editions([SourceTitle],[1328]));
+  PublisherSeries:=Collection.GetBookPublisherSeries(EditionA);
+  TargetID:=PublisherSeries[0].SeriesID; SourceID:=PublisherSeries[1].SeriesID;
+  Dialog:=TfrmCatalogNameMerge.CreateFor(nil,Collection,cnPublisherSeries,[SourceID,TargetID]);
+  try
+    Require((Dialog.TargetID=SourceID) and (Pos('книжные серии',Dialog.Caption)>0),'Wrong publisher merge dialog');
+    Preview:=nil;
+    for var Control in Dialog do
+      if Control is TMemo then Preview:=TMemo(Control);
+    Require(Assigned(Preview) and (Pos('№ 1326  Одинаковое издание publisher-a',Preview.Text)>0),
+      'Publisher merge preview displayed the ordinary series number');
+  finally Dialog.Free; end;
+  Plan:=TSeriesAliasPlan.Create(Collection,SystemDB);
+  try
+    Before:=SnapshotDatabase(CollectionFile(Collection));
+    SystemBefore:=SnapshotDatabase(Settings.SystemFileName[sfSystemDB]);
+    Plan.PreviewSelection(cnPublisherSeries,[SourceID,TargetID],TargetID,Default(TAuthorData),FinalTitle);
+    Require((Plan.NumberConflicts=1) and (SnapshotDatabase(CollectionFile(Collection))=Before),
+      'Publisher merge preview wrote data or omitted competing numbers');
+    Rejected:=False;
+    try
+      Plan.Apply('',nil,function: Boolean
+        begin
+          PublisherSeries:=Collection.GetBookPublisherSeries(EditionC);
+          Result:=(Length(PublisherSeries)=1) and (PublisherSeries[0].SeriesID=TargetID);
+        end);
+    except on E: EAbort do Rejected:=True; end;
+    Require(Rejected and (SnapshotDatabase(CollectionFile(Collection))=Before),'Publisher merge cancellation left changes');
+    Plan.PreviewSelection(cnPublisherSeries,[SourceID,TargetID],TargetID,Default(TAuthorData),FinalTitle);
+    Plan.Apply('',nil,nil);
+    RequireNumber(EditionA,81);
+    Require((Length(PublisherSeries)=2) and (PublisherSeries[1].SeriesTitle=UnrelatedTitle) and
+      (PublisherSeries[1].SeqNumber=2),'Publisher merge changed an unselected series');
+    RequireNumber(EditionB,1327);
+    RequireNumber(EditionC,1328);
+    Collection.GetBookRecord(EditionA,Book,False);
+    Require((Book.Series=SourceTitle) and (Book.SeqNumber=23) and
+      (SnapshotDatabase(Settings.SystemFileName[sfSystemDB])=SystemBefore),'Publisher merge changed author cycles or personal data');
+    Collection.CompletePublisherSeriesIndex(EditionA,Editions([SourceTitle,UnrelatedTitle],[1326,2]),'publisher-reindexed');
+    RequireNumber(EditionA,81);
+    Collection.SetBookPublisherSeries(EditionC,Editions([TargetTitle],[1328]));
+    RequireNumber(EditionC,1328);
+    Writeln('PASS manual publisher-series merge: preview, cancel, numbers and reindex');
+  finally Plan.Free; end;
+end;
+
 var Policy: TCollectionMergePolicy; Scenario: Integer;
 begin
   try
@@ -520,6 +604,7 @@ begin
     try
       TestOriginalCopyCapture;
       TestManualCatalogNames;
+      TestManualPublisherSeries;
       for Policy:=Low(TCollectionMergePolicy) to High(TCollectionMergePolicy) do
         for Scenario:=0 to 3 do RunCase(Policy,Scenario);
       Writeln('PASS all twelve native merge series delta fixtures'); Flush(Output);

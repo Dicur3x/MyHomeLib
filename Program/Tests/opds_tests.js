@@ -109,6 +109,63 @@ function snapshot(folder) {
   return result;
 }
 
+function webLinks(html) {
+  return [...html.matchAll(/<a href="([^"]+)"(?: [^>]*)?>([^<]*)<\/a>/g)]
+    .map(match => ({ href: unescapeXML(match[1]), title: unescapeXML(match[2]) }));
+}
+
+async function checkWeb(get, catalog, bookBytes) {
+  const web = catalog + '/web';
+  const landing = await get(web);
+  assert.equal(landing.status, 200);
+  assert.match(landing.headers['content-type'], /^text\/html;\s*charset=utf-8/i);
+  assert.match(landing.headers['content-security-policy'], /default-src 'none'/);
+  assert.equal(landing.headers['referrer-policy'], 'no-referrer');
+  assert.ok(landing.headers['cache-control'].split(',').every(value => value.trim() === 'no-store'));
+  assert.match(landing.text, /name="viewport" content="width=device-width/);
+  assert.match(landing.text, /OPDS &amp; &lt;каталог&gt; &quot;проверка&quot;/);
+  const href = (page, label) => {
+    const item = webLinks(page.text).find(link => link.title === label);
+    assert.ok(item, label);
+    return new URL(item.href, web).href;
+  };
+  assert.equal(href(landing, 'Все книги'), web);
+  const formAction = landing.text.match(/<form action="([^"]+)" method="get">/);
+  assert.equal(new URL(unescapeXML(formAction[1]), web).href, web + '/books');
+  for (const [section, suffix] of [['Авторы','author'], ['Серии','cycle'], ['Жанры','genre']]) {
+    const page = await get(href(landing, section));
+    assert.equal(page.status, 200);
+    const first = webLinks(page.text).map(link => new URL(link.href, web).href)
+      .find(link => link.startsWith(web + '/' + suffix + '?id='));
+    assert.ok(first, section);
+    const books = await get(first);
+    assert.equal(books.status, 200);
+    assert.ok(webLinks(books.text).some(link => new URL(link.href, web).href.startsWith(catalog + '/book/')));
+  }
+  const next = await get(href(landing, 'Дальше'));
+  const last = await get(href(next, 'Дальше'));
+  for (const [response, count] of [[landing, 50], [next, 50], [last, 5]]) {
+    assert.equal(response.status, 200);
+    assert.equal(webLinks(response.text).filter(link => new URL(link.href, web).href.startsWith(catalog + '/book/')).length, count);
+  }
+  assert.equal(href(next, 'Назад'), web + '/books?page=0');
+  const search = await get(web + '/books?q=' + encodeURIComponent('& <тег>'));
+  assert.equal(search.status, 200);
+  assert.match(search.text, /value="&amp; &lt;тег&gt;"/);
+  assert.match(search.text, /😀/);
+  const noHit = await get(web + '/books?q=' + encodeURIComponent('<script>demo</script>'));
+  assert.equal(noHit.status, 200);
+  assert.doesNotMatch(noHit.text, /<script>/i);
+  assert.match(noHit.text, /Ничего не найдено/);
+  const download = webLinks(last.text).find(link => new URL(link.href, web).href === catalog + '/book/1.fb2');
+  assert.ok(download);
+  assert.deepEqual((await get(new URL(download.href, web).href)).bytes, bookBytes);
+  const head = await get(web, 'HEAD');
+  assert.equal(head.status, 200);
+  assert.equal(head.headers['content-length'], landing.headers['content-length']);
+  assert.equal(head.bytes.length, 0);
+}
+
 async function checkTLS(bookBytes, useWorker = false) {
   const keyPath = path.join(root, 'proxy.key');
   const certPath = path.join(root, 'proxy.crt');
@@ -168,6 +225,7 @@ async function checkTLS(bookBytes, useWorker = false) {
     req.once('error', reject);
     req.end();
   });
+  await checkWeb(get, catalog, bookBytes);
   const landing = await get(catalog);
   assert.equal(landing.status, 200);
   const search = await get(links(landing.text, 'search')[0].href);
@@ -361,6 +419,15 @@ pdf.extend(b'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+str(xref).encode()
   pass('Unicode titles/authors, literal %/_/+, encoded &, SQL-shaped text and search pagination work');
 
   const expectedBook = fs.readFileSync(fixture.books[0].path);
+  await checkWeb((url, method) => {
+    const target = new URL(url);
+    assert.equal(target.origin, address.origin);
+    return httpRequest(target.pathname + target.search, method);
+  }, address.href, expectedBook);
+  assert.equal((await request('/web/')).status, 200);
+  assert.equal((await request('/web/book/1.fb2')).status, 404);
+  assert.equal((await request('/web?bad=1', 'POST')).status, 405);
+  pass('browser catalog shares navigation, book filtering, 50/50/5 pagination and exact downloads with OPDS');
   const book1Route = bookHrefs.get(1).slice(address.pathname.length);
   const download = await request(book1Route);
   assert.equal(download.status, 200);

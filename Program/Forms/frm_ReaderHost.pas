@@ -1180,7 +1180,7 @@ begin
         Settings.AppPath+'tools\pdfium\pdfium.dll',
         procedure(Progress: Integer)
         begin FSessionReply.HasProgress:=True; FSessionReply.Progress:=Progress; SendSessionState('displaying'); end,
-        StartPosition);
+        StartPosition,FSession.InitialSearch);
     end;
     TForm(FView).PopupMode:=pmNone; TForm(FView).PopupParent:=nil;
     FView.Caption:='HomeLibre Reader — '+FBook.Title;

@@ -4,7 +4,10 @@ interface
 uses System.Classes, System.Generics.Collections, unit_Interfaces,
   unit_CollectionMerge, unit_CollectionWorkerThread, unit_Globals;
 type
-  TCatalogNameKind = (cnAuthors, cnSeries);
+  TCatalogNameKind = (cnAuthors, cnSeries, cnPublisherSeries);
+const
+  CatalogNameTables: array[TCatalogNameKind] of string = ('Authors','Series','PublisherSeries');
+type
   TSeriesAliasPair = record OldID, NewID, FinalID: Integer; OldTitle, NewTitle, OriginalNewTitle: string; end;
   TSeriesAliasPlan = class
   private
@@ -19,6 +22,7 @@ type
     FMergedAuthors: TArray<Integer>;
     FSourceAuthors: TBookAuthors;
     FTargetAuthor: TAuthorData;
+    FNameKind: TCatalogNameKind;
     FNumberConflicts: Integer;
     function QueryCanceled: Boolean;
     procedure CheckRevision;
@@ -62,9 +66,10 @@ uses System.SysUtils, System.IOUtils, System.Variants, Vcl.ComCtrls, SQLiteWrap,
   unit_Settings, unit_Consts, dm_user,
   System.Generics.Defaults, unit_SeriesAliasMatching, unit_CollectionBackup, unit_AuthorFavorites;
 
-function CountSeriesNumberConflicts(DB: TSQLiteDatabase; const SeriesIDs: string): Integer;
+function CountSeriesNumberConflicts(DB: TSQLiteDatabase; const SeriesIDs: string;
+  Kind: TCatalogNameKind = cnSeries): Integer;
 begin
-  Result:=DB.QuerySingleInt('SELECT COUNT(*) FROM (SELECT BookID FROM Series_List ' +
+  Result:=DB.QuerySingleInt('SELECT COUNT(*) FROM (SELECT BookID FROM '+CatalogNameTables[Kind]+'_List ' +
     'WHERE SeriesID IN ('+SeriesIDs+') AND IFNULL(SeqNumber,0)<>0 GROUP BY BookID HAVING COUNT(DISTINCT SeqNumber)>1)');
 end;
 
@@ -195,7 +200,8 @@ var DB: TSQLiteDatabase; Query: TSQLiteQuery; Pair: TSeriesAliasPair;
     end;
   end;
 begin
-  FReady:=False; FMergedAuthors:=nil; FSourceAuthors:=nil; FPairs.Clear; FReport.Clear; CheckCanceled;
+  FReady:=False; FNameKind:=cnSeries; FMergedAuthors:=nil; FSourceAuthors:=nil;
+  FPairs.Clear; FReport.Clear; FNumberConflicts:=0; CheckCanceled;
   SkippedGroups:=0;
   if isOnlineCollection(FCollection.CollectionCode) then
     raise Exception.Create('Объединение серий доступно для локального каталога.');
@@ -294,7 +300,7 @@ procedure TSeriesAliasPlan.PreviewSelection(Kind: TCatalogNameKind; const IDs: T
 var DB: TSQLiteDatabase; Names: TDictionary<Integer,string>; Query: TSQLiteQuery;
   List, Title, Name, SQL: string; ID: Integer; Pair: TSeriesAliasPair; Original: TAuthorData;
 begin
-  FReady:=False; FMergedAuthors:=nil; FSourceAuthors:=nil; FPairs.Clear; FReport.Clear;
+  FReady:=False; FNameKind:=Kind; FMergedAuthors:=nil; FSourceAuthors:=nil; FPairs.Clear; FReport.Clear;
   FNumberConflicts:=0;
   if isOnlineCollection(FCollection.CollectionCode) then
     raise Exception.Create('Ручное объединение доступно для локального каталога.');
@@ -316,7 +322,7 @@ begin
       VarToStr(FCollection.GetProperty(PROP_DATAFILE))));
     try
       if Kind=cnAuthors then SQL:='SELECT AuthorID,LastName,FirstName,MiddleName FROM Authors WHERE AuthorID IN ('
-      else SQL:='SELECT SeriesID,SeriesTitle FROM Series WHERE SeriesID IN (';
+      else SQL:='SELECT SeriesID,SeriesTitle FROM '+CatalogNameTables[Kind]+' WHERE SeriesID IN (';
       if Kind=cnAuthors then SetLength(FSourceAuthors,Length(IDs));
       Query:=DB.NewQuery(SQL+List+')');
       try
@@ -360,9 +366,10 @@ begin
         Title:=SeriesTitle.Trim;
         if (Title='') or (Title=NO_SERIES_TITLE) or (Length(Title)>512) then
           raise Exception.Create('Укажите название серии длиной до 512 символов.');
-        if DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM Series WHERE SeriesTitle=? AND SeriesID NOT IN ('+List+'))',
+        if DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+CatalogNameTables[Kind]+' WHERE SeriesTitle=? AND SeriesID NOT IN ('+List+'))',
           [Title])<>0 then raise Exception.Create('Такая серия уже есть. Включите её в выбор или укажите другое название.');
-        if DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM SeriesCatalogAliases a JOIN Series USING(SeriesID) ' +
+        if DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+CatalogNameTables[Kind]+'CatalogAliases a JOIN '+
+          CatalogNameTables[Kind]+' USING(SeriesID) ' +
           'WHERE a.Title=? AND a.SeriesID NOT IN ('+List+'))', [Title])<>0 then
           raise Exception.Create('Это название уже связано с другой серией. Выберите эту запись или укажите другое название.');
         for ID in IDs do
@@ -372,7 +379,7 @@ begin
             Pair.OldTitle:=Names[ID]; Pair.NewTitle:=Title; Pair.OriginalNewTitle:=Names[TargetID];
             FPairs.Add(Pair);
           end;
-        FNumberConflicts:=CountSeriesNumberConflicts(DB,List);
+        FNumberConflicts:=CountSeriesNumberConflicts(DB,List,Kind);
         if FNumberConflicts>0 then FReport.Add(Format(
           'У %d книг несколько номеров. Сохранится номер выбранной серии. Если он пуст, используется первый назначенный номер в порядке списка.',
           [FNumberConflicts]));
@@ -396,6 +403,7 @@ var DB: TSQLiteDatabase; TargetFile, SystemFile, BackupRoot, TargetSnapshot, Rep
   ReportFile: TStreamWriter;
   Renamed: TDictionary<Integer, Boolean>;
   Favorites: TAuthorFavorites;
+  OldIDs: TArray<Integer>;
   procedure CheckCanceled;
   begin if Assigned(Canceled) and Canceled() then Abort; end;
   procedure Backup(const Source, Name, Stage: string);
@@ -418,18 +426,17 @@ begin
   TargetSnapshot := ''; Favorites := nil;
   Renamed := TDictionary<Integer, Boolean>.Create;
   try
+    SetLength(OldIDs,FPairs.Count);
+    for I:=0 to High(OldIDs) do OldIDs[I]:=FPairs[I].OldID;
     if Length(FMergedAuthors)>0 then
     begin
       Favorites:=TAuthorFavorites.Create(TPath.Combine(Settings.DataPath,AUTHOR_FAVORITES_FILE_NAME));
       NeedsFavorites:=Favorites.NeedsMergedAuthorUpdate(FSourceAuthors,FTargetAuthor);
     end
-    else
+    else if FNameKind=cnSeries then
     begin
       // Keep the system catalogue stable from the reference check until commit.
       FSystem.BeginDataUpdate(True); SystemStarted:=True;
-      var OldIDs: TArray<Integer>;
-      SetLength(OldIDs,FPairs.Count);
-      for I:=0 to High(OldIDs) do OldIDs[I]:=FPairs[I].OldID;
       NeedsSystemChanges:=FSystem.HasBookSeriesReferences(FCollection.CollectionID,OldIDs);
     end;
     if KeepBackup or NeedsSystemChanges or NeedsFavorites then
@@ -472,20 +479,30 @@ begin
       FCollection.BeginBulkOperation;
       I := 0;
       if Length(FMergedAuthors)>0 then
-        FCollection.MergeSelectedAuthors(FMergedAuthors,FTargetAuthor);
-      for Pair in FPairs do
+        FCollection.MergeSelectedAuthors(FMergedAuthors,FTargetAuthor)
+      else if FNameKind=cnPublisherSeries then
       begin
-        CheckCanceled;
-        FCollection.ChangeBookSeriesID(Pair.OldID,Pair.NewID,FCollection.CollectionID);
-        Inc(I);
-        if Assigned(Progress) and ((I mod 100=0) or (I=Count)) then Progress('Объединение названий серий',I,Count);
-      end;
-      for Pair in FPairs do
-        if (Pair.NewTitle <> Pair.OriginalNewTitle) and not Renamed.ContainsKey(Pair.FinalID) then
+        CheckRevision;
+        Pair:=FPairs[0];
+        FCollection.MergePublisherSeries(OldIDs,Pair.FinalID,Pair.NewTitle,
+          procedure begin if Assigned(Canceled) and Canceled() then Abort; end);
+      end
+      else
+      begin
+        for Pair in FPairs do
         begin
-          FCollection.SetSeriesTitle(Pair.FinalID, Pair.NewTitle, True);
-          Renamed.Add(Pair.FinalID, True);
+          CheckCanceled;
+          FCollection.ChangeBookSeriesID(Pair.OldID,Pair.NewID,FCollection.CollectionID);
+          Inc(I);
+          if Assigned(Progress) and ((I mod 100=0) or (I=Count)) then Progress('Объединение названий серий',I,Count);
         end;
+        for Pair in FPairs do
+          if (Pair.NewTitle <> Pair.OriginalNewTitle) and not Renamed.ContainsKey(Pair.FinalID) then
+          begin
+            FCollection.SetSeriesTitle(Pair.FinalID, Pair.NewTitle, True);
+            Renamed.Add(Pair.FinalID, True);
+          end;
+      end;
       CheckCanceled; FCollection.EndBulkOperation(True); TargetCommitted := True;
       if SystemStarted then
       begin

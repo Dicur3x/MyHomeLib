@@ -6711,7 +6711,8 @@ begin
       if ParamStr(1) = 'update-theme' then begin TestUpdateNotesTheme; Halt(0); end;
       if ParamStr(1) = 'update-initial-dpi' then begin TestUpdateInitialDPI; Flush(Output); Halt(0); end;
       if ParamStr(1) = 'update-populated-dpi' then begin TestUpdatePopulatedDPI; Flush(Output); Halt(0); end;
-      if ParamStr(1) = 'inpx-local-source' then begin TestInpxWizardLocalSource; Flush(Output); Halt(0); end;
+      if ParamStr(1) = 'inpx-local-source' then
+      begin TestInpxWizardLocalSource; TestInpxNestedArchiveSource; Flush(Output); Halt(0); end;
       if ParamStr(1)='raster-preview' then begin TestRasterPreview; Flush(Output); Halt(0); end;
       if ParamStr(1)='svg-preview' then begin TestSvgCovers; Flush(Output); Halt(0); end;
       if ParamStr(1)='kfx-preview' then begin TestKfxCovers; Flush(Output); Halt(0); end;

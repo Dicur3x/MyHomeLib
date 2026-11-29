@@ -1,0 +1,1112 @@
+﻿{ HomeLibre. Original project copyright (C) 2008-2026 Oleksiy Penkov. }
+unit frm_CollectionTextSearch;
+
+interface
+
+uses
+  System.Classes, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls,
+  unit_Globals, unit_CollectionTextIndex, unit_CollectionTextWorker;
+
+type
+  TOpenCollectionTextHit = procedure(const Collection: TCollectionInfo;
+    const Hit: TCollectionTextHit; const Phrase: string) of object;
+
+  TfrmCollectionTextSearch = class(TForm)
+  private type
+    TCountThread = class(TThread)
+    private
+      Collection: TCollectionInfo;
+      BookCount: Int64;
+      function Canceled: Boolean;
+    protected
+      procedure Execute; override;
+    public
+      constructor Create(const Source: TCollectionInfo);
+    end;
+    TExcerptThread = class(TThread)
+    private
+      Collection: TCollectionInfo;
+      Phrase: string;
+      Hit: TCollectionTextHit;
+      function Canceled: Boolean;
+    protected
+      procedure Execute; override;
+    public
+      constructor Create(const Source: TCollectionInfo; const Query: string; const Match: TCollectionTextHit);
+    end;
+    TSearchRow = record
+      Title: string;
+      Hit: TCollectionTextHit;
+    end;
+    TMoveThread = class(TThread)
+    private
+      SourceFile, TargetFile, StagedFile, ErrorMessage: string;
+      Percent: Integer;
+      function IsCanceled: Boolean;
+    protected
+      procedure Execute; override;
+    public
+      constructor Create(const Source, Target: string);
+      destructor Destroy; override;
+    end;
+    TSearchThread = class(TThread)
+    private
+      Collection: TCollectionInfo;
+      IndexPath, QueryText: string;
+      Offset: Integer;
+      ErrorMessage: string;
+      HasMore: Boolean;
+      NextCursor, Checked: Integer;
+      VerifyingPhrases: Boolean;
+      Rows: TArray<TSearchRow>;
+      function Canceled: Boolean;
+    protected
+      procedure Execute; override;
+    public
+      constructor Create(const Source: TCollectionInfo; const FileName, Query: string; PageOffset: Integer);
+    end;
+  private
+    FCollection: TCollectionInfo;
+    FDefaultIndexPath, FIndexPath, FSettingsFile, FQuery, FPendingQuery: string;
+    FWorker: TCollectionTextWorker;
+    FQueryWorker: TSearchThread;
+    FCountWorker: TCountThread;
+    FExcerptWorker: TExcerptThread;
+    FMoveWorker: TMoveThread;
+    FBookCount, FEstimateFree: Int64;
+    FLayout: TCollectionTextLayout;
+    FResults: TArray<TCollectionTextHit>;
+    FSearch, FIndex, FRebuild, FDelete, FMove, FPrevious, FNext, FOpen: TButton;
+    FPhrase, FFolder: TEdit;
+    FProgress, FResultStatus, FStorage, FSetupEstimate: TLabel;
+    FSetupMode: TRadioGroup;
+    FMatches: TListView;
+    FTimer: TTimer;
+    FPageIndex, FNextOffset: Integer;
+    FPageStarts: TArray<Integer>;
+    FPaused, FPausing, FPageAfter, FCancellingSearch: Boolean;
+    FOnOpenHit: TOpenCollectionTextHit;
+    procedure CheckWorker(Sender: TObject);
+    procedure CheckSearch;
+    procedure CheckExcerpt;
+    procedure StartIndex;
+    function ConfirmCreateIndex(Rebuild: Boolean = False): Boolean;
+    procedure EstimateModeChanged(Sender: TObject);
+    function EstimateText(Layout: TCollectionTextLayout): string;
+    procedure RefreshStorage;
+    procedure ShowStorage(Bytes, FreeBytes: Int64);
+    procedure MoveIndexClick(Sender: TObject);
+    procedure CheckMove;
+    procedure HelpClick(Sender: TObject);
+    procedure LoadIndexFolder;
+    procedure SaveIndexFolder(const Folder: string);
+    procedure ResetIndex;
+    procedure IndexClick(Sender: TObject);
+    procedure CloseClick(Sender: TObject);
+    procedure RebuildClick(Sender: TObject);
+    procedure DeleteClick(Sender: TObject);
+    procedure SearchClick(Sender: TObject);
+    procedure ChangePage(Sender: TObject);
+    procedure PhraseKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OpenClick(Sender: TObject);
+    procedure ResultsChanged(Sender: TObject; Item: TListItem; Change: TItemChange);
+    procedure ReadPage(Page: Integer);
+    procedure RefreshButtons;
+  protected
+    procedure DoShow; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+  public
+    constructor CreateForCollection(AOwner: TComponent; const Collection: TCollectionInfo;
+      const ProfileDir: string; const OpenHit: TOpenCollectionTextHit);
+    destructor Destroy; override;
+    property Collection: TCollectionInfo read FCollection;
+  end;
+
+implementation
+
+uses
+  System.SysUtils, System.IOUtils, System.Math, System.IniFiles, System.RegularExpressions, System.SyncObjs,
+  Winapi.Windows, Vcl.Dialogs, SQLiteWrap, unit_AtomicIniFile, unit_CollectionSpace,
+  unit_CollectionTextSource, unit_ReaderTextPhrase, unit_HelpTopics, unit_MHLTheme;
+
+const
+  PageSize = 24;
+  CandidateLimit = 48;
+
+function IndexSizeText(Bytes: Int64): string;
+begin
+  if Bytes>=IndexDiskReserve then Result := FormatFloat('0.#',Bytes/(1024.0*1024*1024))+' ГиБ'
+  else Result := FormatFloat('0.#',Bytes/(1024.0*1024))+' МиБ';
+end;
+
+procedure DeleteIndexFiles(const FileName: string);
+begin
+  for var Suffix in TArray<string>.Create('', '-wal', '-shm', '-journal') do
+    if TFile.Exists(FileName+Suffix) then TFile.Delete(FileName+Suffix);
+end;
+
+function SelectIndexFolder(Owner: TWinControl; var Folder: string): Boolean;
+var Picker: TFileOpenDialog;
+begin
+  Picker := TFileOpenDialog.Create(Owner);
+  try
+    Picker.Title := 'Выберите папку для индекса';
+    Picker.Options := [fdoPickFolders,fdoPathMustExist,fdoForceFileSystem,fdoNoChangeDir];
+    if DirectoryExists(Folder) then Picker.DefaultFolder := Folder;
+    Result := Picker.Execute(Owner.Handle);
+    if Result then Folder := TPath.GetFullPath(Picker.FileName);
+  finally Picker.Free; end;
+end;
+
+constructor TfrmCollectionTextSearch.TMoveThread.Create(const Source, Target: string);
+var ID: TGUID;
+begin
+  inherited Create(False);
+  if CreateGUID(ID)<>0 then raise EInOutError.Create('Не удалось задать имя копии индекса.');
+  SourceFile := Source;
+  TargetFile := Target;
+  StagedFile := Target + '.copy-' + GUIDToString(ID);
+end;
+
+function TfrmCollectionTextSearch.TMoveThread.IsCanceled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+destructor TfrmCollectionTextSearch.TMoveThread.Destroy;
+begin
+  ShutdownThread;
+  if StagedFile<>'' then
+    try DeleteIndexFiles(StagedFile);
+    except on E: Exception do ; end;
+  inherited;
+end;
+
+procedure TfrmCollectionTextSearch.TMoveThread.Execute;
+var Index, Copy: TCollectionTextIndex; Required, FreeBytes: Int64; NextCheck: UInt64;
+begin
+  try
+    if TFile.Exists(TargetFile) then raise EInOutError.Create('В этой папке уже есть индекс коллекции.');
+    Index := TCollectionTextIndex.Create(SourceFile,True);
+    try
+      Required := Index.SnapshotBytes;
+      FreeBytes := CollectionDiskFree(ExtractFileDir(TargetFile));
+      if not IndexHasSpace(FreeBytes,Required) then
+        raise EInOutError.Create('На диске назначения нужно свободное место: '+IndexSizeText(Required+IndexDiskReserve)+'.');
+      NextCheck := GetTickCount64+1000;
+      Index.CopyTo(StagedFile,
+        procedure(CopiedPages, TotalPages: Integer)
+        begin
+          if Terminated then Abort;
+          if TotalPages>0 then
+            TInterlocked.Exchange(Percent,Integer(Int64(CopiedPages)*100 div TotalPages));
+          if GetTickCount64>=NextCheck then
+          begin
+            if not IndexHasSpace(CollectionDiskFree(ExtractFileDir(TargetFile))) then
+              raise EInOutError.Create('На диске назначения закончилось свободное место.');
+            NextCheck := GetTickCount64+1000;
+          end;
+        end);
+      Copy := TCollectionTextIndex.Create(StagedFile,True);
+      try
+        if (Copy.Layout<>Index.Layout) or (Copy.SnapshotBytes<>Required) then
+          raise EReadError.Create('Размер копии индекса изменился во время переноса.');
+      finally Copy.Free; end;
+    finally Index.Free; end;
+  except on E: Exception do
+    if not Terminated then ErrorMessage := E.Message;
+  end;
+end;
+
+constructor TfrmCollectionTextSearch.TCountThread.Create(const Source: TCollectionInfo);
+begin
+  inherited Create(False);
+  Collection := Source;
+  BookCount := -1;
+end;
+
+function TfrmCollectionTextSearch.TCountThread.Canceled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+procedure TfrmCollectionTextSearch.TCountThread.Execute;
+begin
+  SQLiteCancelCallback := Canceled;
+  try
+    try
+      BookCount := CountCollectionTextBooks(Collection);
+    except on E: Exception do BookCount := -1; end;
+  finally
+    SQLiteCancelCallback := nil;
+  end;
+end;
+
+constructor TfrmCollectionTextSearch.TExcerptThread.Create(const Source: TCollectionInfo;
+  const Query: string; const Match: TCollectionTextHit);
+begin
+  inherited Create(False);
+  Collection := Source;
+  Phrase := Query;
+  Hit := Match;
+end;
+
+function TfrmCollectionTextSearch.TExcerptThread.Canceled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+procedure TfrmCollectionTextSearch.TExcerptThread.Execute;
+var Book: TBookRecord; Revision, Text: string; Source: TStream; CancelCheck: TFunc<Boolean>;
+begin
+  CancelCheck := function: Boolean begin Result := Terminated; end;
+  SQLiteCancelCallback := Canceled;
+  try
+    try
+      if Terminated then Exit;
+      if TryReadCollectionTextBook(Collection,Hit.BookID,Book) and
+        TryCollectionTextRevision(Book,Revision) and (Revision=Hit.SourceRevision) then
+      begin
+        Source := Book.GetBookStream(True,False,CancelCheck);
+        try
+          if Assigned(Source) then
+          begin
+            Text := ExtractCollectionText(Source,Book.FileExt,CancelCheck);
+            if TryCollectionTextRevision(Book,Revision) and (Revision=Hit.SourceRevision) then
+              FillCollectionTextHit(Text,Phrase,Hit);
+          end;
+        finally
+          Source.Free;
+        end;
+      end;
+    except on E: Exception do
+      if not Terminated then Hit.Snippet := 'Отрывок недоступен.';
+    end;
+    if Terminated then Exit;
+    if Hit.Snippet='' then Hit.Snippet := 'Отрывок недоступен.';
+    Hit.NeedsSnippet := False;
+  finally
+    SQLiteCancelCallback := nil;
+  end;
+end;
+
+constructor TfrmCollectionTextSearch.TSearchThread.Create(const Source: TCollectionInfo;
+  const FileName, Query: string; PageOffset: Integer);
+begin
+  inherited Create(False);
+  Collection := Source;
+  IndexPath := FileName;
+  QueryText := Query;
+  Offset := PageOffset;
+end;
+
+function TfrmCollectionTextSearch.TSearchThread.Canceled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+procedure TfrmCollectionTextSearch.TSearchThread.Execute;
+var
+  Index: TCollectionTextIndex;
+  Hits: TArray<TCollectionTextHit>;
+  Book: TBookRecord; Hit: TCollectionTextHit;
+  Revision, Words: string;
+  Expression: TRegEx;
+  Count, Consumed, Limit: Integer;
+  TermsOnly: Boolean;
+  SavedCancel: TSQLiteCancelCallback;
+  CancelCheck: TFunc<Boolean>;
+
+  function ConfirmPhrase(const Book: TBookRecord; var Hit: TCollectionTextHit): Boolean;
+  var Source: TStream;
+  begin
+    Result := False;
+    try
+      Source := Book.GetBookStream(True,False,CancelCheck);
+      try
+        if Assigned(Source) then
+          Result := TryFillCollectionTextHit(ExtractCollectionText(Source,Book.FileExt,CancelCheck),Expression,Hit)
+            and TryCollectionTextRevision(Book,Revision) and (Revision=Hit.SourceRevision);
+      finally Source.Free; end;
+    except
+      on E: EAbort do raise;
+      on E: EOutOfMemory do raise;
+      on E: EAccessViolation do raise;
+      on E: Exception do Result := False;
+    end;
+  end;
+
+begin
+  if not BuildReaderTextPhrase(QueryText,Words,Expression) then Exit;
+  CancelCheck := function: Boolean begin Result := Terminated; end;
+  SavedCancel := SQLiteCancelCallback;
+  SQLiteCancelCallback := Canceled;
+  try
+    try
+      Index := TCollectionTextIndex.Create(IndexPath, True);
+      try
+        TermsOnly := Index.Layout=ctlTerms;
+        VerifyingPhrases := TermsOnly and Words.Contains(' ');
+        Limit := PageSize;
+        if VerifyingPhrases then Limit := CandidateLimit;
+        if TermsOnly then Hits := Index.FindTermCandidates(QueryText,Limit+1,Offset)
+        else Hits := Index.FindPhrase(QueryText,Limit+1,Offset);
+      finally
+        Index.Free;
+      end;
+      SetLength(Rows, Min(Length(Hits),PageSize));
+      Count := 0;
+      Consumed := 0;
+      NextCursor := Offset;
+      for var I := 0 to Min(High(Hits),Limit-1) do
+      begin
+        if Terminated then Exit;
+        Hit := Hits[I];
+        Inc(Consumed);
+        if TermsOnly then NextCursor := Hit.BookID else Inc(NextCursor);
+        if not TryReadCollectionTextBook(Collection,Hit.BookID,Book) or
+          not TryCollectionTextRevision(Book,Revision) or (Revision<>Hit.SourceRevision) then Continue;
+        if VerifyingPhrases then
+        begin
+          Inc(Checked);
+          if not ConfirmPhrase(Book,Hit) then Continue;
+        end;
+        Rows[Count].Title := Book.Title;
+        Rows[Count].Hit := Hit;
+        Inc(Count);
+        if Count=PageSize then Break;
+      end;
+      SetLength(Rows,Count);
+      HasMore := Consumed<Length(Hits);
+    except
+      on E: Exception do
+        if not Terminated then ErrorMessage := E.Message;
+    end;
+  finally
+    SQLiteCancelCallback := SavedCancel;
+  end;
+end;
+
+constructor TfrmCollectionTextSearch.CreateForCollection(AOwner: TComponent;
+  const Collection: TCollectionInfo; const ProfileDir: string; const OpenHit: TOpenCollectionTextHit);
+var TopPanel, BottomPanel: TPanel; Column: TListColumn; CloseButton, HelpButton: TButton; FolderLabel: TLabel;
+
+  function Button(Parent: TWinControl; const Name, Text: string; X,Y,W: Integer;
+    Click: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Parent := Parent;
+    Result.Name := Name;
+    Result.Caption := Text;
+    Result.SetBounds(X,Y,W,29);
+    Result.OnClick := Click;
+  end;
+
+begin
+  inherited CreateNew(AOwner);
+  FCollection := Collection;
+  FBookCount := -1;
+  FDefaultIndexPath := CollectionTextIndexPath(ProfileDir,Collection);
+  FSettingsFile := TPath.Combine(ProfileDir,'text-index.ini');
+  LoadIndexFolder;
+  FOnOpenHit := OpenHit;
+  Caption := 'Поиск по текстам книг — ' + Collection.DisplayName;
+  Position := poMainFormCenter;
+  KeyPreview := True;
+  HelpContext := 126;
+  Font.Name := 'Segoe UI';
+  Font.Size := 9;
+  ClientWidth := 780;
+  ClientHeight := 510;
+  Constraints.MinWidth := 640;
+  Constraints.MinHeight := 420;
+
+  TopPanel := TPanel.Create(Self);
+  TopPanel.Parent := Self;
+  TopPanel.Align := alTop;
+  TopPanel.Height := 168;
+  TopPanel.BevelOuter := bvNone;
+  FPhrase := TEdit.Create(Self);
+  FPhrase.Parent := TopPanel;
+  FPhrase.Name := 'CollectionTextPhrase';
+  FPhrase.TextHint := 'Слово или фраза внутри книги';
+  FPhrase.MaxLength := 256;
+  FPhrase.SetBounds(12,12,620,27);
+  FPhrase.Anchors := [akLeft,akTop,akRight];
+  FPhrase.OnKeyDown := PhraseKeyDown;
+  FSearch := Button(TopPanel,'CollectionTextFind','Найти',638,11,94,SearchClick);
+  FSearch.Anchors := [akTop,akRight];
+  HelpButton := Button(TopPanel,'CollectionTextHelp','?',738,11,29,HelpClick);
+  HelpButton.Anchors := [akTop,akRight];
+  HelpButton.Hint := 'Справка о поиске по книгам (F1)';
+  HelpButton.ShowHint := True;
+  FIndex := Button(TopPanel,'CollectionTextIndex','Создать индекс',12,48,161,IndexClick);
+  FRebuild := Button(TopPanel,'CollectionTextRebuild','Перестроить…',179,48,125,RebuildClick);
+  FDelete := Button(TopPanel,'CollectionTextDelete','Удалить индекс…',310,48,139,DeleteClick);
+  FMove := Button(TopPanel,'CollectionTextMove','Перенести индекс…',455,48,145,MoveIndexClick);
+  FolderLabel := TLabel.Create(Self);
+  FolderLabel.Parent := TopPanel;
+  FolderLabel.SetBounds(12,89,99,19);
+  FolderLabel.Caption := 'Папка индекса';
+  FFolder := TEdit.Create(Self);
+  FFolder.Parent := TopPanel;
+  FFolder.Name := 'CollectionTextFolder';
+  FFolder.ReadOnly := True;
+  FFolder.SetBounds(114,84,653,25);
+  FFolder.Anchors := [akLeft,akTop,akRight];
+  FFolder.Text := ExtractFileDir(FIndexPath);
+  FStorage := TLabel.Create(Self);
+  FStorage.Parent := TopPanel;
+  FStorage.AutoSize := False;
+  FStorage.SetBounds(12,116,755,20);
+  FStorage.Anchors := [akLeft,akTop,akRight];
+  FProgress := TLabel.Create(Self);
+  FProgress.Parent := TopPanel;
+  FProgress.AutoSize := False;
+  FProgress.ShowAccelChar := False;
+  FProgress.SetBounds(12,140,755,22);
+  FProgress.Anchors := [akLeft,akTop,akRight];
+  if not TFile.Exists(FIndexPath) then
+    FProgress.Caption := 'Индекс выключен. Введите запрос или нажмите «Создать индекс».'
+  else FProgress.Caption := 'Индекс готов к поиску.';
+
+  BottomPanel := TPanel.Create(Self);
+  BottomPanel.Parent := Self;
+  BottomPanel.Align := alBottom;
+  BottomPanel.Height := 74;
+  BottomPanel.BevelOuter := bvNone;
+  FResultStatus := TLabel.Create(Self);
+  FResultStatus.Parent := BottomPanel;
+  FResultStatus.AutoSize := False;
+  FResultStatus.SetBounds(12,7,755,21);
+  FResultStatus.Anchors := [akLeft,akRight,akTop];
+  FPrevious := Button(BottomPanel,'CollectionTextPrevious','Назад',12,35,94,ChangePage);
+  FNext := Button(BottomPanel,'CollectionTextNext','Дальше',112,35,94,ChangePage);
+  FOpen := Button(BottomPanel,'CollectionTextOpen','Открыть найденное',496,35,164,OpenClick);
+  FOpen.Anchors := [akRight,akTop];
+  CloseButton := Button(BottomPanel,'CollectionTextClose','Скрыть',666,35,101,CloseClick);
+  CloseButton.Anchors := [akRight,akTop];
+  CloseButton.ModalResult := mrCancel;
+  CloseButton.Cancel := True;
+
+  FMatches := TListView.Create(Self);
+  FMatches.Parent := Self;
+  FMatches.Name := 'CollectionTextResults';
+  FMatches.Align := alClient;
+  FMatches.ReadOnly := True;
+  FMatches.RowSelect := True;
+  FMatches.ViewStyle := vsReport;
+  FMatches.OnChange := ResultsChanged;
+  FMatches.OnDblClick := OpenClick;
+  Column := FMatches.Columns.Add;
+  Column.Caption := 'Книга';
+  Column.Width := 240;
+  Column := FMatches.Columns.Add;
+  Column.Caption := 'Фрагмент';
+  Column.Width := 512;
+
+  FTimer := TTimer.Create(Self);
+  FTimer.Interval := 350;
+  FTimer.OnTimer := CheckWorker;
+  ApplyMHLControlTheme(Self);
+  RefreshButtons;
+end;
+
+destructor TfrmCollectionTextSearch.Destroy;
+begin
+  if Assigned(FTimer) then FTimer.Enabled := False;
+  if Assigned(FCountWorker) then FCountWorker.Terminate;
+  if Assigned(FExcerptWorker) then FExcerptWorker.Terminate;
+  FCountWorker.Free;
+  FExcerptWorker.Free;
+  FMoveWorker.Free;
+  if Assigned(FQueryWorker) then
+  begin
+    FQueryWorker.Terminate;
+    FQueryWorker.Free;
+  end;
+  FWorker.Free;
+  inherited;
+end;
+
+procedure TfrmCollectionTextSearch.DoShow;
+begin
+  inherited;
+  if FPhrase.CanFocus then FPhrase.SetFocus;
+  if not TFile.Exists(FIndexPath) and (FBookCount<0) and not Assigned(FCountWorker) then
+    FCountWorker := TCountThread.Create(FCollection);
+  RefreshStorage;
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.HelpClick(Sender: TObject);
+begin
+  ShowHelpTopic(HelpContext,'book-text');
+end;
+
+procedure TfrmCollectionTextSearch.KeyDown(var Key: Word; Shift: TShiftState);
+begin
+  if Key=VK_F1 then
+  begin
+    Key := 0;
+    HelpClick(Self);
+  end;
+  inherited;
+end;
+
+procedure TfrmCollectionTextSearch.RefreshStorage;
+begin
+  ShowStorage(CollectionTextIndexBytes(FIndexPath),CollectionDiskFree(ExtractFileDir(FIndexPath)));
+end;
+
+procedure TfrmCollectionTextSearch.ShowStorage(Bytes, FreeBytes: Int64);
+begin
+  FStorage.Caption := 'Индекс занимает '+IndexSizeText(Bytes);
+  if FreeBytes>=0 then FStorage.Caption := FStorage.Caption + ' · свободно '+IndexSizeText(FreeBytes);
+end;
+
+procedure TfrmCollectionTextSearch.LoadIndexFolder;
+var Ini: TMemIniFile; Folder: string;
+begin
+  FIndexPath := FDefaultIndexPath;
+  if not TFile.Exists(FSettingsFile) then Exit;
+  Ini := TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
+  try
+    Folder := Ini.ReadString('Folders',ExtractFileName(FDefaultIndexPath),'');
+    if (Folder<>'') and TPath.IsPathRooted(Folder) then
+      FIndexPath := TPath.Combine(Folder,ExtractFileName(FDefaultIndexPath));
+  finally
+    Ini.Free;
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.SaveIndexFolder(const Folder: string);
+var Ini: TMemIniFile; Key: string;
+begin
+  if SameFileName(Folder,ExtractFileDir(FIndexPath)) then Exit;
+  Key := ExtractFileName(FDefaultIndexPath);
+  Ini := TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
+  try
+    if SameFileName(Folder,ExtractFileDir(FDefaultIndexPath)) then Ini.DeleteKey('Folders',Key)
+    else Ini.WriteString('Folders',Key,Folder);
+    SaveMemIniFileAtomically(Ini);
+  finally
+    Ini.Free;
+  end;
+  FIndexPath := TPath.Combine(Folder,Key);
+  FFolder.Text := Folder;
+end;
+
+function TfrmCollectionTextSearch.ConfirmCreateIndex(Rebuild: Boolean): Boolean;
+var
+  Folder: string;
+  Dialog: TForm;
+  FolderInfo: TLabel;
+  CreateButton: TButton;
+  Choice: TModalResult;
+
+  function LabelAt(const Name: string; Y, Height: Integer): TLabel;
+  begin
+    Result := TLabel.Create(Dialog);
+    Result.Parent := Dialog;
+    Result.Name := Name;
+    Result.AutoSize := False;
+    Result.WordWrap := True;
+    Result.SetBounds(12,Y,576,Height);
+  end;
+
+  function DialogButton(const Name, Caption: string; X, Width: Integer; Choice: TModalResult): TButton;
+  begin
+    Result := TButton.Create(Dialog);
+    Result.Parent := Dialog;
+    Result.Name := Name;
+    Result.Caption := Caption;
+    Result.ModalResult := Choice;
+    Result.SetBounds(X,260,Width,28);
+  end;
+
+begin
+  Result := False;
+  if (FBookCount<0) and not Assigned(FCountWorker) then FCountWorker := TCountThread.Create(FCollection);
+  Folder := ExtractFileDir(FIndexPath);
+  Dialog := TForm.CreateNew(Self);
+  try
+    Dialog.Name := 'CollectionTextIndexSetup';
+    Dialog.Caption := 'Создать индекс для поиска по книгам';
+    if Rebuild then Dialog.Caption := 'Перестроить индекс';
+    Dialog.Position := poOwnerFormCenter;
+    Dialog.BorderStyle := bsDialog;
+    Dialog.ClientWidth := 600;
+    Dialog.ClientHeight := 300;
+    Dialog.HelpContext := HelpContext;
+    FolderInfo := LabelAt('IndexFolderInfo',12,68);
+    FSetupMode := TRadioGroup.Create(Dialog);
+    FSetupMode.Parent := Dialog;
+    FSetupMode.Name := 'CollectionTextIndexMode';
+    FSetupMode.Caption := 'Режим индекса';
+    FSetupMode.SetBounds(12,87,576,84);
+    FSetupMode.Items.Add('Меньше места, фразы проверяются по книгам');
+    FSetupMode.Items.Add('Быстрее поиск фраз, индекс больше');
+    FSetupMode.ItemIndex := Ord(FLayout);
+    FSetupEstimate := LabelAt('CollectionTextIndexEstimate',181,73);
+    FSetupMode.OnClick := EstimateModeChanged;
+    DialogButton('CollectionTextSetupHelp','?',12,29,mrNone).OnClick := HelpClick;
+    if not Rebuild then DialogButton('CollectionTextChooseFolder','Выбрать папку…',51,151,mrRetry);
+    CreateButton := DialogButton('CollectionTextConfirmCreate','Создать индекс',348,130,mrOk);
+    if Rebuild then CreateButton.Caption := 'Перестроить';
+    CreateButton.Default := True;
+    DialogButton('CollectionTextCancelCreate','Отмена',488,100,mrCancel).Cancel := True;
+    ApplyMHLControlTheme(Dialog);
+    repeat
+      FEstimateFree := CollectionDiskFree(Folder);
+      if Rebuild and (FEstimateFree>=0) then Inc(FEstimateFree,CollectionTextIndexBytes(FIndexPath));
+      FolderInfo.Caption := Folder;
+      if FEstimateFree>=0 then
+      begin
+        if Rebuild then FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'После удаления старого индекса свободно '
+        else FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'Свободно ';
+        FolderInfo.Caption := FolderInfo.Caption+IndexSizeText(FEstimateFree);
+      end;
+      if Rebuild then FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'Книги и каталог сохранятся.';
+      CreateButton.Enabled := IndexHasSpace(FEstimateFree);
+      EstimateModeChanged(FSetupMode);
+      Choice := Dialog.ShowModal;
+      case Choice of
+        mrOk:
+          begin
+            try
+              SaveIndexFolder(Folder);
+              Result := True;
+            except
+              on E: Exception do FProgress.Caption := 'Не удалось сохранить папку индекса. ' + E.Message;
+            end;
+            Exit;
+          end;
+        mrRetry:
+          SelectIndexFolder(Self,Folder);
+      else
+        Exit;
+      end;
+    until False;
+  finally
+    FSetupEstimate := nil;
+    FSetupMode := nil;
+    Dialog.Free;
+  end;
+end;
+
+function TfrmCollectionTextSearch.EstimateText(Layout: TCollectionTextLayout): string;
+var LowerBytesPerBook, UpperBytesPerBook: Integer; Bytes: Int64;
+begin
+  if not IndexHasSpace(FEstimateFree) then Exit('Для индексации нужен запас 1 ГиБ свободного места.');
+  if Layout=ctlTerms then
+  begin
+    LowerBytesPerBook := 70000;
+    UpperBytesPerBook := 110000;
+  end
+  else
+  begin
+    LowerBytesPerBook := 180000;
+    UpperBytesPerBook := 240000;
+  end;
+  if FBookCount<0 then
+    Exit('Ориентир по замерам FB2 — '+IndexSizeText(UpperBytesPerBook*1000)+' на тысячу книг.');
+  if FBookCount=0 then Exit('В коллекции нет записей FB2, EPUB или TXT для индексации.');
+  Bytes := FBookCount*UpperBytesPerBook;
+  Result := 'Примерно '+IndexSizeText(FBookCount*LowerBytesPerBook)+' – '+IndexSizeText(Bytes)+
+    ' для '+FormatFloat('#,##0',FBookCount)+' книг FB2, EPUB и TXT. '+
+    'Итоговый размер зависит от объёма текста и доступности файлов.';
+  if not IndexHasSpace(FEstimateFree,Bytes) then
+    Result := Result+sLineBreak+'По верхней оценке может не хватить '+
+      IndexSizeText(Bytes+IndexDiskReserve-FEstimateFree)+'.';
+end;
+
+procedure TfrmCollectionTextSearch.EstimateModeChanged(Sender: TObject);
+begin
+  if Assigned(FSetupMode) and (FSetupMode.ItemIndex>=0) then
+    FLayout := TCollectionTextLayout(FSetupMode.ItemIndex);
+  if Assigned(FSetupEstimate) then FSetupEstimate.Caption := EstimateText(FLayout);
+end;
+
+procedure TfrmCollectionTextSearch.MoveIndexClick(Sender: TObject);
+var Folder, Target: string;
+begin
+  if Assigned(FMoveWorker) then
+  begin
+    FMoveWorker.Terminate;
+    FMove.Enabled := False;
+    FProgress.Caption := 'Отменяем перенос индекса…';
+    Exit;
+  end;
+  if Assigned(FWorker) or Assigned(FQueryWorker) or not TFile.Exists(FIndexPath) then Exit;
+  Folder := ExtractFileDir(FIndexPath);
+  if not SelectIndexFolder(Self,Folder) then Exit;
+  Target := TPath.Combine(Folder,ExtractFileName(FIndexPath));
+  if SameFileName(FIndexPath,Target) then Exit;
+  if TFile.Exists(Target) then
+  begin
+    FProgress.Caption := 'В папке назначения уже есть индекс этой коллекции.';
+    Exit;
+  end;
+  FMoveWorker := TMoveThread.Create(FIndexPath,Target);
+  FProgress.Caption := 'Копируем индекс…';
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.CheckMove;
+var Worker: TMoveThread; Source: string;
+begin
+  if not Assigned(FMoveWorker) then Exit;
+  if not FMoveWorker.Finished then
+  begin
+    if not FMoveWorker.IsCanceled then
+      FProgress.Caption := Format('Копируем индекс · %d%%',[FMoveWorker.Percent]);
+    Exit;
+  end;
+  Worker := FMoveWorker;
+  FMoveWorker := nil;
+  try
+    if Worker.IsCanceled then FProgress.Caption := 'Перенос индекса отменён.'
+    else if Worker.ErrorMessage<>'' then FProgress.Caption := 'Перенос не выполнен. '+Worker.ErrorMessage
+    else
+    begin
+      Source := FIndexPath;
+      try
+        if not Winapi.Windows.MoveFile(PChar(Worker.StagedFile),PChar(Worker.TargetFile)) then RaiseLastOSError;
+        try
+          SaveIndexFolder(ExtractFileDir(Worker.TargetFile));
+        except
+          DeleteIndexFiles(Worker.TargetFile);
+          raise;
+        end;
+        try
+          DeleteIndexFiles(Source);
+          FProgress.Caption := 'Индекс перенесён. Записанные результаты сохранены.';
+        except
+          on E: Exception do
+            FProgress.Caption := 'Новый путь сохранён. Освободите прежний файл вручную: '+Source;
+        end;
+      except on E: Exception do FProgress.Caption := 'Перенос не выполнен. '+E.Message; end;
+    end;
+  finally
+    Worker.Free;
+    RefreshStorage;
+    RefreshButtons;
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.CheckWorker(Sender: TObject);
+var Data: TCollectionTextProgress;
+begin
+  if Assigned(FCountWorker) and FCountWorker.Finished then
+  begin
+    FBookCount := FCountWorker.BookCount;
+    FreeAndNil(FCountWorker);
+    if Assigned(FSetupEstimate) then EstimateModeChanged(FSetupMode);
+  end;
+  CheckSearch;
+  CheckExcerpt;
+  CheckMove;
+  if not Assigned(FWorker) then Exit;
+  Data := FWorker.Progress;
+  if Data.Running then
+  begin
+    if Data.Examined>0 then ShowStorage(Data.IndexBytes,Data.FreeBytes);
+    if FPausing then FProgress.Caption := 'Приостанавливаю индексацию…'
+    else FProgress.Caption := Format('Проверено %d из %d · добавлено или обновлено %d · пропущено %d',
+      [Data.Examined, Max(Data.Total,Data.Examined), Data.Indexed, Data.Unavailable]);
+    RefreshButtons;
+    Exit;
+  end;
+  FreeAndNil(FWorker);
+  RefreshStorage;
+  FPausing := False;
+  FPaused := Data.Paused;
+  if FPaused then
+  begin
+    if Data.ErrorMessage<>'' then FProgress.Caption := Data.ErrorMessage
+    else FProgress.Caption := Format('На паузе. Проверено %d из %d.',
+      [Data.Examined,Max(Data.Total,Data.Examined)]);
+  end
+  else if Data.ErrorMessage <> '' then
+    FProgress.Caption := 'Не удалось обновить индекс. ' + Data.ErrorMessage
+  else
+    FProgress.Caption := Format('Проверено %d · обновлено %d · пропущено %d.',
+      [Data.Examined,Data.Indexed,Data.Unavailable]);
+  FProgress.Hint := Data.SampleWarning;
+  FProgress.ShowHint := Data.SampleWarning <> '';
+  if (FPendingQuery<>'') and (Data.ErrorMessage='') and not FPaused then
+  begin
+    if FPendingQuery=Trim(FPhrase.Text) then
+    begin
+      FQuery := FPendingQuery;
+      FPageStarts := [0];
+      ReadPage(0);
+    end;
+    FPendingQuery := '';
+  end;
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.StartIndex;
+begin
+  if Assigned(FWorker) or Assigned(FMoveWorker) then Exit;
+  FPaused := False;
+  FProgress.Hint := '';
+  FProgress.Caption := 'Подготовка списка книг…';
+  FWorker := TCollectionTextWorker.Create(FCollection,FIndexPath,FLayout);
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.IndexClick(Sender: TObject);
+begin
+  if Assigned(FWorker) then
+  begin
+    FWorker.Terminate;
+    FPausing := True;
+    FProgress.Caption := 'Приостанавливаю индексацию…';
+    RefreshButtons;
+  end
+  else if TFile.Exists(FIndexPath) or ConfirmCreateIndex then StartIndex;
+end;
+
+procedure TfrmCollectionTextSearch.CloseClick(Sender: TObject);
+begin
+  Hide;
+end;
+
+procedure TfrmCollectionTextSearch.ResetIndex;
+begin
+  DeleteIndexFiles(FIndexPath);
+  FMatches.Items.Clear;
+  FResults := nil;
+  FPageAfter := False;
+  FPageIndex := 0;
+  FPageStarts := nil;
+  FPaused := False;
+  FPendingQuery := '';
+  FProgress.Hint := '';
+  FResultStatus.Caption := '';
+end;
+
+procedure TfrmCollectionTextSearch.RebuildClick(Sender: TObject);
+begin
+  if Assigned(FWorker) or Assigned(FQueryWorker) or Assigned(FMoveWorker) then Exit;
+  FLayout := ctlTerms;
+  if not ConfirmCreateIndex(True) then Exit;
+  try
+    ResetIndex;
+    StartIndex;
+  except on E: Exception do
+    FProgress.Caption := 'Не удалось перестроить индекс. ' + E.Message;
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.DeleteClick(Sender: TObject);
+begin
+  if Assigned(FWorker) or Assigned(FQueryWorker) or Assigned(FMoveWorker) then Exit;
+  if MessageDlg('Удалить индекс этой коллекции и освободить место? Книги и каталог сохранятся.',
+    mtConfirmation,[mbYes,mbNo],0)<>mrYes then Exit;
+  try
+    ResetIndex;
+    FProgress.Caption := 'Индекс удалён. При создании можно выбрать другую папку.';
+  except on E: Exception do
+    FProgress.Caption := 'Не удалось удалить индекс. ' + E.Message;
+  end;
+  RefreshStorage;
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.SearchClick(Sender: TObject);
+var Query: string;
+begin
+  if Assigned(FQueryWorker) then
+  begin
+    FQueryWorker.Terminate;
+    FCancellingSearch := True;
+    FResultStatus.Caption := 'Отменяю поиск…';
+    RefreshButtons;
+    Exit;
+  end;
+  Query := Trim(FPhrase.Text);
+  if Query='' then Exit;
+  if not TFile.Exists(FIndexPath) then
+  begin
+    if not Assigned(FWorker) and ConfirmCreateIndex then
+    begin
+      FPendingQuery := Query;
+      StartIndex;
+    end;
+    Exit;
+  end;
+  FPendingQuery := '';
+  FQuery := Query;
+  FPageStarts := [0];
+  ReadPage(0);
+end;
+
+procedure TfrmCollectionTextSearch.ChangePage(Sender: TObject);
+begin
+  if Sender = FPrevious then ReadPage(FPageIndex-1)
+  else
+  begin
+    SetLength(FPageStarts,FPageIndex+2);
+    FPageStarts[FPageIndex+1] := FNextOffset;
+    ReadPage(FPageIndex+1);
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.PhraseKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_RETURN) and FSearch.Enabled then
+  begin
+    Key:=0;
+    SearchClick(Sender);
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.ReadPage(Page: Integer);
+begin
+  if Assigned(FQueryWorker) or (Page<0) or (Page>=Length(FPageStarts)) then Exit;
+  if Assigned(FExcerptWorker) then FExcerptWorker.Terminate;
+  FPageIndex := Page;
+  FPageAfter := False;
+  FResults := nil;
+  FMatches.Items.Clear;
+  if FQuery='' then FResultStatus.Caption := ''
+  else
+  begin
+    FResultStatus.Caption := 'Поиск в индексе…';
+    FQueryWorker := TSearchThread.Create(FCollection,FIndexPath,FQuery,FPageStarts[Page]);
+  end;
+  RefreshButtons;
+end;
+
+procedure TfrmCollectionTextSearch.CheckExcerpt;
+var Item: TListItem; ID: Integer;
+begin
+  Item := FMatches.Selected;
+  ID := -1;
+  if Assigned(Item) and (Item.Index>=0) and (Item.Index<Length(FResults)) then ID := Item.Index;
+  if Assigned(FExcerptWorker) then
+  begin
+    if not FExcerptWorker.Finished then
+    begin
+      if (ID<0) or (FResults[ID].BookID<>FExcerptWorker.Hit.BookID) then FExcerptWorker.Terminate;
+      Exit;
+    end;
+    if not FExcerptWorker.Canceled and (FQuery=FExcerptWorker.Phrase) then
+      for var I := 0 to High(FResults) do
+        if (FResults[I].BookID=FExcerptWorker.Hit.BookID) and
+          (FResults[I].SourceRevision=FExcerptWorker.Hit.SourceRevision) then
+        begin
+          FResults[I] := FExcerptWorker.Hit;
+          FMatches.Items[I].SubItems[0] := FResults[I].Snippet;
+          Break;
+        end;
+    FreeAndNil(FExcerptWorker);
+  end;
+  if (ID>=0) and FResults[ID].NeedsSnippet then
+  begin
+    Item.SubItems[0] := 'Загрузка отрывка…';
+    FExcerptWorker := TExcerptThread.Create(FCollection,FQuery,FResults[ID]);
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.CheckSearch;
+var
+  Worker: TSearchThread;
+  Item: TListItem;
+begin
+  if not Assigned(FQueryWorker) then Exit;
+  if not FQueryWorker.Finished then
+  begin
+    if FQueryWorker.VerifyingPhrases and not FCancellingSearch then
+      FResultStatus.Caption := Format('Проверяем фразу в книгах · проверено %d',[FQueryWorker.Checked]);
+    Exit;
+  end;
+  Worker := FQueryWorker;
+  FQueryWorker := nil;
+  try
+    if FCancellingSearch then FResultStatus.Caption := 'Поиск отменён.'
+    else if Worker.ErrorMessage<>'' then FResultStatus.Caption := 'Поиск не выполнен. ' + Worker.ErrorMessage
+    else
+    begin
+      FPageAfter := Worker.HasMore;
+      FNextOffset := Worker.NextCursor;
+      SetLength(FResults,Length(Worker.Rows));
+      FMatches.Items.BeginUpdate;
+      try
+        for var I := 0 to High(Worker.Rows) do
+        begin
+          FResults[I] := Worker.Rows[I].Hit;
+          Item := FMatches.Items.Add;
+          Item.Caption := Worker.Rows[I].Title;
+          Item.SubItems.Add(FResults[I].Snippet);
+        end;
+      finally
+        FMatches.Items.EndUpdate;
+      end;
+      if Length(FResults)=0 then
+      begin
+        if FPageAfter then FResultStatus.Caption := 'Здесь совпадений нет. Нажмите «Дальше», чтобы продолжить поиск.'
+        else FResultStatus.Caption := 'Совпадений нет.';
+      end
+      else
+      begin
+        FResultStatus.Caption := 'Страница ' + IntToStr(FPageIndex + 1);
+        if FResults[0].NeedsSnippet then FResultStatus.Caption :=
+          FResultStatus.Caption + ' · Выберите книгу, чтобы увидеть отрывок';
+      end;
+    end;
+  finally
+    Worker.Free;
+    FCancellingSearch := False;
+    RefreshButtons;
+  end;
+end;
+
+procedure TfrmCollectionTextSearch.OpenClick(Sender: TObject);
+var Item: TListItem;
+begin
+  Item := FMatches.Selected;
+  if Assigned(FOnOpenHit) and Assigned(Item) and (Item.Index<Length(FResults)) then
+    FOnOpenHit(FCollection,FResults[Item.Index],FQuery);
+end;
+
+procedure TfrmCollectionTextSearch.ResultsChanged(Sender: TObject; Item: TListItem; Change: TItemChange);
+begin
+  FOpen.Enabled := Assigned(FMatches.Selected);
+end;
+
+procedure TfrmCollectionTextSearch.RefreshButtons;
+var HasIndex, Idle: Boolean;
+begin
+  HasIndex := TFile.Exists(FIndexPath);
+  Idle := not Assigned(FWorker) and not Assigned(FQueryWorker) and not Assigned(FMoveWorker);
+  FSearch.Enabled := not FCancellingSearch and not Assigned(FMoveWorker) and (HasIndex or not Assigned(FWorker));
+  if Assigned(FQueryWorker) then FSearch.Caption := 'Отменить'
+  else FSearch.Caption := 'Найти';
+  FRebuild.Enabled := HasIndex and Idle;
+  FDelete.Enabled := HasIndex and Idle;
+  if Assigned(FMoveWorker) then
+  begin
+    FMove.Caption := 'Отменить перенос';
+    FMove.Enabled := not FMoveWorker.IsCanceled;
+  end
+  else
+  begin
+    FMove.Caption := 'Перенести индекс…';
+    FMove.Enabled := HasIndex and Idle;
+  end;
+  FPrevious.Enabled := HasIndex and not Assigned(FQueryWorker) and not Assigned(FMoveWorker) and (FPageIndex>0);
+  FNext.Enabled := HasIndex and not Assigned(FQueryWorker) and not Assigned(FMoveWorker) and FPageAfter;
+  FOpen.Enabled := Assigned(FMatches.Selected);
+  FIndex.Enabled := not FPausing and not Assigned(FMoveWorker);
+  if Assigned(FWorker) then FIndex.Caption := 'Пауза'
+  else if FPaused and HasIndex then FIndex.Caption := 'Продолжить'
+  else if HasIndex then FIndex.Caption := 'Обновить индекс'
+  else FIndex.Caption := 'Создать индекс';
+end;
+
+end.

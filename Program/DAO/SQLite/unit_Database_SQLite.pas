@@ -293,6 +293,8 @@ type
     function FindOrCreateSeries(const Title: string): Integer; overload;
     procedure SetSeriesTitle(const SeriesID: Integer; const NewSeriesTitle: string; KeepPreviousTitle: Boolean = False);
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
+    procedure MergePublisherSeries(const OldIDs: TArray<Integer>; TargetID: Integer;
+      const Title: string; const CheckCanceled: TProc);
 
     procedure SetProperty(const PropID: TPropertyID; const Value: Variant); virtual;
     function GetProperty(const PropID: TPropertyID): Variant; override;
@@ -672,6 +674,10 @@ begin
   FDatabase.ExecSQL(
     'CREATE INDEX IF NOT EXISTS IXPublisherSeries_SearchTitle ' +
     'ON PublisherSeries (SearchSeriesTitle)');
+  FDatabase.ExecSQL('CREATE TABLE IF NOT EXISTS PublisherSeriesCatalogAliases (' +
+    'Title TEXT NOT NULL PRIMARY KEY COLLATE MHL_SYSTEM_NOCASE, SeriesID INTEGER NOT NULL)');
+  FDatabase.ExecSQL('CREATE INDEX IF NOT EXISTS IXPublisherSeriesCatalogAliases_SeriesID ' +
+    'ON PublisherSeriesCatalogAliases(SeriesID)');
   FDatabase.ExecSQL(
     'CREATE TABLE IF NOT EXISTS PublisherSeries_List (' +
     'BookID INTEGER NOT NULL, SeriesID INTEGER NOT NULL, ' +
@@ -687,13 +693,14 @@ begin
     'CREATE TRIGGER IF NOT EXISTS TRBooks_BD_PublisherSeriesIndex ' +
     'BEFORE DELETE ON Books BEGIN ' +
     'DELETE FROM PublisherSeries_Index WHERE BookID = OLD.BookID; END');
-  FDatabase.ExecSQL(
-    'CREATE TRIGGER IF NOT EXISTS TRBooks_BD_PublisherSeries ' +
+  EnsureTrigger('TRBooks_BD_PublisherSeries',
+    'CREATE TRIGGER TRBooks_BD_PublisherSeries ' +
     'BEFORE DELETE ON Books BEGIN ' +
     'DELETE FROM PublisherSeries WHERE SeriesID IN (' +
     'SELECT SeriesID FROM PublisherSeries_List WHERE BookID = OLD.BookID) ' +
     'AND NOT EXISTS (SELECT 1 FROM PublisherSeries_List sl ' +
-    'WHERE sl.SeriesID = PublisherSeries.SeriesID AND sl.BookID <> OLD.BookID); ' +
+    'WHERE sl.SeriesID = PublisherSeries.SeriesID AND sl.BookID <> OLD.BookID) ' +
+    'AND NOT EXISTS (SELECT 1 FROM PublisherSeriesCatalogAliases a WHERE a.SeriesID = PublisherSeries.SeriesID); ' +
     'DELETE FROM PublisherSeries_List WHERE BookID = OLD.BookID; END');
 end;
 
@@ -3491,6 +3498,40 @@ begin
   end;
 end;
 
+procedure TBookCollection_SQLite.MergePublisherSeries(const OldIDs: TArray<Integer>; TargetID: Integer;
+  const Title: string; const CheckCanceled: TProc);
+const
+  RememberTitle = 'INSERT INTO PublisherSeriesCatalogAliases(Title, SeriesID) ' +
+    'SELECT SeriesTitle, ? FROM PublisherSeries WHERE SeriesID=? ' +
+    'ON CONFLICT(Title) DO UPDATE SET SeriesID=excluded.SeriesID';
+begin
+  if not InBulkOperation or (Length(OldIDs)=0) or (TargetID<=0) or (Title.Trim='') then
+    raise EInvalidOperation.Create('Для объединения книжных серий нужен действующий план изменений.');
+  if (FDatabase.QuerySingleInt('SELECT COUNT(*) FROM PublisherSeries WHERE SeriesID=?',[TargetID])<>1) or
+    (FDatabase.QuerySingleInt('SELECT COUNT(*) FROM PublisherSeries WHERE SeriesID IN ('+
+      SQLIntegerIDs(OldIDs)+') AND SeriesID<>?',[TargetID])<>Length(OldIDs)) then
+    raise EInvalidOperation.Create('Выбранные книжные серии изменились. Повторите объединение.');
+  for var OldID in OldIDs do
+  begin
+    if Assigned(CheckCanceled) then CheckCanceled();
+    FDatabase.ExecSQL(RememberTitle,[TargetID,OldID]);
+    FDatabase.ExecSQL('UPDATE PublisherSeriesCatalogAliases SET SeriesID=? WHERE SeriesID=?',[TargetID,OldID]);
+    FDatabase.ExecSQL('INSERT INTO PublisherSeries_List (BookID, SeriesID, SeqNumber, OrdNum) ' +
+      'SELECT BookID, ?, SeqNumber, OrdNum FROM PublisherSeries_List WHERE SeriesID=? ' +
+      'ON CONFLICT(BookID,SeriesID) DO UPDATE SET SeqNumber=excluded.SeqNumber ' +
+      'WHERE PublisherSeries_List.SeqNumber=0 AND excluded.SeqNumber<>0',[TargetID,OldID]);
+    FDatabase.ExecSQL('DELETE FROM PublisherSeries_List WHERE SeriesID=?',[OldID]);
+    FDatabase.ExecSQL('DELETE FROM PublisherSeries WHERE SeriesID=?',[OldID]);
+  end;
+  // A former spelling stays resolvable when the book files are indexed again.
+  if FDatabase.QuerySingleString('SELECT SeriesTitle FROM PublisherSeries WHERE SeriesID=?',[TargetID])<>Title then
+  begin
+    FDatabase.ExecSQL(RememberTitle,[TargetID,TargetID]);
+    FDatabase.ExecSQL('UPDATE PublisherSeries SET SeriesTitle=?,SearchSeriesTitle=MHL_UPPER(?) WHERE SeriesID=?',
+      [Title,Title,TargetID]);
+  end;
+end;
+
 procedure TBookCollection_SQLite.SetBookPublisherSeries(
   const BookKey: TBookKey; const Series: TBookSeries);
 begin
@@ -3518,6 +3559,8 @@ procedure TBookCollection_SQLite.InternalSetBookPublisherSeries(
   const Publisher: string; const ExpectedBook: PBookRecord);
 var
   Item: TBookSeriesData;
+  NumberQuery: TSQLiteQuery;
+  MergedNumbers: TArray<TPair<Integer,Integer>>;
   Title: string;
   SeriesID, Number, Position: Integer;
 begin
@@ -3555,6 +3598,21 @@ begin
            ExpectedBook^.Size]) <> 1) then
         raise Exception.Create('Книга или папка коллекции изменились во время чтения FB2. Метаданные не сохранены.');
     end;
+    // Keep the chosen number if automatic indexing finds an earlier spelling.
+    if (Length(Series)>0) and (SourceKey<>MANUAL_PUBLISHER_SERIES_KEY) then
+    begin
+      NumberQuery:=FDatabase.NewQuery('SELECT p.SeriesID,p.SeqNumber FROM PublisherSeries_List p ' +
+        'WHERE p.BookID=? AND p.SeqNumber<>0 AND EXISTS (SELECT 1 FROM PublisherSeriesCatalogAliases a ' +
+        'WHERE a.SeriesID=p.SeriesID)',[BookKey.BookID]);
+      try
+        NumberQuery.Open;
+        while not NumberQuery.Eof do
+        begin
+          MergedNumbers:=MergedNumbers+[TPair<Integer,Integer>.Create(NumberQuery.FieldAsInt(0),NumberQuery.FieldAsInt(1))];
+          NumberQuery.Next;
+        end;
+      finally NumberQuery.Free; end;
+    end;
     FDatabase.ExecSQL('DELETE FROM PublisherSeries_List WHERE BookID = ?',
       [BookKey.BookID]);
     Position := 0;
@@ -3562,16 +3620,28 @@ begin
     begin
       Title := Trim(Item.SeriesTitle);
       if Title = '' then Continue;
-      FDatabase.ExecSQL(
-        'INSERT OR IGNORE INTO PublisherSeries (SeriesTitle, SearchSeriesTitle) ' +
-        'VALUES (?, MHL_UPPER(?))', [Title, Title]);
       SeriesID := FDatabase.QuerySingleInt(
-        'SELECT SeriesID FROM PublisherSeries WHERE SeriesTitle = ?', [Title]);
+        'SELECT a.SeriesID FROM PublisherSeriesCatalogAliases a JOIN PublisherSeries p USING(SeriesID) ' +
+        'WHERE a.Title=?',[Title]);
+      if SeriesID=0 then
+      begin
+        FDatabase.ExecSQL('INSERT OR IGNORE INTO PublisherSeries (SeriesTitle, SearchSeriesTitle) ' +
+          'VALUES (?, MHL_UPPER(?))',[Title,Title]);
+        SeriesID:=FDatabase.QuerySingleInt('SELECT SeriesID FROM PublisherSeries WHERE SeriesTitle=?',[Title]);
+      end;
       Number := Item.SeqNumber;
       if Number < 0 then Number := 0;
+      for var Pair in MergedNumbers do
+        if Pair.Key=SeriesID then
+        begin
+          Number:=Pair.Value;
+          Break;
+        end;
       FDatabase.ExecSQL(
-        'INSERT OR IGNORE INTO PublisherSeries_List ' +
-        '(BookID, SeriesID, SeqNumber, OrdNum) VALUES (?, ?, ?, ?)',
+        'INSERT INTO PublisherSeries_List (BookID, SeriesID, SeqNumber, OrdNum) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(BookID,SeriesID) DO UPDATE SET SeqNumber=excluded.SeqNumber ' +
+        'WHERE PublisherSeries_List.SeqNumber=0 AND excluded.SeqNumber<>0 AND EXISTS ' +
+        '(SELECT 1 FROM PublisherSeriesCatalogAliases WHERE SeriesID=excluded.SeriesID)',
         [BookKey.BookID, SeriesID, Number, Position]);
       Inc(Position);
     end;
@@ -4962,8 +5032,9 @@ end;
 procedure TBookCollection_SQLite.TruncateTablesBeforeImport;
 const
   SQL_TRUNCATE = 'DROP TABLE %s';
-  TABLE_NAMES: array [0 .. 8] of string = (
-    'PublisherSeries_Index', 'PublisherSeries_List', 'PublisherSeries', 'Series_List', 'Author_List',
+  TABLE_NAMES: array [0 .. 9] of string = (
+    'PublisherSeries_Index', 'PublisherSeries_List', 'PublisherSeriesCatalogAliases',
+    'PublisherSeries', 'Series_List', 'Author_List',
     'Genre_List', 'Books', 'Authors', 'Series'
   );
 var

@@ -7,6 +7,7 @@ const READER_LOOKUP_MAX_LENGTH = 512;
 type TReaderLookupTarget = (rltDictionary, rltGoogle, rltYandex);
 
 function ReaderLookupText(const Value: string): string;
+function EncodeReaderLookup(const Value: string): string;
 function ReaderLookupURL(const Value: string; Target: TReaderLookupTarget): string;
 function FindReaderDictionary(const ConfiguredPath: string): string;
 
@@ -29,15 +30,22 @@ begin
     end;
 end;
 
-function ReaderLookupURL(const Value: string; Target: TReaderLookupTarget): string;
-var Text, Encoded: string; B: Byte;
+function EncodeReaderLookup(const Value: string): string;
+var Text: string; B: Byte;
 begin
-  Result:=''; Text:=ReaderLookupText(Value); if Text='' then Exit;
-  Encoded:='';
+  Result:=''; Text:=ReaderLookupText(Value);
   for B in TEncoding.UTF8.GetBytes(Text) do
     if (B in [Ord('A')..Ord('Z'),Ord('a')..Ord('z'),Ord('0')..Ord('9')]) or
-      (B in [Ord('-'),Ord('_'),Ord('.'),Ord('~')]) then Encoded:=Encoded+Char(B)
-    else Encoded:=Encoded+'%'+IntToHex(B,2);
+      (B in [Ord('-'),Ord('_'),Ord('.'),Ord('~')]) then Result:=Result+Char(B)
+    else Result:=Result+'%'+IntToHex(B,2);
+end;
+
+function ReaderLookupURL(const Value: string; Target: TReaderLookupTarget): string;
+var Encoded: string;
+begin
+  Result := '';
+  Encoded := EncodeReaderLookup(Value);
+  if Encoded='' then Exit;
   // Both GoldenDict variants accept this URI as a single positional argument.
   // Encoding the path also keeps words such as --help from becoming options.
   case Target of

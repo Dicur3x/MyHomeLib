@@ -28,6 +28,9 @@ DROP TABLE IF EXISTS PublisherSeries_Index;
 DROP TABLE IF EXISTS PublisherSeries_List;
 --@@
 
+DROP TABLE IF EXISTS PublisherSeriesCatalogAliases;
+--@@
+
 DROP TABLE IF EXISTS PublisherSeries;
 --@@
 

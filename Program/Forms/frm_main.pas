@@ -47,6 +47,8 @@ uses
   frm_ProgramUpdate,
   frm_MCPSetup,
   frm_OPDS,
+  frm_CollectionTextSearch, unit_CollectionTextIndex, unit_CollectionTextWorker,
+  frm_LiveFolders, unit_LiveFolders,
   unit_Interfaces, unit_StartupCatalog, unit_BookViewSessions,
   unit_BookDeletionOperation, unit_BookDeletionDialog, unit_BookDeletionSelection,
   unit_LibrarySourceID, unit_BookDeletionReferences,
@@ -784,7 +786,7 @@ type
     procedure StartupPaint(var Message: TWMPaint); message WM_PAINT;
     procedure ResumeBookSave(var Message: TMessage); message WM_RESUME_BOOK_SAVE;
     procedure OpenCatalogueReader(const Resolved, Snapshot: TBookRecord;
-      const LibraryNamespace: string; RequirePersonal: Boolean);
+      const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string = '');
     procedure RunCatalogueReader(const Request: TReaderSessionRequest; const Snapshot: TBookRecord;
       const LibraryNamespace: string);
     procedure SavePendingCatalogueReader(Persist: Boolean);
@@ -838,6 +840,13 @@ type
     procedure WMSettingChange(var Message: TMessage); message WM_SETTINGCHANGE;
     procedure WMApplicationTheme(var Message: TMessage); message WM_MHL_APP_THEME;
     procedure ShowOPDS(Sender: TObject);
+    procedure ShowCollectionTextSearch(Sender: TObject);
+    procedure ShowLiveFolders(Sender: TObject);
+    procedure LiveFolderTick(Sender: TObject);
+    procedure StartLiveFolders;
+    function LiveFolderCanChange(const Watch: TLiveFolderWatch): Boolean;
+    procedure OpenCollectionTextHit(const Collection: TCollectionInfo;
+      const Hit: TCollectionTextHit; const Phrase: string);
 
     function IsSelectedBookNode(Node: PVirtualNode; Data: PBookRecord): Boolean;
     procedure RemoveSelectedBooks(const OnlyFiles: Boolean);
@@ -932,7 +941,8 @@ type
     function ConfirmMissingBookRelink(const FileName: string): Boolean;
     procedure RefreshRelinkedBook(const Before, After: TBookRecord);
     procedure ReadPreparedBook(const BookRecord: TBookRecord; UseBuiltin: Boolean; ChooseReader: Boolean = False; ForceChoice: Boolean = False;
-      const ReaderPathOverride: string = ''; KeepKindlePreparation: Boolean = False; FromNotes: Boolean = False);
+      const ReaderPathOverride: string = ''; KeepKindlePreparation: Boolean = False; FromNotes: Boolean = False;
+      const InitialSearch: string = '');
     procedure OnSelectBookHandler(MoveForward: Boolean);
     procedure OnSelectMetadataBookHandler(MoveForward: Boolean);
     procedure SelectAdjacentBook(MoveForward, ForMetadataEdit: Boolean);
@@ -1091,6 +1101,10 @@ type
     FCompressionOfferAction: TAction;
     FCompressionOfferLayout: Boolean;
     FExplorerImportTimer: TTimer;
+    FLiveFolderTimer: TTimer;
+    FLiveFolders: TLiveFolderMonitor;
+    FCloseAfterLiveFolders: Boolean;
+    FLiveFolderRefreshID, FLiveFolderChangedFiles: Integer;
     FExplorerImportFiles: TArray<string>;
     FCloseAfterBookDeletion, FBookDeletionNeedsRecovery: Boolean;
     FBookDeleteCaption, FBookDeleteHint: string;
@@ -1178,8 +1192,8 @@ type
     FSearchFavoriteCheck, FFavoriteListCheck: TCheckBox;
     FFavoriteAuthorHeart, FFavoriteNewButton, FFavoriteMenuButton: TButton;
     FFavoriteMenu: TPopupMenu;
-    FBookSearchURL: string;
-    FAuthorSearchURLs: TArray<string>;
+    FBookSearchURLs: TArray<string>;
+    FAuthorSearchURLs: TArray<TArray<string>>;
     FFavoriteToggleMenu, FFavoriteNewMenu, FFavoriteViewedMenu, FFavoriteStopMenu, FFavoriteContextMenu: TMenuItem;
     FFavoriteBookMenu: TMenuItem;
     FFavoriteBookAuthors: TBookAuthors;
@@ -1403,7 +1417,7 @@ uses
   unit_MHL_strings,
   unit_Settings,
   unit_BookDeletionBinding, unit_Readers, unit_ReaderCache, unit_ReaderSessionRunner, unit_ProgramUpdatePaths, unit_ReaderFormats, unit_ReaderOffice, unit_ReaderLaunch, unit_BookMetadataCache,
-  unit_ReaderDocument, unit_ReaderNoteBooks, unit_BookConversion, unit_ReaderLookup,
+  unit_ReaderDocument, unit_ReaderNoteBooks, unit_BookConversion, unit_ReaderLookup, unit_WebSearchSites,
   frm_BuiltinReader, frm_StoryReader, frm_AuthorFavorites,
   dm_user,
   unit_Import,
@@ -2829,11 +2843,13 @@ begin
     begin
       tvAuthors.TreeOptions.SelectionOptions:=tvAuthors.TreeOptions.SelectionOptions-[toMultiSelect];
       tvSeries.TreeOptions.SelectionOptions:=tvSeries.TreeOptions.SelectionOptions-[toMultiSelect];
+      FPublisher.SeriesTree.TreeOptions.SelectionOptions:=FPublisher.SeriesTree.TreeOptions.SelectionOptions-[toMultiSelect];
     end
     else
     begin
       tvAuthors.TreeOptions.SelectionOptions:=tvAuthors.TreeOptions.SelectionOptions+[toMultiSelect];
       tvSeries.TreeOptions.SelectionOptions:=tvSeries.TreeOptions.SelectionOptions+[toMultiSelect];
+      FPublisher.SeriesTree.TreeOptions.SelectionOptions:=FPublisher.SeriesTree.TreeOptions.SelectionOptions+[toMultiSelect];
     end;
     IsFB2 := isFB2Collection(CollectionType);
     IsNonFB2 := isNonFB2Collection(CollectionType);
@@ -4813,6 +4829,139 @@ begin
   FOPDSForm.BringToFront;
 end;
 
+procedure TfrmMain.ShowCollectionTextSearch(Sender: TObject);
+var
+  Collection: TCollectionInfo;
+  Form: TfrmCollectionTextSearch;
+begin
+  if not Assigned(FCollection) then Exit;
+  Collection := FSystemData.GetCollectionInfo(FCollection.CollectionID);
+  if isOnlineCollection(Collection.CollectionType) then
+  begin
+    MHLShowInfo('Полнотекстовый поиск доступен для локальных коллекций.');
+    Exit;
+  end;
+  for var I := 0 to ComponentCount-1 do
+    if (Components[I] is TfrmCollectionTextSearch) and
+      (TfrmCollectionTextSearch(Components[I]).Collection.ID=Collection.ID) then
+    begin
+      Form := TfrmCollectionTextSearch(Components[I]);
+      Form.Show;
+      Form.BringToFront;
+      Exit;
+    end;
+  Form := TfrmCollectionTextSearch.CreateForCollection(Self,Collection,
+    Settings.DataDir,OpenCollectionTextHit);
+  Form.Show;
+end;
+
+procedure TfrmMain.StartLiveFolders;
+begin
+  if Assigned(FLiveFolders) then Exit;
+  FLiveFolders := TLiveFolderMonitor.Create(LiveFolderStorePath(Settings.DataDir));
+  FLiveFolderTimer := TTimer.Create(Self);
+  FLiveFolderTimer.Interval := 600;
+  FLiveFolderTimer.OnTimer := LiveFolderTick;
+end;
+
+procedure TfrmMain.ShowLiveFolders(Sender: TObject);
+var Collection: TCollectionInfo; Dialog: TfrmLiveFolders;
+begin
+  if FStartupLoading or FFormBusy or not Assigned(FCollection) then Exit;
+  Collection := FSystemData.GetCollectionInfo(FCollection.CollectionID);
+  if not isLocalCollection(Collection.CollectionType) or IsPackedCollectionCatalog(Collection.DBFileName) then
+  begin
+    MHLShowInfo('Живые папки доступны для обычных локальных коллекций.');
+    Exit;
+  end;
+  if CompressionBlocksCatalogChange then Exit;
+  try
+    StartLiveFolders;
+    Dialog := TfrmLiveFolders.CreateForCollection(Self,Collection,FLiveFolders);
+    try
+      Dialog.ShowModal;
+    finally
+      Dialog.Free;
+    end;
+  except
+    on E: Exception do MHLShowWarning(E.Message);
+  end;
+end;
+
+function TfrmMain.LiveFolderCanChange(const Watch: TLiveFolderWatch): Boolean;
+var Collection: TCollectionInfo;
+begin
+  if FCloseAfterLiveFolders or FStartupLoading or FFormBusy or FBookListLoading or
+    FTransferActive or Assigned(FBookCompressionOperation) or FCompressionNeedsRecovery or
+    Assigned(FBookDeletionOperation) or FBookDeletionNeedsRecovery or
+    (Application.ModalLevel>0) or not Enabled then Exit(False);
+  try
+    Collection := FSystemData.GetCollectionInfo(Watch.CollectionID);
+    Result := LiveFolderMatches(Watch,Collection) and isLocalCollection(Collection.CollectionType) and
+      not CollectionTransferPending and not TLibraryUpdateJournal.HasPendingForCollection(
+        TPath.Combine(Settings.DataPath,'LibraryUpdateRecovery'), Watch.CollectionID);
+  except
+    on E: Exception do Result := False;
+  end;
+end;
+
+procedure TfrmMain.LiveFolderTick(Sender: TObject);
+var ChangedID, ChangedFiles: Integer; Check: TFunc<TLiveFolderWatch,Boolean>;
+begin
+  FLiveFolderTimer.Enabled := False;
+  try
+    Check := function(Watch: TLiveFolderWatch): Boolean begin Result := LiveFolderCanChange(Watch); end;
+    FLiveFolders.Tick(Check,ChangedID,ChangedFiles);
+    if FCloseAfterLiveFolders and not FLiveFolders.Mutating then
+    begin
+      PostMessage(Handle,WM_CLOSE,0,0);
+      Exit;
+    end;
+    if ChangedID>0 then
+    begin
+      NotifyFavoriteCatalogChanged([ChangedID]);
+      if Assigned(FCollection) and (FCollection.CollectionID=ChangedID) then
+      begin
+        FLiveFolderRefreshID := ChangedID;
+        Inc(FLiveFolderChangedFiles,ChangedFiles);
+      end;
+    end;
+    if (FLiveFolderRefreshID<>0) and not FFormBusy and not FStartupLoading and
+      not FBookListLoading and (Application.ModalLevel=0) then
+    begin
+      FStaleSelectors := FStaleSelectors+[AuthorsView,SeriesView];
+      RefreshBookMetadataViews(FLiveFolderRefreshID);
+      if FLiveFolderChangedFiles>0 then
+        StatusMessage := Format('Живые папки — добавлено или обновлено файлов: %d',[FLiveFolderChangedFiles]);
+      FLiveFolderRefreshID := 0;
+      FLiveFolderChangedFiles := 0;
+    end;
+  except
+    on E: Exception do LogDiagnosticError('live-folders',E);
+  end;
+  FLiveFolderTimer.Enabled := True;
+end;
+
+procedure TfrmMain.OpenCollectionTextHit(const Collection: TCollectionInfo;
+  const Hit: TCollectionTextHit; const Phrase: string);
+var Book: TBookRecord; Revision, SearchText: string; Catalog: IBookCollection; Key: TBookKey;
+begin
+  if not TryReadCollectionTextBook(Collection,Hit.BookID,Book) or
+    not TryCollectionTextRevision(Book,Revision) or (Revision<>Hit.SourceRevision) then
+  begin
+    MHLShowInfo('Файл книги изменился или недоступен. Обновите индекс и повторите поиск.');
+    Exit;
+  end;
+  Catalog := FSystemData.GetCollection(Collection.ID);
+  if not Assigned(Catalog) then Exit;
+  Key := Book.BookKey;
+  Catalog.GetBookRecord(Key,Book,False);
+  if not CatalogBookAvailable(Book) then Exit;
+  SearchText := Hit.MatchText;
+  if SearchText='' then SearchText:=Phrase;
+  ReadPreparedBook(Book,True,False,False,'',False,True,SearchText);
+end;
+
 procedure TfrmMain.InstallOPDSTls(Sender: TObject);
 begin
   RequestOptionalComponent('OPDSTls');
@@ -5200,6 +5349,11 @@ end;
 
 function TfrmMain.CompressionBlocksCatalogChange(IgnoreTransfer:Boolean): Boolean;
 begin
+  if Assigned(FLiveFolders) and FLiveFolders.Mutating then
+  begin
+    StatusMessage := 'Живые папки добавляют книги. Повторите действие после сохранения записей.';
+    Exit(True);
+  end;
   if not IgnoreTransfer and (FTransferActive or CollectionTransferPending) then
   begin
     Result:=True;
@@ -6061,6 +6215,17 @@ begin
   OPDSMenu:=TMenuItem.Create(Self); OPDSMenu.Name:='miOPDS';
   OPDSMenu.Caption:='Каталог для читалки (OPDS)…';
   OPDSMenu.OnClick:=ShowOPDS; Section.Add(OPDSMenu);
+  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miCollectionTextSearch';
+  FilterMenu.Caption:='Поиск по текстам книг…';
+  FilterMenu.OnClick:=ShowCollectionTextSearch; Section.Add(FilterMenu);
+  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miLiveFolders';
+  FilterMenu.Caption:='Живые папки…';
+  FilterMenu.OnClick:=ShowLiveFolders; miTools.Add(FilterMenu);
+  try
+    if FileExists(LiveFolderStorePath(Settings.DataDir)) then StartLiveFolders;
+  except
+    on E: Exception do LogDiagnosticError('live-folders',E);
+  end;
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miMCPSetup';
   FilterMenu.Caption:='Подключить ИИ-ассистента…'; FilterMenu.OnClick:=MCPSetupExecute;
   Section.Add(FilterMenu);
@@ -6592,6 +6757,15 @@ end;
 
 procedure TfrmMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
+  if Assigned(FLiveFolders) and FLiveFolders.Mutating then
+  begin
+    FCloseAfterLiveFolders := True;
+    FLiveFolders.Cancel;
+    CanClose := False;
+    Exit;
+  end;
+  FCloseAfterLiveFolders := False;
+  if Assigned(FLiveFolderTimer) then FLiveFolderTimer.Enabled := True;
   if FTransferActive then
   begin CanClose:=False; StatusMessage:='Остановите перенос и закройте его окно перед выходом.'; Exit; end;
   if Assigned(FBookCompressionOperation) then
@@ -6672,6 +6846,8 @@ end;
 procedure TfrmMain.FormDestroy(Sender: TObject);
 var I: Integer; Message: TMsg;
 begin
+  FreeAndNil(FLiveFolderTimer);
+  FreeAndNil(FLiveFolders);
   FreeAndNil(FTransferCleanupTimer);
   FreeAndNil(FTransferCleanup);
   FreeAndNil(FCompressionOffers);
@@ -8189,7 +8365,7 @@ begin
 end;
 
 procedure TfrmMain.OpenCatalogueReader(const Resolved, Snapshot: TBookRecord;
-  const LibraryNamespace: string; RequirePersonal: Boolean);
+  const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string);
 var Request: TReaderSessionRequest; Next: TBookRecord; Volume: TReaderCatalogueVolume;
 begin
   Volume:=Default(TReaderCatalogueVolume);
@@ -8208,7 +8384,7 @@ begin
   RegisterReaderNoteBook(ResolveReaderSettingsFile(Settings.DataDir),Snapshot,LibraryNamespace);
   Request:=CreateReaderSession(TPath.Combine(Settings.DataDir,'ReaderSessions'),Resolved,
     ReaderHistoryName(Snapshot,LibraryNamespace),ResolveReaderSettingsFile(Settings.DataDir),
-    RequirePersonal,'','',CatalogueRecentBooks(Snapshot.BookKey),@Volume);
+    RequirePersonal,'','',CatalogueRecentBooks(Snapshot.BookKey),@Volume,InitialSearch);
   try
     if ComponentNeedsRepair(Settings.AppPath,'HomeLibReader') then
     begin
@@ -8573,7 +8749,7 @@ begin
 end;
 
 procedure TfrmMain.ReadPreparedBook(const BookRecord: TBookRecord; UseBuiltin, ChooseReader, ForceChoice: Boolean;
-  const ReaderPathOverride: string; KeepKindlePreparation, FromNotes: Boolean);
+  const ReaderPathOverride: string; KeepKindlePreparation, FromNotes: Boolean; const InitialSearch: string);
 var
   BookFileName: string;
   BookFormat: TBookFormat;
@@ -8636,7 +8812,7 @@ begin
 
   if UseBuiltin then
   begin
-    OpenCatalogueReader(ReaderBook,Snapshot,ReaderNamespace,RequirePersonalProgress);
+    OpenCatalogueReader(ReaderBook,Snapshot,ReaderNamespace,RequirePersonalProgress,InitialSearch);
     Exit;
   end;
 
@@ -10320,12 +10496,16 @@ var Mode: TBookIteratorMode; Kind: TCatalogNameKind; Dialog: TfrmCatalogNameMerg
 begin
   if not Assigned(FCollection) or IsOnline or FFormBusy or FBookListLoading or
     Assigned(FBookDeletionOperation) or FBookDeletionNeedsRecovery then Exit;
-  if not (ActiveView in [AuthorsView,SeriesView]) then Exit;
+  if not (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]) then Exit;
   if CollectionTransferPending then begin ShowCollectionTransfer(Sender); Exit; end;
   if CompressionBlocksCatalogChange then Exit;
   var Selection:=SelectedDeletionSelectors(Mode);
   if Length(Selection)<2 then Exit;
-  if Mode=bmByAuthor then Kind:=cnAuthors else Kind:=cnSeries;
+  case Mode of
+    bmByAuthor: Kind:=cnAuthors;
+    bmBySeries: Kind:=cnSeries;
+    bmByPublisherSeries: Kind:=cnPublisherSeries;
+  else Exit; end;
   SetLength(IDs,Length(Selection));
   for var I:=0 to High(IDs) do IDs[I]:=Selection[I].ID;
   CID:=FCollection.CollectionID;
@@ -10354,10 +10534,16 @@ begin
     end;
     NotifyFavoriteCatalogChanged([CID]);
   end
-  else
+  else if Kind=cnSeries then
   begin
     FLastSeriesID:=Target;
     Include(FStaleSelectors,SeriesView);
+  end
+  else
+  begin
+    FLastPublisherSeriesID:=Target;
+    FPublisher.SearchTimer.Enabled:=False;
+    SetTextNoChange(FPublisher.Search,'');
   end;
   RefreshBookMetadataViews(CID);
   UpdateFavoriteControls;
@@ -12356,26 +12542,30 @@ begin
 end;
 
 procedure TfrmMain.BookWebSearchClick(Sender: TObject);
-var URL: string; Item: TMenuItem;
+var URLs: TArray<string>; Item: TMenuItem; Failed: Boolean;
 begin
-  if Sender = pmiSearchBookOnline then URL := FBookSearchURL
+  if Sender = pmiSearchBookOnline then URLs := FBookSearchURLs
   else
   begin
     if not (Sender is TMenuItem) then Exit;
     Item:=TMenuItem(Sender);
     if (Item<>pmiSearchAuthorOnline) and (Item.Parent<>pmiSearchAuthorOnline) then Exit;
     if (Item.Tag<0) or (Item.Tag>=Length(FAuthorSearchURLs)) then Exit;
-    URL:=FAuthorSearchURLs[Item.Tag];
+    URLs:=FAuthorSearchURLs[Item.Tag];
   end;
-  if (URL <> '') and (SimpleShellExecute(Handle, URL) <= 32) then
-    MHLShowError('Не удалось открыть браузер.');
+  Failed := False;
+  for var URL in URLs do
+    if SimpleShellExecute(Handle,URL)<=32 then Failed := True;
+  if Failed then MHLShowError('Не удалось открыть один или несколько сайтов в браузере.');
 end;
 
 procedure TfrmMain.BookMenuPopup(Sender: TObject);
 var Tree: TBookTree; Node: PVirtualNode; Book: PBookRecord; Location: TPoint;
   Seen: TDictionary<string,Boolean>; Item: TMenuItem; Key: string; Count: Integer;
-  AuthorName, FirstAuthor, SearchURL, Title: string; SearchTarget: TReaderLookupTarget;
+  AuthorName, FirstAuthor, Title: string; SearchTarget: TReaderLookupTarget;
   AuthorNames: TArray<string>;
+  SearchURLs: TArray<string>;
+  WebSites: TWebSearchSites;
 
   function IsFavorite(const Author: TAuthorData): Boolean;
   begin
@@ -12384,7 +12574,7 @@ var Tree: TBookTree; Node: PVirtualNode; Book: PBookRecord; Location: TPoint;
 
 begin
   UpdateConversionMenu(Sender);
-  FBookSearchURL := '';
+  FBookSearchURLs := nil;
   FAuthorSearchURLs := nil;
   pmiSearchAuthorOnline.Clear;
   pmiSearchAuthorOnline.OnClick := nil;
@@ -12411,6 +12601,10 @@ begin
 
   SearchTarget := rltGoogle;
   if Settings.BookWebSearchYandex then SearchTarget := rltYandex;
+  WebSites.IncludeDefault := True;
+  try
+    WebSites := LoadWebSearchSites(Settings.DataDir);
+  except on E: Exception do LogDiagnosticError('web-search-sites',E); end;
   FirstAuthor:='';
   for var Author in Book^.Authors do
   begin
@@ -12418,13 +12612,13 @@ begin
     if AuthorName='' then Continue;
     if FirstAuthor='' then FirstAuthor:=AuthorName;
     if MatchText(AuthorName,AuthorNames) then Continue;
-    SearchURL:=ReaderLookupURL(AuthorName+' писатель',SearchTarget);
-    if SearchURL='' then Continue;
+    SearchURLs := WebSites.URLs(AuthorName,SearchTarget,AuthorName+' писатель');
+    if Length(SearchURLs)=0 then Continue;
     AuthorNames:=AuthorNames+[AuthorName];
-    FAuthorSearchURLs:=FAuthorSearchURLs+[SearchURL];
+    FAuthorSearchURLs:=FAuthorSearchURLs+[SearchURLs];
   end;
   Title := ReaderLookupText(Book^.Title);
-  if Title <> '' then FBookSearchURL := ReaderLookupURL(FirstAuthor + ' ' + Title, SearchTarget);
+  if Title <> '' then FBookSearchURLs := WebSites.URLs(FirstAuthor+' '+Title,SearchTarget);
   if Length(AuthorNames)=1 then pmiSearchAuthorOnline.OnClick:=BookWebSearchClick
   else
     for var Index:=0 to High(AuthorNames) do
@@ -12435,7 +12629,7 @@ begin
       Item.OnClick:=BookWebSearchClick;
       pmiSearchAuthorOnline.Add(Item);
     end;
-  pmiSearchBookOnline.Enabled := FBookSearchURL <> '';
+  pmiSearchBookOnline.Enabled := Length(FBookSearchURLs)>0;
   pmiSearchAuthorOnline.Enabled := Length(FAuthorSearchURLs)>0;
   pmiBookWebSearch.Visible := pmiSearchBookOnline.Enabled or pmiSearchAuthorOnline.Enabled;
 
@@ -13789,14 +13983,18 @@ begin
     else FPersonalHideMenu.Caption:='Скрыть автора';
   end;
   miAddToSearch.Visible := not (ActiveView in [GenresView, PublisherSeriesView]);
-  FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and (ActiveView in [AuthorsView,SeriesView]);
+  FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and
+    (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]);
   if FSelectorMergeMenu.Visible then
   begin
     var Mode: TBookIteratorMode;
     FSelectorMergeMenu.Enabled:=(Length(SelectedDeletionSelectors(Mode))>=2) and
       not FFormBusy and not FBookListLoading and not Assigned(FBookDeletionOperation) and not FBookDeletionNeedsRecovery;
-    if ActiveView=AuthorsView then FSelectorMergeMenu.Caption:='Объединить выбранных авторов…'
-    else FSelectorMergeMenu.Caption:='Объединить выбранные серии…';
+    case Mode of
+      bmByAuthor: FSelectorMergeMenu.Caption:='Объединить выбранных авторов…';
+      bmBySeries: FSelectorMergeMenu.Caption:='Объединить выбранные серии…';
+      bmByPublisherSeries: FSelectorMergeMenu.Caption:='Объединить выбранные книжные серии…';
+    end;
   end;
   FSelectorDeleteMenu.Visible:=Assigned(FCollection) and (IsLocal or IsOnline) and
     (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]);

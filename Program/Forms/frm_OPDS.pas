@@ -12,17 +12,18 @@ type
   private
     FServer: THomeLibOPDSServer;
     FCollection: TCollectionInfo;
-    FCollectionLabel, FStatus, FPublicLabel, FCertLabel, FKeyLabel, FAddressLabel: TLabel;
-    FPort, FAddress, FPublicBase, FHostname, FCertificate, FPrivateKey: TEdit;
+    FCollectionLabel, FStatus, FPublicLabel, FCertLabel, FKeyLabel, FAddressLabel, FWebLabel: TLabel;
+    FPort, FAddress, FWebAddress, FPublicBase, FHostname, FCertificate, FPrivateKey: TEdit;
     FHosts, FMode: TComboBox;
     FLAN: TCheckBox;
-    FStart, FStop, FCopy, FHide, FCertButton, FKeyButton: TButton;
+    FStart, FStop, FCopy, FOpenWeb, FCopyWeb, FHide, FCertButton, FKeyButton: TButton;
     FMonitor: TTimer;
     FToolGuide: TContextToolGuide;
     FOnNeedTlsComponent: TNotifyEvent;
     procedure StartClick(Sender: TObject);
     procedure StopClick(Sender: TObject);
     procedure CopyClick(Sender: TObject);
+    procedure OpenWebClick(Sender: TObject);
     procedure HostChange(Sender: TObject);
     procedure HideClick(Sender: TObject);
     procedure ChoosePEM(Sender: TObject);
@@ -42,7 +43,7 @@ type
 implementation
 
 uses
-  Winapi.Windows, System.SysUtils, System.StrUtils, System.IOUtils, Vcl.Controls, Vcl.Dialogs, Vcl.Clipbrd,
+  Winapi.Windows, Winapi.ShellAPI, System.SysUtils, System.StrUtils, System.IOUtils, Vcl.Controls, Vcl.Dialogs, Vcl.Clipbrd,
   IdStack, IdGlobal, dm_user, unit_FormatComponents, unit_ComponentUsage, unit_HelpTopics;
 
 const
@@ -75,7 +76,7 @@ begin
   TextLabel.SetBounds(16, 43, 655, 45);
   TextLabel.AutoSize := False;
   TextLabel.WordWrap := True;
-  TextLabel.Caption := 'Добавьте адрес каталога в читалку, чтобы искать и скачивать книги. ' +
+  TextLabel.Caption := 'Открывайте коллекцию в браузере или добавьте её адрес в читалку. ' +
     'Компьютер и HomeLibre должны оставаться включёнными.';
   FLAN := TCheckBox.Create(Self);
   FLAN.Parent := Self;
@@ -161,8 +162,16 @@ begin
   FAddressLabel.Caption := 'Адрес каталога для читалки:';
   FAddress := TEdit.Create(Self);
   FAddress.Parent := Self;
-  FAddress.SetBounds(16, 247, 655, 26);
+  FAddress.SetBounds(16, 247, 524, 26);
   FAddress.ReadOnly := True;
+  FWebLabel := TLabel.Create(Self);
+  FWebLabel.Parent := Self;
+  FWebLabel.Caption := 'Адрес веб-каталога:';
+  FWebAddress := TEdit.Create(Self);
+  FWebAddress.Parent := Self; FWebAddress.Name := 'OPDSWebAddress';
+  FWebAddress.SetBounds(16, 303, 386, 26);
+  FWebAddress.ReadOnly := True;
+  FWebLabel.FocusControl := FWebAddress;
   FStatus := TLabel.Create(Self);
   FStatus.Parent := Self;
   FStatus.SetBounds(16, 286, 655, 20);
@@ -179,9 +188,19 @@ begin
   FStop.OnClick := StopClick;
   FCopy := TButton.Create(Self);
   FCopy.Parent := Self;
-  FCopy.SetBounds(265, 323, 175, 30);
-  FCopy.Caption := 'Копировать адрес';
+  FCopy.SetBounds(551, 247, 120, 27);
+  FCopy.Caption := 'Копировать';
   FCopy.OnClick := CopyClick;
+  FOpenWeb := TButton.Create(Self);
+  FOpenWeb.Parent := Self; FOpenWeb.Name := 'OPDSOpenWeb';
+  FOpenWeb.SetBounds(411, 303, 130, 27);
+  FOpenWeb.Caption := 'Открыть в браузере';
+  FOpenWeb.OnClick := OpenWebClick;
+  FCopyWeb := TButton.Create(Self);
+  FCopyWeb.Parent := Self; FCopyWeb.Name := 'OPDSCopyWeb';
+  FCopyWeb.SetBounds(551, 303, 120, 27);
+  FCopyWeb.Caption := 'Копировать';
+  FCopyWeb.OnClick := CopyClick;
   FHide := TButton.Create(Self);
   FHide.Parent := Self;
   FHide.SetBounds(556, 323, 115, 30);
@@ -193,9 +212,9 @@ begin
   FMonitor.Interval := 1000;
   FMonitor.OnTimer := CheckTransport;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Self,'opds-catalogue','Как добавить каталог в читалку',
-    'OPDS позволяет выбирать и скачивать книги из этой коллекции в совместимой читалке.',
+    'Одна локальная коллекция доступна в браузере и совместимой OPDS-читалке.',
     '1. Для читалки на другом устройстве разрешите доступ из домашней сети и укажите адрес этого компьютера.'+sLineBreak+
-    '2. Нажмите «Запустить», скопируйте полный адрес и добавьте его как каталог OPDS в читалке.'+sLineBreak+
+    '2. Нажмите «Запустить» и откройте веб-каталог в браузере или добавьте адрес OPDS в читалку.'+sLineBreak+
     '3. «Скрыть» закрывает окно каталога и оставляет доступ к книгам. Чтобы прекратить доступ к каталогу, нажмите «Остановить».',
     HELP_OPDS,'');
   FToolGuide.Name:='OPDSContextGuide';
@@ -237,6 +256,8 @@ begin
   FStart.Enabled := not Running;
   FStop.Enabled := Running;
   FCopy.Enabled := Running;
+  FOpenWeb.Enabled := Running;
+  FCopyWeb.Enabled := Running;
   FPort.Enabled := not Running;
   FMode.Enabled := not Running;
   FLAN.Enabled := not Running and not UseProxy;
@@ -261,19 +282,27 @@ begin
   FAddressLabel.Left := FAddress.Left;
   FAddressLabel.Top := Base;
   FAddress.Top := Base + MulDiv(24, CurrentPPI, 96);
-  FStatus.Top := Base + MulDiv(63, CurrentPPI, 96);
-  for var Button in TArray<TButton>.Create(FStart, FStop, FCopy, FHide) do
-    Button.Top := Base + MulDiv(100, CurrentPPI, 96);
-  ClientHeight := Base + MulDiv(149, CurrentPPI, 96);
+  FCopy.Top := FAddress.Top;
+  FWebLabel.Left := FWebAddress.Left;
+  FWebLabel.Top := Base + MulDiv(58, CurrentPPI, 96);
+  FWebAddress.Top := Base + MulDiv(82, CurrentPPI, 96);
+  FOpenWeb.Top := FWebAddress.Top;
+  FCopyWeb.Top := FWebAddress.Top;
+  FStatus.Top := Base + MulDiv(119, CurrentPPI, 96);
+  for var Button in TArray<TButton>.Create(FStart, FStop, FHide) do
+    Button.Top := Base + MulDiv(153, CurrentPPI, 96);
+  ClientHeight := Base + MulDiv(199, CurrentPPI, 96);
   FMonitor.Enabled := Running and UseTLS;
   if Running then
   begin
     FAddress.Text := FServer.CatalogURL(FHosts.Text);
+    FWebAddress.Text := FServer.WebURL(FHosts.Text);
     FStatus.Caption := 'Каталог работает. Кнопка «Скрыть» оставляет его включённым.';
   end
   else
   begin
     FAddress.Clear;
+    FWebAddress.Clear;
     FStatus.Caption := 'Каталог остановлен.';
   end;
 end;
@@ -352,7 +381,16 @@ end;
 
 procedure TfrmOPDS.CopyClick(Sender: TObject);
 begin
-  if FServer.Active then Clipboard.AsText := FAddress.Text;
+  if not FServer.Active then Exit;
+  if Sender = FCopyWeb then Clipboard.AsText := FWebAddress.Text
+  else Clipboard.AsText := FAddress.Text;
+end;
+
+procedure TfrmOPDS.OpenWebClick(Sender: TObject);
+begin
+  if FServer.Active and
+    (NativeInt(ShellExecute(Handle, 'open', PChar(FWebAddress.Text), nil, nil, SW_SHOWNORMAL)) <= 32) then
+    MessageDlg('Не удалось открыть браузер. Скопируйте адрес веб-каталога.', mtError, [mbOK], 0);
 end;
 
 procedure TfrmOPDS.HostChange(Sender: TObject);

@@ -54,15 +54,17 @@ type
   private
     FSources: TArray<string>;
     FKeepSource: Boolean;
-    function ImportSource(const Source: string): Integer;
     procedure AddSelectedBook(const DisplayName, RelativeFolder, Name, Extension, LocalID: string;
       const Size, ArchiveIndex: Integer; Input: TStream; const MetadataExtension: string = '');
   protected
+    function ImportSource(const Source: string): Integer;
     procedure WorkFunction; override;
   public
     constructor Create(const CollectionID: Integer; const Sources: TArray<string>;
       const KeepSource: Boolean = False);
   end;
+
+function IsLocalImportFormat(const Extension: string): Boolean;
 
 implementation
 
@@ -183,7 +185,6 @@ begin
   end;
 end;
 
-function IsLocalImportFormat(const Extension: string): Boolean; forward;
 
 procedure TImportFB2Thread.ReadImportedMetadata(Input: TStream; var Book: TBookRecord);
 var

@@ -1,0 +1,275 @@
+﻿{ HomeLibre. Original project copyright (C) 2008-2026 Oleksiy Penkov. }
+unit unit_LiveFolderScan;
+
+interface
+
+uses System.SysUtils, Winapi.Windows;
+
+type
+  TLiveFolderFile = record
+    Path, Identity, Revision: string;
+    Ready: Boolean;
+  end;
+
+  TLiveFolderSnapshot = record
+    Complete: Boolean;
+    RootIdentity: string;
+    Files: TArray<TLiveFolderFile>;
+  end;
+
+  TLiveFolderChange = record
+    Source: TLiveFolderFile;
+    PreviousPath: string; // Empty for a new file. No action removes a file or a record.
+    AlreadyTracked: Boolean;
+  end;
+
+function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
+  const Canceled: TFunc<Boolean> = nil): TLiveFolderSnapshot;
+function LiveFolderRootIdentity(const Root: string): string;
+function HoldLiveFolderFile(const Expected: TLiveFolderFile): THandle;
+function PlanLiveFolderChanges(const Previous, Current: TLiveFolderSnapshot;
+  const Tracked: TArray<TLiveFolderFile>): TArray<TLiveFolderChange>;
+
+implementation
+
+uses
+  System.IOUtils, System.Generics.Collections, unit_ZipMemberDeletion;
+
+type
+  TLiveFileMatch = record
+    Path: string;
+    Count: Integer;
+  end;
+
+function PathKey(const Path: string): string;
+begin
+  Result := Path.ToUpperInvariant;
+end;
+
+function HandleIdentity(const Info: TByHandleFileInformation): string;
+begin
+  Result := IntToHex(Info.dwVolumeSerialNumber,8) + ':' +
+    IntToHex(Info.nFileIndexHigh,8) + IntToHex(Info.nFileIndexLow,8) + ':' +
+    IntToHex(Info.ftCreationTime.dwHighDateTime,8) + IntToHex(Info.ftCreationTime.dwLowDateTime,8);
+end;
+
+function LiveFolderRootIdentity(const Root: string): string;
+var Handle: THandle; Info: TByHandleFileInformation; Path: string;
+begin
+  Result := '';
+  Path := Root;
+  if Length(Path)>Length(TPath.GetPathRoot(Path)) then Path := ExcludeTrailingPathDelimiter(Path);
+  Handle := CreateFile(PChar(DeletionNativePath(Path)), FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil, OPEN_EXISTING,
+    FILE_FLAG_BACKUP_SEMANTICS or FILE_FLAG_OPEN_REPARSE_POINT, 0);
+  if Handle = INVALID_HANDLE_VALUE then Exit;
+  try
+    if GetFileInformationByHandle(Handle, Info) and
+      (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT) =
+       FILE_ATTRIBUTE_DIRECTORY) then Result := HandleIdentity(Info);
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+
+function DescribeFile(const Path: string; Handle: THandle): TLiveFolderFile;
+var Info: TByHandleFileInformation;
+begin
+  Result := Default(TLiveFolderFile);
+  Result.Path := Path;
+  if not GetFileInformationByHandle(Handle, Info) then Exit;
+  if (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)) <> 0 then Exit;
+  if (Info.nFileSizeHigh=0) and (Info.nFileSizeLow=0) then Exit;
+  if ((Info.nFileIndexHigh<>0) or (Info.nFileIndexLow<>0)) and (Info.nNumberOfLinks=1) then
+    Result.Identity := HandleIdentity(Info);
+  Result.Revision := IntToHex(Info.ftLastWriteTime.dwHighDateTime,8) +
+    IntToHex(Info.ftLastWriteTime.dwLowDateTime,8) + IntToHex(Info.nFileSizeHigh,8) +
+    IntToHex(Info.nFileSizeLow,8);
+  Result.Ready := True;
+end;
+
+function OpenLiveFile(const Path: string; ShareMode: DWORD): THandle;
+begin
+  Result := CreateFile(PChar(DeletionNativePath(Path)), GENERIC_READ, ShareMode, nil,
+    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, 0);
+end;
+
+function ObserveFile(const Path: string): TLiveFolderFile;
+var Handle: THandle;
+begin
+  // An open writer prevents this observation. Two observations also have to agree
+  // for downloaders that close the file between writes.
+  Handle := OpenLiveFile(Path, FILE_SHARE_READ or FILE_SHARE_DELETE);
+  if Handle = INVALID_HANDLE_VALUE then
+  begin
+    Result := Default(TLiveFolderFile);
+    Result.Path := Path;
+    Exit;
+  end;
+  try
+    Result := DescribeFile(Path, Handle);
+  finally
+    CloseHandle(Handle);
+  end;
+end;
+
+function HoldLiveFolderFile(const Expected: TLiveFolderFile): THandle;
+var Current: TLiveFolderFile;
+begin
+  Result := OpenLiveFile(Expected.Path, FILE_SHARE_READ);
+  if Result = INVALID_HANDLE_VALUE then Exit;
+  Current := DescribeFile(Expected.Path, Result);
+  if not Current.Ready or (Current.Identity<>Expected.Identity) or (Current.Revision<>Expected.Revision) then
+  begin
+    CloseHandle(Result);
+    Result := INVALID_HANDLE_VALUE;
+  end;
+end;
+
+function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
+  const Canceled: TFunc<Boolean>): TLiveFolderSnapshot;
+var
+  Paths: TStack<string>;
+  Items: TList<TLiveFolderFile>;
+  Folder, Name, Path, RootPath: string;
+  Search: TWin32FindData;
+  Handle: THandle;
+  Status: DWORD;
+begin
+  Result := Default(TLiveFolderSnapshot);
+  if not Assigned(SupportsFile) then
+    raise EArgumentException.Create('Нужна проверка поддерживаемых типов книг.');
+  RootPath := TPath.GetFullPath(Root);
+  Folder := RootPath;
+  Result.RootIdentity := LiveFolderRootIdentity(RootPath);
+  if Result.RootIdentity = '' then Exit;
+  Paths := TStack<string>.Create;
+  Items := nil;
+  try
+    Items := TList<TLiveFolderFile>.Create;
+    Paths.Push(Folder);
+    while Paths.Count > 0 do
+    begin
+      if Assigned(Canceled) and Canceled() then Abort;
+      Folder := Paths.Pop;
+      Handle := FindFirstFile(PChar(DeletionNativePath(IncludeTrailingPathDelimiter(Folder)+'*')), Search);
+      if Handle = INVALID_HANDLE_VALUE then
+      begin
+        if (GetLastError = ERROR_FILE_NOT_FOUND) and DirectoryExists(Folder) then Continue;
+        Exit;
+      end;
+      try
+        repeat
+          if Assigned(Canceled) and Canceled() then Abort;
+          Name := Search.cFileName;
+          if (Name <> '.') and (Name <> '..') and
+            (Search.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT = 0) then
+          begin
+            Path := TPath.Combine(Folder,Name);
+            if Search.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then Paths.Push(Path)
+            else if SupportsFile(Path) then Items.Add(ObserveFile(Path));
+          end;
+          if not FindNextFile(Handle,Search) then Break;
+        until False;
+        Status := GetLastError;
+        if Status <> ERROR_NO_MORE_FILES then Exit;
+      finally
+        Winapi.Windows.FindClose(Handle);
+      end;
+    end;
+    if LiveFolderRootIdentity(RootPath) <> Result.RootIdentity then Exit;
+    Result.Files := Items.ToArray;
+    Result.Complete := True;
+  finally
+    Items.Free;
+    Paths.Free;
+  end;
+end;
+
+procedure AddIdentity(Route: TDictionary<string,TLiveFileMatch>; const Item: TLiveFolderFile);
+var Match: TLiveFileMatch;
+begin
+  if Item.Identity = '' then Exit;
+  if not Route.TryGetValue(Item.Identity,Match) then
+  begin
+    Match.Path := Item.Path;
+    Match.Count := 0;
+  end;
+  Inc(Match.Count);
+  Route.AddOrSetValue(Item.Identity,Match);
+end;
+
+function PlanLiveFolderChanges(const Previous, Current: TLiveFolderSnapshot;
+  const Tracked: TArray<TLiveFolderFile>): TArray<TLiveFolderChange>;
+var
+  Earlier: TDictionary<string,TLiveFolderFile>;
+  Present: TDictionary<string,Byte>;
+  Registered: TDictionary<string,TLiveFolderFile>;
+  KnownIDs, CurrentIDs: TDictionary<string,TLiveFileMatch>;
+  Changes: TList<TLiveFolderChange>;
+  Key: string;
+  Old: TLiveFolderFile;
+  Known, NowMatch: TLiveFileMatch;
+  Change: TLiveFolderChange;
+begin
+  Result := nil;
+  if not Previous.Complete or not Current.Complete or
+    (Previous.RootIdentity<>Current.RootIdentity) then Exit;
+  Earlier := nil;
+  Present := nil;
+  Registered := nil;
+  KnownIDs := nil;
+  CurrentIDs := nil;
+  Changes := nil;
+  try
+    Earlier := TDictionary<string,TLiveFolderFile>.Create;
+    Present := TDictionary<string,Byte>.Create;
+    Registered := TDictionary<string,TLiveFolderFile>.Create;
+    KnownIDs := TDictionary<string,TLiveFileMatch>.Create;
+    CurrentIDs := TDictionary<string,TLiveFileMatch>.Create;
+    Changes := TList<TLiveFolderChange>.Create;
+    for var Item in Previous.Files do Earlier.AddOrSetValue(PathKey(Item.Path),Item);
+    for var Item in Current.Files do
+    begin
+      Present.AddOrSetValue(PathKey(Item.Path),0);
+      AddIdentity(CurrentIDs,Item);
+    end;
+    for var Item in Tracked do
+    begin
+      Registered.AddOrSetValue(PathKey(Item.Path),Item);
+      AddIdentity(KnownIDs,Item);
+    end;
+    for var Item in Current.Files do
+    begin
+      Key := PathKey(Item.Path);
+      if not Item.Ready or
+        not Earlier.TryGetValue(Key,Old) or not Old.Ready or
+        (Old.Identity<>Item.Identity) or (Old.Revision<>Item.Revision) then Continue;
+      Change.Source := Item;
+      Change.PreviousPath := '';
+      Change.AlreadyTracked := Registered.TryGetValue(Key,Old);
+      if Change.AlreadyTracked then
+      begin
+        if (Item.Identity=Old.Identity) and (Item.Revision=Old.Revision) then Continue;
+      end
+      else if (Item.Identity<>'') and KnownIDs.TryGetValue(Item.Identity,Known) then
+      begin
+        if (Known.Count<>1) or not CurrentIDs.TryGetValue(Item.Identity,NowMatch) or
+          (NowMatch.Count<>1) or Present.ContainsKey(PathKey(Known.Path)) or
+          not SameText(ExtractFileExt(Known.Path),ExtractFileExt(Item.Path)) then Continue;
+        Change.PreviousPath := Known.Path;
+      end;
+      Changes.Add(Change);
+    end;
+    Result := Changes.ToArray;
+  finally
+    Changes.Free;
+    CurrentIDs.Free;
+    KnownIDs.Free;
+    Registered.Free;
+    Present.Free;
+    Earlier.Free;
+  end;
+end;
+
+end.

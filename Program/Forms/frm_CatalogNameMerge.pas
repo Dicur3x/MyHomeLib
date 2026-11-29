@@ -45,7 +45,8 @@ const
   BooksPerPage = 100;
   BooksJoin: array[TCatalogNameKind] of string = (
     ' FROM Author_List r JOIN Books b ON b.BookID=r.BookID WHERE r.AuthorID=?',
-    ' FROM Series_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?');
+    ' FROM Series_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?',
+    ' FROM PublisherSeries_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?');
 
 constructor TfrmCatalogNameMerge.CreateFor(AOwner: TCustomForm; const Collection: IBookCollection;
   Kind: TCatalogNameKind; const IDs: TArray<Integer>);
@@ -85,8 +86,11 @@ begin
   FKind:=Kind;
   FIDs:=Copy(IDs);
   if Length(FIDs)<2 then raise EArgumentException.Create('Выберите хотя бы две записи.');
-  if Kind=cnAuthors then Caption:='Объединить выбранных авторов'
-  else Caption:='Объединить выбранные серии';
+  case Kind of
+    cnAuthors: Caption:='Объединить выбранных авторов';
+    cnSeries: Caption:='Объединить выбранные серии';
+    cnPublisherSeries: Caption:='Объединить выбранные книжные серии';
+  end;
   Position:=poOwnerFormCenter; PopupMode:=pmExplicit; PopupParent:=AOwner;
   BorderStyle:=bsSizeable; Font.Name:='Segoe UI'; Font.Size:=9;
   ClientWidth:=716; ClientHeight:=484;
@@ -132,7 +136,7 @@ begin
       SetLength(FAuthors,Length(FIDs));
       Query:='SELECT LastName,FirstName,MiddleName FROM Authors WHERE AuthorID=?';
     end
-    else Query:='SELECT SeriesTitle FROM Series WHERE SeriesID=?';
+    else Query:='SELECT SeriesTitle FROM '+CatalogNameTables[Kind]+' WHERE SeriesID=?';
     for Row:=0 to High(FIDs) do
     begin
       Q:=DB.NewQuery(Query,[FIDs[Row]]);
@@ -201,7 +205,7 @@ begin
     FPage:=Min(FPage,Max(0,Count-1) div BooksPerPage);
     Offset:=FPage*BooksPerPage;
     Columns:='b.Title,b.IsDeleted';
-    if FKind=cnSeries then Columns:=Columns+',r.SeqNumber';
+    if FKind<>cnAuthors then Columns:=Columns+',r.SeqNumber';
     Q:=DB.NewQuery('SELECT '+Columns+BooksJoin[FKind]+' ORDER BY r.BookID LIMIT ? OFFSET ?',
       [ID,BooksPerPage,Offset]);
     try
@@ -212,7 +216,7 @@ begin
         while not Q.Eof do
         begin
           Caption:=Q.FieldAsString(0);
-          if (FKind=cnSeries) and (Q.FieldAsInt(2)<>0) then
+          if (FKind<>cnAuthors) and (Q.FieldAsInt(2)<>0) then
             Caption:='№ '+Q.FieldAsString(2)+'  '+Caption;
           if Q.FieldAsInt(1)<>0 then Caption:=Caption+' [удалена]';
           FBooks.Lines.Add(Caption);
@@ -253,6 +257,8 @@ begin
       Author.LastName:=FLast.Text; Author.FirstName:=FFirst.Text; Author.MiddleName:=FMiddle.Text;
       Confirmation:='Объединить авторов под именем «'+Author.GetFullName+'»?';
     end
+    else if FKind=cnPublisherSeries then
+      Confirmation:='Объединить книжные серии под названием «'+Trim(FLast.Text)+'»?'
     else Confirmation:='Объединить серии под названием «'+Trim(FLast.Text)+'»?';
     Plan:=nil;
     try

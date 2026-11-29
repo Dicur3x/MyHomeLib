@@ -248,6 +248,7 @@ type
     procedure rbUseProxyForUpdateClick(Sender: TObject);
     procedure cbIgnoreArchivesClick(Sender: TObject);
     procedure btnResetClick(Sender: TObject);
+    procedure WebSearchSitesClick(Sender: TObject);
 
   private
     FDefaultSectionNames: TArray<string>;
@@ -321,7 +322,8 @@ uses
   unit_Helpers,
   frm_create_mask,
   unit_Templater,
-  unit_Localization, Vcl.FileCtrl, unit_BookSavePolicy, frm_InterfaceColors, unit_FirstUseGuide, unit_ProgramUpdates;
+  unit_Localization, Vcl.FileCtrl, unit_BookSavePolicy, frm_InterfaceColors, unit_FirstUseGuide, unit_ProgramUpdates,
+  frm_WebSearchSites, unit_WebSearchSites;
 
 type
   TCachePageControlAccess = class(TPageControl);
@@ -348,7 +350,7 @@ resourcestring
 {$R *.dfm}
 
 procedure TfrmSettings.DoCreate;
-var CaptionLabel: TLabel; ClearButton: TButton; ReaderPanel: TPanel; FolderItem: TMenuItem; CacheControl: TControl; I, CachePPI: Integer; InterfaceScroll: TScrollBox; ColorsButton: TButton; Guide: TFirstUseGuide;
+var CaptionLabel: TLabel; ClearButton: TButton; ReaderPanel: TPanel; FolderItem: TMenuItem; CacheControl: TControl; I, CachePPI: Integer; InterfaceScroll: TScrollBox; ColorsButton, WebSitesButton: TButton; Guide: TFirstUseGuide;
 begin
   inherited;
 
@@ -359,6 +361,12 @@ begin
   ColorsButton:=TButton.Create(Self); ColorsButton.Parent:=Panel8;
   ColorsButton.Name:='btnInterfaceColors'; ColorsButton.Caption:='Цвета оформления…';
   ColorsButton.SetBounds(9,202,289,28); ColorsButton.OnClick:=InterfaceColorsClick;
+  WebSitesButton := TButton.Create(Self);
+  WebSitesButton.Parent := cbBookWebSearch.Parent;
+  WebSitesButton.Name := 'btnWebSearchSites';
+  WebSitesButton.Caption := 'Сайты поиска…';
+  WebSitesButton.SetBounds(cbBookWebSearch.Left,cbBookWebSearch.Top+cbBookWebSearch.Height+5,152,27);
+  WebSitesButton.OnClick := WebSearchSitesClick;
 
   with lvScripts.Columns.Add do begin Caption := 'Режим'; Width := 130; end;
   Label12.Visible := False;
@@ -1096,6 +1104,17 @@ end;
 procedure TfrmSettings.ShowHelpClick(Sender: TObject);
 begin
   ShowHelpTopic(pcSetPages.ActivePage.HelpContext);
+end;
+
+procedure TfrmSettings.WebSearchSitesClick(Sender: TObject);
+var Dialog: TfrmWebSearchSites;
+begin
+  try
+    Dialog := TfrmWebSearchSites.CreateForProfile(Self,LoadWebSearchSites(Settings.DataDir));
+    try
+      if Dialog.ShowModal=mrOk then SaveWebSearchSites(Settings.DataDir,Dialog.Configuration);
+    finally Dialog.Free; end;
+  except on E: Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
 end;
 
 procedure TfrmSettings.SaveSettingsClick(Sender: TObject);

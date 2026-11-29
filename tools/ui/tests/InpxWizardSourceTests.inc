@@ -139,3 +139,66 @@ begin
     if HadStore then TFile.WriteAllBytes(Store,StoreData) else TFile.Delete(Store);
   end;
 end;
+
+procedure TestInpxNestedArchiveSource;
+const
+  BookXML = '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'+
+    '<body><section><p>Текст из вложенной папки.</p></section></body></FictionBook>';
+var Wizard: TInpxSourceWizard; Source: TframeNCWInpxSource;
+  Names: TframeNCWNameAndLocation; Finish: TframeNCWFinish;
+  Zip: TZipFile; Collection: IBookCollection; Book: TBookRecord; Stream: TStream;
+  Root, BooksRoot, IndexFile: string; Watch: TStopwatch; ID: Integer;
+begin
+  RequireIsolatedRegression;
+  Root:=TPath.Combine(Settings.AppPath,'nested-inpx-source');
+  BooksRoot:=TPath.Combine(Root,'fb2.Flibusta.Net');
+  ForceDirectories(BooksRoot);
+  IndexFile:=TPath.Combine(Root,'legacy-fb2.inpx');
+  Zip:=TZipFile.Create;
+  try
+    Zip.Open(TPath.Combine(BooksRoot,'f.fb2-91002-91003.zip'),zmWrite);
+    Zip.Add(TEncoding.UTF8.GetBytes(BookXML),'91002.fb2');
+    Zip.Close;
+    Zip.Open(IndexFile,zmWrite);
+    Zip.Add(TEncoding.UTF8.GetBytes('Nested books'#13#10'nested-books.hlc2'#13#10+
+      IntToStr(CT_EXTERNAL_LOCAL_FB)),'collection.info');
+    Zip.Add(TEncoding.UTF8.GetBytes('20261101'),'version.inf');
+    Zip.Add(TEncoding.UTF8.GetBytes('Автор,Имя:'#4'prose_contemporary:'#4'Книга из архива'#4#4#4'91002'#4+
+      IntToStr(TEncoding.UTF8.GetByteCount(BookXML))+#4'91002'#4'0'#4'fb2'#4'2026-11-01'#4'ru'#4#4#4),
+      'f.fb2-91002-91003.inp');
+    Zip.Close;
+  finally Zip.Free; end;
+  Wizard:=TInpxSourceWizard.Create(nil);
+  try
+    Wizard.Show; Wizard.ShowLocalSource;
+    Source:=TframeNCWInpxSource(Wizard.FindComponent('frameNCWInpxSource'));
+    Source.edINPXPath.Text:=IndexFile;
+    Wizard.btnForward.Click;
+    Names:=TframeNCWNameAndLocation(Wizard.FindComponent('frameNCWNameAndLocation'));
+    Require((Names.edCollectionName.Text='Nested books') and SameFileName(Names.edCollectionRoot.Text,BooksRoot),
+      'INPX wizard missed the nested book archives');
+    Names.edCollectionFile.Text:=TPath.Combine(Root,'nested-books.hlc2');
+    Wizard.btnForward.Click;
+    Finish:=TframeNCWFinish(Wizard.FindComponent('frameNCWFinish'));
+    Watch:=TStopwatch.StartNew;
+    while not Finish.Visible and (Watch.ElapsedMilliseconds<20000) do
+    begin Application.ProcessMessages; CheckSynchronize(10); end;
+    Require(Finish.Visible and Wizard.OperationSucceeded and Wizard.CommittedChanges,
+      'INPX import did not finish for the nested archive');
+    Collection:=SystemDB.GetCollection(Wizard.NewCollectionID);
+    Require(Integer(Collection.GetProperty(PROP_DATAVERSION))=20261101,'version.inf was not imported');
+    ID:=Collection.ResolveBookID('91002',0);
+    Require(ID>0,'INPX lost the indexed book');
+    Collection.GetBookRecord(CreateBookKey(ID,Collection.CollectionID),Book,False);
+    Require(Book.Title='Книга из архива','The UTF-8 title was changed');
+    Stream:=Book.GetBookStream;
+    try
+      Require(Assigned(Stream),'Nested archive did not resolve from the imported collection');
+      var Text:=TStringStream.Create('',TEncoding.UTF8);
+      try Text.CopyFrom(Stream,0); Require(Text.DataString=BookXML,'Wrong FB2 bytes'); finally Text.Free; end;
+    finally Stream.Free; end;
+    Collection:=nil;
+    Wizard.Close;
+  finally Collection:=nil; Wizard.Free; end;
+  Writeln('PASS local INPX wizard finds nested archives and imports version.inf'); Flush(Output);
+end;

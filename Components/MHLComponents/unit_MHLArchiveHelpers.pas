@@ -34,12 +34,18 @@ type
     Stream: TStream;
   end;
 
+  TArchiveBookEntry = record
+    Name: string;
+    LegacyIndex: Integer;
+  end;
+
   TMHLZip = class(TObject)
     private
       FZip: TZipFile;
       FArchiveFileName: string;
       FSevenZipTool: string;
       FSevenZipSizes: TArray<Int64>;
+      FSevenZipCRCs: TArray<string>;
       FIsSevenZip: Boolean;
       FFileNamesLoaded: Boolean;
       FIsCanceled: TFunc<Boolean>;
@@ -95,6 +101,8 @@ type
       function OpenEntryStream(const Index: Integer): TStream;
       // Metadata callers can reject PPMd/7z without launching a helper.
       function EntryUsesExternalDecoder(const Index: Integer): Boolean;
+      function TryReadExternalBooks(const Books: TArray<TArchiveBookEntry>;
+        out Contents: TArray<TBytes>): Boolean;
 
       function IsImageOnlyComic: Boolean;
 
@@ -132,7 +140,7 @@ const
 implementation
 
 uses
-  StrUtils, System.Math, unit_MHLArchiveBusy,
+  StrUtils, System.Math, System.ZLib, System.Generics.Defaults, unit_MHLArchiveBusy,
   unit_MHLExternalTools;
 
 const
@@ -262,8 +270,8 @@ var
   IsFolder: Boolean;
   Line: string;
   ListOutput: TMemoryStream;
-  Name: string;
-  Names: TList<string>;
+  Name, CRC: string;
+  Names, CRCs: TList<string>;
   Size: Int64;
   Sizes: TList<Int64>;
   Text: string;
@@ -275,8 +283,10 @@ var
     begin
       Names.Add(Name);
       Sizes.Add(Size);
+      CRCs.Add(CRC);
     end;
     Name := '';
+    CRC := '';
     Size := 0;
     IsFolder := False;
   end;
@@ -308,6 +318,7 @@ var
 
 begin
   Names := TList<string>.Create;
+  CRCs := TList<string>.Create;
   Sizes := TList<Int64>.Create;
   ListOutput := TMemoryStream.Create;
   Block := TStringList.Create;
@@ -333,6 +344,7 @@ begin
 
     Block.Text := StringReplace(Text, #13#10, #10, [rfReplaceAll]);
     Name := '';
+    CRC := '';
     Size := 0;
     IsFolder := False;
     for I := 0 to Block.Count - 1 do
@@ -347,6 +359,8 @@ begin
         Name := Copy(Line, Length('Path = ') + 1, MaxInt)
       else if StartsText('Size = ', Line) then
         Size := StrToInt64Def(Copy(Line, Length('Size = ') + 1, MaxInt), 0)
+      else if StartsText('CRC = ', Line) then
+        CRC := Copy(Line, Length('CRC = ') + 1, MaxInt)
       else if SameText(Line, 'Folder = +') or
         (StartsText('Attributes = ',Line) and StartsText('D',Trim(Copy(Line,14,MaxInt)))) then
         IsFolder := True;
@@ -355,6 +369,7 @@ begin
 
     FFileNames := Names.ToArray;
     FSevenZipSizes := Sizes.ToArray;
+    FSevenZipCRCs := CRCs.ToArray;
     FFileNamesLoaded := True;
     if (FLastID < 0) and (Length(FFileNames) > 0) then
       FLastID := 0;
@@ -362,6 +377,7 @@ begin
     Block.Free;
     ListOutput.Free;
     Sizes.Free;
+    CRCs.Free;
     Names.Free;
   end;
 end;
@@ -699,6 +715,100 @@ begin
   if (Index < 0) or (Index >= FileCount) then
     raise ERangeError.CreateFmt('Archive entry index %d is out of range', [Index]);
   Result := EntryNeedsExternalDecoder(Index);
+end;
+
+function TMHLZip.TryReadExternalBooks(const Books: TArray<TArchiveBookEntry>;
+  out Contents: TArray<TBytes>): Boolean;
+const MaxBatchBytes = 24*1024*1024;
+type
+  TEntry = record
+    Index, Slot, Size: Integer;
+    CRC: Cardinal;
+  end;
+var
+  Entries: TList<TEntry>;
+  Arguments: TArray<string>;
+  Output: TMemoryStream;
+  Entry: TEntry;
+  ByteCount, CommandLength, Offset: Integer;
+  ExpectedSize: Int64;
+  Name: string;
+begin
+  Contents := nil;
+  Result := False;
+  Entries := TList<TEntry>.Create;
+  try
+    ByteCount := 0;
+    CommandLength := Length(FArchiveFileName)+256;
+    for var I := 0 to High(Books) do
+    begin
+      if Assigned(FIsCanceled) and FIsCanceled() then Abort;
+      try
+        Entry.Index := FindBookIndex(Books[I].Name,Books[I].LegacyIndex);
+      except
+        on E: EArchiveBookEntryNotFound do Continue;
+      end;
+      if not EntryNeedsExternalDecoder(Entry.Index) then Continue;
+      Name := FFileNames[Entry.Index];
+      // A single literal name is used as a command argument. Avoid switches,
+      // list-file notation, path aliases and control characters.
+      if (Name='') or (Name[1]='@') or (Name<>ExtractFileName(Name)) or
+        Name.Contains('/') or Name.Contains('\') or Name.Contains('"') or
+        Name.Contains(#13) or Name.Contains(#10) then Continue;
+      if FIsSevenZip then
+      begin
+        ExpectedSize := FSevenZipSizes[Entry.Index];
+        if (Length(FSevenZipCRCs[Entry.Index])<>8) or
+          not TryStrToUInt('$'+FSevenZipCRCs[Entry.Index],Entry.CRC) then Continue;
+      end
+      else
+      begin
+        ExpectedSize := FZip.FileInfos[Entry.Index].UncompressedSize;
+        Entry.CRC := FZip.FileInfos[Entry.Index].CRC32;
+      end;
+      if (ExpectedSize<=0) or (ExpectedSize>MaxBatchBytes-ByteCount) or
+        (CommandLength+Length(Name)+4>28000) then Continue;
+      Entry.Slot := I;
+      Entry.Size := Integer(ExpectedSize);
+      Entries.Add(Entry);
+      Inc(ByteCount,Entry.Size);
+      Inc(CommandLength,Length(Name)+4);
+    end;
+    if Entries.Count<2 then Exit;
+    Entries.Sort(TComparer<TEntry>.Construct(
+      function(const Left, Right: TEntry): Integer begin Result := Left.Index-Right.Index; end));
+    for var I := 1 to Entries.Count-1 do
+      if Entries[I-1].Index=Entries[I].Index then Exit;
+    EnsureSevenZipTool;
+    Arguments := ['x','-so','-y','-spd','-ssc','-sccUTF-8','--',FArchiveFileName];
+    for Entry in Entries do Arguments := Arguments+[FFileNames[Entry.Index]];
+    Output := TMemoryStream.Create;
+    try
+      // Keep the bytes in memory, so a member can never materialize a file.
+      // Check every size and CRC before trusting the decoder's member order.
+      RunExternalToolToStream(FSevenZipTool,Arguments,Output,FIsCanceled,ByteCount+1);
+      if Output.Size<>ByteCount then Exit;
+      Offset := 0;
+      for Entry in Entries do
+      begin
+        if crc32(0,PByte(Output.Memory)+Offset,Entry.Size)<>Entry.CRC then Exit;
+        Inc(Offset,Entry.Size);
+      end;
+      SetLength(Contents,Length(Books));
+      Offset := 0;
+      for Entry in Entries do
+      begin
+        SetLength(Contents[Entry.Slot],Entry.Size);
+        Move((PByte(Output.Memory)+Offset)^,Contents[Entry.Slot][0],Entry.Size);
+        Inc(Offset,Entry.Size);
+      end;
+      Result := True;
+    finally
+      Output.Free;
+    end;
+  finally
+    Entries.Free;
+  end;
 end;
 
 function TMHLZip.OpenEntryStream(const Index: Integer): TStream;

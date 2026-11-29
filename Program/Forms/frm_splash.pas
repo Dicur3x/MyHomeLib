@@ -31,7 +31,7 @@ implementation
 {$R *.dfm}
 
 uses
-  Winapi.GDIPAPI, Winapi.GDIPOBJ, unit_Localization, unit_MHLHelpers;
+  Winapi.GDIPAPI, Winapi.GDIPOBJ, Vcl.Graphics, unit_Localization, unit_MHLHelpers, unit_MHLTheme;
 
 resourcestring
   rstrTagline = 'Менеджер домашней электронной библиотеки';
@@ -124,10 +124,21 @@ var
   i: Integer;
   W, H: Integer;
   VersionText: string;
+  Background, Field, Foreground: ARGB;
+
+  function GDIColor(Value: TColor): ARGB;
+  var RGBValue: COLORREF;
+  begin
+    RGBValue := ColorToRGB(Value);
+    Result := MakeColor(255,GetRValue(RGBValue),GetGValue(RGBValue),GetBValue(RGBValue));
+  end;
 begin
   FScale := CurrentPPI / 96;
   W := Width;
   H := Height;
+  Background := GDIColor(MHLThemeBackground);
+  Field := GDIColor(MHLThemeField);
+  Foreground := GDIColor(MHLThemeText);
 
   FillChar(BI, SizeOf(BI), 0);
   BI.bmiHeader.biSize := SizeOf(TBitmapInfoHeader);
@@ -186,8 +197,7 @@ begin
           Brush := TGPLinearGradientBrush.Create(
             MakePoint(Single(0.0), CardRect.Y),
             MakePoint(Single(0.0), CardRect.Y + CardRect.Height),
-            MakeColor(255, $2E, $5C, $9E),
-            MakeColor(255, $17, $2F, $58));
+            Background, Field);
           try
             Graphics.FillPath(Brush, Path);
           finally
@@ -221,7 +231,7 @@ begin
 
             Font := TGPFont.Create(FontLight, S(40), FontStyleRegular, UnitPixel);
             try
-              SolidBrush := TGPSolidBrush.Create(MakeColor(255, 255, 255, 255));
+              SolidBrush := TGPSolidBrush.Create(Foreground);
               try
                 RectF.X := CardRect.X + S(CContentLeft);
                 RectF.Y := CardRect.Y + S(36);
@@ -237,7 +247,7 @@ begin
 
             Font := TGPFont.Create(FontRegular, S(13), FontStyleRegular, UnitPixel);
             try
-              SolidBrush := TGPSolidBrush.Create(MakeColor(220, 200, 225, 245));
+              SolidBrush := TGPSolidBrush.Create(Foreground);
               try
                 RectF.X := CardRect.X + S(CContentLeft);
                 RectF.Y := CardRect.Y + S(94);
@@ -260,7 +270,7 @@ begin
             {$ENDIF}
             Font := TGPFont.Create(FontRegular, S(11), FontStyleRegular, UnitPixel);
             try
-              SolidBrush := TGPSolidBrush.Create(MakeColor(180, 160, 190, 220));
+              SolidBrush := TGPSolidBrush.Create(Foreground);
               try
                 RectF.X := CardRect.X + S(CContentLeft);
                 RectF.Y := CardRect.Y + CardRect.Height - S(84);
@@ -278,7 +288,7 @@ begin
             begin
               Font := TGPFont.Create(FontRegular, S(10), FontStyleRegular, UnitPixel);
               try
-                SolidBrush := TGPSolidBrush.Create(MakeColor(170, 140, 180, 210));
+                SolidBrush := TGPSolidBrush.Create(Foreground);
                 try
                   RectF.X := CardRect.X + S(CContentLeft);
                   RectF.Y := CardRect.Y + CardRect.Height - S(60);

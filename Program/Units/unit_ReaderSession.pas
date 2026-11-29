@@ -22,7 +22,7 @@ type
   // HistoryIdentity is exactly the identity used by the existing reader.
   TReaderSessionRequest = record
     ID, RequestFile, SourceFile, HistoryIdentity, SettingsFile, OriginalSource,
-      OriginalMember: string;
+      OriginalMember, InitialSearch: string;
     Book: TBookRecord;
     RequirePersonalProgress: Boolean;
     CatalogueRecent: TArray<TReaderCatalogueRecent>;
@@ -50,7 +50,8 @@ function CreateReaderSession(const Directory: string; const Book: TBookRecord;
   const HistoryIdentity, SettingsFile: string; RequirePersonalProgress: Boolean = False;
   const OriginalSource: string = ''; const OriginalMember: string = '';
   const CatalogueRecent: TArray<TReaderCatalogueRecent> = nil;
-  NextVolume: PReaderCatalogueVolume = nil): TReaderSessionRequest;
+  NextVolume: PReaderCatalogueVolume = nil;
+  const InitialSearch: string = ''): TReaderSessionRequest;
 function LoadReaderSession(const RequestFile: string): TReaderSessionRequest;
 procedure WriteReaderSessionReply(const Request: TReaderSessionRequest;
   const Reply: TReaderSessionReply);
@@ -147,6 +148,7 @@ begin
   Result.AddPair('source',Request.SourceFile); Result.AddPair('identity',Request.HistoryIdentity);
   if Request.OriginalSource<>'' then Result.AddPair('original_source',Request.OriginalSource);
   if Request.OriginalMember<>'' then Result.AddPair('original_member',Request.OriginalMember);
+  if Request.InitialSearch<>'' then Result.AddPair('initial_search',Request.InitialSearch);
   Result.AddPair('settings',Request.SettingsFile);
   Result.AddPair('personal_progress',TJSONBool.Create(Request.RequirePersonalProgress));
   Locator:=TJSONObject.Create; Result.AddPair('book',Locator);
@@ -195,6 +197,7 @@ begin
     if not ExtractFileName(Result.SettingsFile).EndsWith('reader.ini',True) then
       raise Exception.Create('Некорректный файл настроек читалки.');
     Result.HistoryIdentity:=Text(Root,'identity',8192);
+    Result.InitialSearch:=Text(Root,'initial_search',1024,False);
     Value:=Root.GetValue('personal_progress');
     if Assigned(Value) then
     begin
@@ -256,7 +259,7 @@ function CreateReaderSession(const Directory: string; const Book: TBookRecord;
   const HistoryIdentity, SettingsFile: string; RequirePersonalProgress: Boolean;
   const OriginalSource, OriginalMember: string;
   const CatalogueRecent: TArray<TReaderCatalogueRecent>;
-  NextVolume: PReaderCatalogueVolume): TReaderSessionRequest;
+  NextVolume: PReaderCatalogueVolume; const InitialSearch: string): TReaderSessionRequest;
 var Folder: string; Value: TJSONObject;
 begin
   Result:=Default(TReaderSessionRequest);
@@ -266,6 +269,7 @@ begin
   Result.HistoryIdentity:=HistoryIdentity; Result.SettingsFile:=AbsoluteFile(SettingsFile);
   if OriginalSource<>'' then Result.OriginalSource:=AbsoluteFile(OriginalSource);
   Result.OriginalMember:=OriginalMember; Result.CatalogueRecent:=CatalogueRecent;
+  Result.InitialSearch:=Copy(InitialSearch.Replace(#0,''),1,1024);
   if Assigned(NextVolume) then Result.NextVolume:=NextVolume^;
   Folder:=TPath.Combine(AbsoluteFile(Directory),READER_SESSION_PREFIX+Result.ID);
   if DirectoryExists(UpdateIOPath(Folder)) then raise Exception.Create('Папка сеанса чтения уже существует.');
