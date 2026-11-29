@@ -6,3 +6,7 @@
 - Never use drive E: for tests, test inputs, outputs or temporary files. The user reports that this drive is unreliable. Use G: for test work instead.
 - Do not delete or move temporary files belonging to another active chat, including the game project. Do not delete conversation history to recover space.
 - User libraries are tested using isolated copies. Keep unrelated untracked work intact.
+
+## App update compatibility
+
+- Before publishing an app update, test the exact compact archive on x86 and x64 with the updater from each of the two preceding public releases. If an older updater rejects the archive, keep the verified intermediate release downloadable and document that upgrade path in the new release notes.
