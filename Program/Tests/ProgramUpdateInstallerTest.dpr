@@ -252,6 +252,11 @@ begin
           'HomeLibReader','3.0.0.18',ProgramUpdatePlatform) then
         raise Exception.Create('Wrong Reader package version validation');
     end
+    else if Mode='--normalize-compact' then
+    begin
+      Guard(ParamStr(2));
+      CompleteCompactPackageNames(ParamStr(2),ParamStr(3));
+    end
     else if Mode='--prepared-helper' then
     begin
       Guard(ParamStr(2));

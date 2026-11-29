@@ -345,6 +345,11 @@ begin
 
   Application.MainFormOnTaskbar := True;
   Application.Title := 'HomeLibre';
+  try
+    CompleteCompactPackageNames(ExtractFilePath(ParamStr(0)),PROGRAM_RELEASE_VERSION);
+  except
+    on E: Exception do LogDiagnosticError('compact-installation',E);
+  end;
   // Choose the persisted style before constructing any window. A late switch
   // recreates all VCL handles and exposes the initial light frame at startup.
   Application.CreateForm(TDMUser, DMUser);

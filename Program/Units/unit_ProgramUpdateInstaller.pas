@@ -54,6 +54,7 @@ function InstalledComponentFiles(const AppPath, ID: string): TUpdateFiles;
 function ComponentFilesFromManifest(const ManifestFile, ID: string): TUpdateFiles;
 procedure AdoptComponentFileInventory(const AppPath, ID, ManifestFile: string);
 procedure CompleteLegacyReaderName(const Executable: string);
+procedure CompleteCompactPackageNames(const Directory, Release: string);
 function CheckedUpdateChildPath(const Root, Name: string): string;
 function PreparedProgramUpdateHelper(const Job, Tag, Platform, ExpectedSHA256: string): string;
 function SafeComponentFile(const ID, RelativeName: string): Boolean;
@@ -2046,6 +2047,64 @@ begin
     var Language:=PCardinal(NativeUInt(Translations)+NativeUInt(I)*SizeOf(DWORD))^;
     Key:=Format('\StringFileInfo\%.4x%.4x\%s',[LoWord(Language),HiWord(Language),Field]);
     if VerQueryValue(@Data[0],PChar(Key),Value,Length) and (Length>0) then Exit(PChar(Value));
+  end;
+end;
+
+procedure CompleteCompactPackageNames(const Directory, Release: string);
+var OldManifest, NewManifest, Canonical, Source, Destination: string;
+  Manifest: TJSONObject; Files: TUpdateFiles; Members: TJSONArray; TargetLock: TMutex;
+  Entry: TJSONObject;
+  function Matches(const Path: string; const Item: TUpdateFile): Boolean;
+  begin
+    Result:=FileExists(Path) and (TFile.GetSize(Path)=Item.Size) and
+      SameText(UpdateSHA256(Path),Item.SHA256);
+  end;
+begin
+  if not FileExists(TPath.Combine(Directory,UPDATE_MANIFEST)) then Exit;
+  OldManifest:=ChildPath(Directory,UPDATE_MANIFEST);
+  NewManifest:=ChildPath(Directory,CANONICAL_UPDATE_MANIFEST);
+  TargetLock:=AcquireUpdateTarget(Directory);
+  try
+    if not FileExists(OldManifest) or (TFile.GetSize(OldManifest)>1024*1024) then Exit;
+    Manifest:=ReadJSON(OldManifest);
+    try
+      if (Manifest.GetValue<Integer>('format',0)<>1) or
+        (Manifest.GetValue<string>('release','')<>Release) or
+        (Manifest.GetValue<string>('platform','')<>ProgramUpdatePlatform) or
+        (Manifest.GetValue<string>('component','')<>'') or
+        (Manifest.GetValue<string>('distribution','')<>'minimal') or
+        not (Manifest.GetValue('bundle') is TJSONArray) then Exit;
+      Files:=ManifestFiles(Manifest);
+      Members:=Manifest.GetValue<TJSONArray>('files');
+      for var I:=0 to High(Files) do
+      begin
+        Canonical:=CanonicalRuntimeName(Files[I].Name);
+        if SameText(Files[I].Name,LEGACY_UPDATE_HELPER_NAME) then Canonical:=UPDATE_HELPER_NAME;
+        if SameText(Files[I].Name,LEGACY_READER_LICENSE_NAME) then Canonical:=READER_LICENSE_NAME;
+        if Files[I].Name=Canonical then Continue;
+        Source:=ChildPath(Directory,Files[I].Name);
+        Destination:=ChildPath(Directory,Canonical);
+        if FileExists(Source) then
+        begin
+          if not Matches(Source,Files[I]) then Exit;
+          if FileExists(Destination) then
+          begin
+            if not Matches(Destination,Files[I]) then Exit;
+            TFile.Delete(Source);
+          end
+          else TFile.Move(Source,Destination);
+        end
+        else if not Matches(Destination,Files[I]) then Exit;
+        Entry:=TJSONObject(Members.Items[I]);
+        Entry.RemovePair('path').Free;
+        Entry.AddPair('path',Canonical);
+      end;
+      if not FileExists(NewManifest) then WriteJSON(NewManifest,Manifest);
+      TFile.Delete(OldManifest);
+    finally Manifest.Free; end;
+  finally
+    TargetLock.Release;
+    TargetLock.Free;
   end;
 end;
 
