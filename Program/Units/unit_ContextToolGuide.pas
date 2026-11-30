@@ -18,7 +18,7 @@ type
     FTimer:TTimer;
     FTopic,FTitle,FSummary,FDetails,FAnchor,FReaderSettingsFile:string;
     FContextID:Integer;
-    FLayout,FDestroying,FShownThisSession,FFirstUseEnabled:Boolean;
+    FLayout,FDestroying,FShownThisSession:Boolean;
     procedure EnsurePopup;
     procedure LayoutPopup;
     procedure PopupResized(Sender:TObject);
@@ -114,7 +114,7 @@ begin
   Preferences:=FReaderSettingsFile;
   if Preferences='' then Preferences:=Settings.SettingsFileName;
   FGuide:=TFirstUseGuide.CreateGuide(FPopup,FBody,FTopic,PROGRAM_RELEASE_VERSION,
-    Preferences,FSummary,FDetails,False,FReaderSettingsFile<>'',FFirstUseEnabled);
+    Preferences,FSummary,FDetails,False,FReaderSettingsFile<>'');
   FGuide.Name:='ToolFirstUseGuide';
   if (FContextID>0) and HelpTopicAvailable(FContextID,FAnchor) then FGuide.OnMore:=More;
   FGuide.OnResize:=GuideResized;
@@ -176,7 +176,6 @@ begin ShowHelpTopic(FContextID,FAnchor); end;
 
 procedure TContextToolGuide.FirstUse;
 begin
-  FFirstUseEnabled:=True;
   FTimer.Enabled:=True;
 end;
 

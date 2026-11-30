@@ -12,7 +12,7 @@ type
     FToggle, FMore, FHelp: TButton;
     FNever: TCheckBox;
     FTopic, FVersion, FPreferences: string;
-    FExpanded, FLayout, FOfferAutomaticPreference: Boolean;
+    FExpanded, FLayout: Boolean;
     FLayoutPPI: Integer;
     FOnMore: TNotifyEvent;
     procedure Toggle(Sender: TObject);
@@ -28,8 +28,7 @@ type
   public
     constructor CreateGuide(AOwner: TComponent; AParent: TWinControl;
       const Topic, Version, Preferences, Summary, Details: string;
-      ShowHelpButton:Boolean=True; UseReaderPalette:Boolean=False;
-      OfferAutomaticPreference:Boolean=True);
+      ShowHelpButton:Boolean=True; UseReaderPalette:Boolean=False);
     procedure Expand;
     procedure Dismiss;
     property Expanded: Boolean read FExpanded;
@@ -43,13 +42,12 @@ uses Winapi.Windows, System.SysUtils, System.IniFiles, System.Math,
 
 constructor TFirstUseGuide.CreateGuide(AOwner: TComponent; AParent: TWinControl;
   const Topic, Version, Preferences, Summary, Details: string;
-  ShowHelpButton,UseReaderPalette,OfferAutomaticPreference:Boolean);
+  ShowHelpButton,UseReaderPalette:Boolean);
 var Ini: TMemIniFile; Suppressed: Boolean;
 begin
   inherited Create(AOwner);
   BevelOuter := bvNone; ShowCaption := False;
   FTopic := Topic; FVersion := Version; FPreferences := Preferences;
-  FOfferAutomaticPreference := OfferAutomaticPreference;
   FExpanded := True;
   Ini := nil; Suppressed := False;
   try
@@ -86,7 +84,7 @@ begin
   FMore.Parent := Self;
   FMore.Name := 'GuideMore'; FMore.Caption := 'Подробнее…'; FMore.OnClick := More;
   FNever.Parent := Self;
-  FNever.Name := 'GuideNever'; FNever.Caption := 'Не раскрывать автоматически'; FNever.Checked := Suppressed;
+  FNever.Name := 'GuideNever'; FNever.Caption := 'Больше не показывать автоматически'; FNever.Checked := Suppressed;
   if ShowHelpButton then
   begin
     FHelp := TButton.Create(Self); FHelp.Parent := Self;
@@ -137,15 +135,12 @@ begin
     end;
     FSummary.SetBounds(Margin,Y,WidthAvailable,Max(S(28),Fit(FSummary)));
     WidthAvailable:=Max(S(100),ClientWidth-2*Margin); Inc(Y,FSummary.Height+Gap);
-    FDetails.Visible := FExpanded; FNever.Visible := FExpanded and FOfferAutomaticPreference;
+    FDetails.Visible := FExpanded; FNever.Visible := FExpanded;
     FToggle.Visible := FExpanded; FMore.Visible := FExpanded and Assigned(FOnMore);
     if FExpanded then
     begin
       FDetails.SetBounds(Margin,Y,WidthAvailable,Fit(FDetails)); Inc(Y,FDetails.Height+Gap);
-      if FNever.Visible then
-      begin
-        FNever.SetBounds(Margin,Y,WidthAvailable,S(24)); Inc(Y,FNever.Height+Gap);
-      end;
+      FNever.SetBounds(Margin,Y,WidthAvailable,S(24)); Inc(Y,FNever.Height+Gap);
       FToggle.Caption := 'Понятно';
     end
     else begin Height := Y; Exit; end;
@@ -176,7 +171,7 @@ procedure TFirstUseGuide.Toggle(Sender: TObject);
 var ReturnFocus: Boolean;
 begin
   ReturnFocus := Assigned(FHelp) and FToggle.Focused;
-  if FExpanded and FOfferAutomaticPreference then
+  if FExpanded then
     try
       Remember;
       FToggle.ShowHint := False;

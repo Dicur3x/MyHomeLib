@@ -598,6 +598,7 @@ begin
     FCountWorker := TCountThread.Create(FCollection);
   RefreshStorage;
   RefreshButtons;
+  FSearchGuide.FirstUse;
 end;
 
 procedure TfrmCollectionTextSearch.DoHide;
@@ -754,6 +755,7 @@ begin
       else FreeSpace.Caption := 'Свободно на диске '+IndexSizeText(FEstimateFree);
       CreateButton.Enabled := IndexHasSpace(FEstimateFree);
       EstimateModeChanged(FSetupFastPhrases);
+      SetupGuide.FirstUse;
       Choice := Dialog.ShowModal;
       SetupGuide.Hide;
       case Choice of

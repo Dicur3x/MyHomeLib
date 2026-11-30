@@ -1108,19 +1108,22 @@ type
     FEmpty: TLabel;
     FGo: TButton;
     FNumbers: TCheckBox;
+    FToolGuide: TContextToolGuide;
     procedure NumbersChanged(Sender: TObject);
     procedure Filter(Sender: TObject);
     procedure OpenSelected(Sender: TObject);
     procedure TreeKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure TreeResize(Sender: TObject);
     procedure DrawNode(Sender: TCustomTreeView; Node: TTreeNode; State: TCustomDrawState; var DefaultDraw: Boolean);
+  protected
+    procedure DoShow; override;
   public
     constructor CreateFor(Reader: TfrmBuiltinReader);
     function SelectedChapter: Integer;
   end;
 
 constructor TReaderContentsDialog.CreateFor(Reader: TfrmBuiltinReader);
-var Row, Footer: TPanel; Close: TButton; Guide: TContextToolGuide;
+var Row, Footer: TPanel; Close: TButton;
 begin
   inherited CreateNew(Reader); FReader:=Reader;
   Caption:='Оглавление'; Position:=poOwnerFormCenter; BorderStyle:=bsSizeable;
@@ -1140,12 +1143,12 @@ begin
   FGo.Anchors:=[akRight,akBottom]; FGo.Caption:='Перейти'; FGo.Default:=True; FGo.ModalResult:=mrOk;
   Close:=TReaderPaletteButton.Create(Self); Close.Parent:=Footer; Close.SetBounds(500,8,112,28);
   Close.Anchors:=[akRight,akBottom]; Close.Caption:='Закрыть'; Close.Cancel:=True; Close.ModalResult:=mrCancel;
-  Guide:=TContextToolGuide.CreateForTool(Self,Footer,'reader-contents','Как пользоваться оглавлением',
+  FToolGuide:=TContextToolGuide.CreateForTool(Self,Footer,'reader-contents','Как пользоваться оглавлением',
     'Введите часть названия, чтобы найти главу. Раскройте стрелку рядом с главой, чтобы увидеть её подразделы.',
     'Выберите строку и нажмите «Перейти» или дважды щёлкните по заголовку. Флажок над списком добавляет номера главам, у которых нет номера в книге.',
     0,'',Reader.FSettingsFile);
-  Guide.HelpButton.Anchors:=[akLeft,akTop];
-  Guide.HelpButton.SetBounds(12,8,28,28);
+  FToolGuide.HelpButton.Anchors:=[akLeft,akTop];
+  FToolGuide.HelpButton.SetBounds(12,8,28,28);
   FTree:=TReaderPaletteTree.Create(Self); FTree.Parent:=Self; FTree.Align:=alClient;
   FTree.ReadOnly:=True; FTree.RowSelect:=True; FTree.HideSelection:=False;
   FTree.ShowLines:=False; FTree.ShowRoot:=True; FTree.ShowButtons:=True; FTree.BorderStyle:=bsNone;
@@ -1160,6 +1163,12 @@ begin
   ClientWidth:=MulDiv(624,CurrentPPI,96);
   ClientHeight:=Min(MulDiv(640,CurrentPPI,96),Max(MulDiv(320,CurrentPPI,96),Monitor.WorkareaRect.Height-80));
   TreeResize(nil); ActiveControl:=FSearch;
+end;
+
+procedure TReaderContentsDialog.DoShow;
+begin
+  inherited;
+  FToolGuide.FirstUse;
 end;
 
 procedure TReaderContentsDialog.TreeResize(Sender: TObject);
