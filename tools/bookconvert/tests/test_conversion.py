@@ -852,6 +852,16 @@ class ConversionTests(unittest.TestCase):
                 self.assertEqual(c.serialized(c.xml(actual.read('OEBPS/' + filename))),
                                  c.serialized(c.xml(expected.read('OEBPS/' + filename))))
 
+    def test_large_fb2_reports_work_before_writing_epub(self):
+        source = self.root / 'streamed-progress.fb2'
+        source.write_bytes(self.source.read_bytes() + b' ' * (4 * 1024 * 1024))
+        progress = []
+        with mock.patch.object(c, 'MAX_FILE', source.stat().st_size - 1):
+            c.fb2_to_epub(source, self.root / 'streamed-progress.epub', set(), maximum=c.MAX_TOTAL,
+                          progress=lambda stage, completed, total: progress.append((stage, completed, total)))
+        self.assertIn(('reading-fb2-source', 4 * 1024 * 1024, source.stat().st_size), progress)
+        self.assertTrue(any(stage == 'preparing-fb2-images' and total > 0 for stage, _, total in progress))
+
     def test_ibooks_html_keeps_ordinary_chapters_but_refuses_widgets(self):
         epub = self.generic(first='<p>Первый абзац<p>Второй абзац', notes_in_spine=False)
         with zipfile.ZipFile(epub) as archive:

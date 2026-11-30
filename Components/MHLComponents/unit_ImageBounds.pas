@@ -4,7 +4,7 @@ interface
 uses System.Classes, System.SysUtils;
 // Read dimensions without invoking an image decoder or allocating pixel data.
 function ImageDimensions(const Stream: TStream; out Width, Height: Integer): Boolean;
-function ImageFitsMemory(const Stream: TStream; const MaxBytes: Int64): Boolean;
+function ImageFitsMemory(const Stream: TStream; const MaxBytes: Int64; FirstGifFrameOnly: Boolean = False): Boolean;
 
 implementation
 uses System.Math;
@@ -82,7 +82,7 @@ begin
   finally Stream.Position:=Saved; end;
 end;
 
-function ImageFitsMemory(const Stream: TStream; const MaxBytes: Int64): Boolean;
+function ImageFitsMemory(const Stream: TStream; const MaxBytes: Int64; FirstGifFrameOnly: Boolean): Boolean;
 var W,H: Integer; Saved, Next: Int64; B: Byte;
   Header: array[0..12] of Byte; Pixels, Frames: Int64;
   function SkipBlocks: Boolean;
@@ -125,6 +125,7 @@ begin
             Inc(Frames,Int64(W)*H); if Frames+Pixels>MaxBytes div 4 then Exit;
             if Header[8] and $80<>0 then Stream.Position:=Stream.Position+3*(1 shl ((Header[8] and 7)+1));
             if (Stream.Position>=Stream.Size) or (Stream.Read(B,1)<>1) or not SkipBlocks then Exit;
+            if FirstGifFrameOnly then Exit(True);
           end;
         else Exit; end;
       end;

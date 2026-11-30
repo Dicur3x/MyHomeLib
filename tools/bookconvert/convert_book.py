@@ -668,7 +668,7 @@ def xml(data, maximum=MAX_FILE, *, namespace_warnings=None):
 
 
 def parse_fb2_file(path, maximum, *, keep_binary_data, binary_files=None, binary_directory=None,
-                   maximum_nodes=500000, part_completed=None):
+                   maximum_nodes=500000, part_completed=None, read_progress=None):
     """Parse large FB2 in chunks, retaining image data only when it will be used."""
     class Structure(ET.TreeBuilder):
         depth = nodes = 0
@@ -741,11 +741,15 @@ def parse_fb2_file(path, maximum, *, keep_binary_data, binary_files=None, binary
     with Path(path).open('rb') as stream:
         try:
             remaining = maximum
+            last_report = 0
             while chunk := stream.read(min(256 * 1024, remaining + 1)):
                 remaining -= len(chunk)
                 if remaining < 0:
                     raise ConversionError('Файл превышает предел конвертации (' + str(maximum // 1024 // 1024) + ' МБ).')
                 parser.Parse(chunk, False)
+                if read_progress is not None and maximum - remaining - last_report >= 4 * 1024 * 1024:
+                    last_report = maximum - remaining
+                    read_progress(last_report)
             parser.Parse(b'', True)
             return tree.close()
         except (expat.ExpatError, LookupError) as error:
@@ -2901,8 +2905,14 @@ def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check
                 nodes += section_nodes
                 text_length += section_text
 
+            source_size = source.stat().st_size
+
+            def read_progress(completed):
+                progress('reading-fb2-source', completed, source_size)
+
             book = parse_fb2_file(source, maximum, keep_binary_data=False, binary_files=files,
-                                  binary_directory=root, maximum_nodes=10_000_000, part_completed=spool_part)
+                                  binary_directory=root, maximum_nodes=10_000_000, part_completed=spool_part,
+                                  read_progress=read_progress if progress is not None else None)
             write_fb2_epub(book, source, output, warnings, files, progress, working_directory=root, check=check,
                            stored_bodies=documents)
         return
@@ -2977,9 +2987,12 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
             text_ids.update(node.get('id') for node in body.iter() if node.get('id'))
         used_ids.update(text_ids)
     partial_jpegs, unreadable_jpegs = {}, set()
-    for index, binary in enumerate(children(book, 'binary')):
+    binaries = children(book, 'binary')
+    for index, binary in enumerate(binaries):
         if check is not None:
             check()
+        if progress is not None and stored_bodies is not None and index % 8 == 0:
+            progress('preparing-fb2-images', index, len(binaries))
         identity = binary.get('id', '')
         stored = binary_files[binary] if binary_files is not None else None
         if stored is not None:
@@ -4691,19 +4704,26 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
             except (ConversionError, ValueError, zipfile.BadZipFile):
                 return None
 
-        def css_declarations(node):
-            classes = set(node.get('class', '').split())
+        @lru_cache(maxsize=4096)
+        def matching_css(name, classes):
             matched = []
             for index, (selector, properties) in enumerate(css_rules):
-                bits = selector.split('.'); name = bits[0]
-                if (not name or name == tag(node)) and set(bits[1:]).issubset(classes):
-                    matched.append((len(bits[1:]) * 100 + bool(name), index, properties))
-            style_text = ';'.join(properties for _, _, properties in sorted(matched)) + ';' + node.get('style', '')
+                selector_tag, *required = selector.split('.')
+                if (not selector_tag or selector_tag == name) and classes.issuperset(required):
+                    matched.append((len(required) * 100 + bool(selector_tag), index, properties))
+            return ';'.join(properties for _, _, properties in sorted(matched))
+
+        @lru_cache(maxsize=4096)
+        def parse_declarations(style_text, inline_style):
             declarations = {}
-            for entry in style_text.split(';'):
+            for entry in (style_text + ';' + inline_style).split(';'):
                 if ':' in entry:
                     key, value = entry.split(':', 1); declarations[key.strip().lower()] = value.strip().lower()
             return declarations
+
+        def css_declarations(node):
+            return parse_declarations(matching_css(tag(node), frozenset(node.get('class', '').split())),
+                                      node.get('style', ''))
 
         def styled(node, result):
             if tag(result) not in {'p', 'subtitle', 'v', 'text-author', 'style', 'a', 'strong', 'emphasis', 'td', 'th'}: return result
@@ -7019,7 +7039,7 @@ def main():
         print(text)
         return 0
     except (ConversionError, OSError, UnicodeError, LookupError, zipfile.BadZipFile, RecursionError, ValueError, MemoryError) as error:
-        message = 'Не хватило памяти для преобразования книги. Попробуйте уменьшить размер изображений.' if isinstance(error, MemoryError) else str(error)
+        message = 'Не хватило памяти для преобразования книги.' if isinstance(error, MemoryError) else str(error)
         details = {'error': message, 'used_tools': sorted(used_tools)}
         if isinstance(error, ComponentRequired): details['required_component'] = error.component
         if isinstance(error, FB2ImageRecoveryRequired): details['recoverable_fb2_image'] = True

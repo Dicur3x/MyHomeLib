@@ -1724,6 +1724,11 @@ type
     Text, Base: string;
     ListImages: Boolean;
   end;
+  TEpubNoteTarget = record
+    Node: IXMLDOMNode;
+    Duplicate: Boolean;
+  end;
+  TEpubNoteIndex = TDictionary<string,TEpubNoteTarget>;
   TWordVisibility = (wvInherited, wvVisible, wvHidden);
   TWordListIndent = record
     Left, First: string;
@@ -1760,7 +1765,7 @@ const
   WordNoteName: array[TWordNoteKind] of string = ('footnote','endnote');
 var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
   Binaries: TDictionary<string,TFB2PictureData>; Paths: TDictionary<string,string>;
-  Resources: TDictionary<string,TBytes>; NoteFiles: TDictionary<string,IXMLDOMDocument3>; Zip: TZipFile;
+  Resources: TDictionary<string,TBytes>; NoteFiles: TObjectDictionary<string,TEpubNoteIndex>; Zip: TZipFile;
   CSS: TReaderCSS; CSSCache: TDictionary<string,string>; HasFB2Styles: Boolean;
   CellColorIndexes: TDictionary<Cardinal,Integer>;
   RequestedEpubStyles, LoadedEpubStyles: TList<TEpubStyleSheet>;
@@ -3770,13 +3775,23 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Child:=Child.nextSibling;
     end;
   end;
-  function NodeWithID(const N: IXMLDOMNode; const ID: string; Depth: Integer = 0): IXMLDOMNode;
-  var J: Integer;
+  procedure IndexEpubNoteTargets(const N: IXMLDOMNode; Index: TEpubNoteIndex; Depth: Integer = 0);
+  var Child: IXMLDOMNode; ID: string; Target: TEpubNoteTarget;
   begin
-    Check; Result:=nil; if (N=nil) or (Depth>256) then Exit;
-    if Attribute(N,'id')=ID then Exit(N);
-    for J:=0 to N.childNodes.length-1 do
-    begin Result:=NodeWithID(N.childNodes.item[J],ID,Depth+1); if Assigned(Result) then Exit; end;
+    Check; if (N=nil) or (Depth>256) then Exit;
+    ID:=Attribute(N,'id');
+    if ID<>'' then
+    begin
+      if Index.TryGetValue(ID,Target) then Target.Duplicate:=True
+      else begin Target.Node:=N; Target.Duplicate:=False; end;
+      Index.AddOrSetValue(ID,Target);
+    end;
+    Child:=N.firstChild;
+    while Assigned(Child) do
+    begin
+      IndexEpubNoteTargets(Child,Index,Depth+1);
+      Child:=Child.nextSibling;
+    end;
   end;
   procedure RepairSplitFB2Chapter(const Section: IXMLDOMNode);
   var TitleNode, LabelNode, NumberNode, CaptionNode: IXMLDOMNode; NumberText, CaptionText: string;
@@ -6587,7 +6602,8 @@ begin
   LoadedEpubStyles:=TList<TEpubStyleSheet>.Create;
   ListMarkerBytes:=TDictionary<string,TBytes>.Create;
   Binaries:=TDictionary<string,TFB2PictureData>.Create; Paths:=TDictionary<string,string>.Create;
-  Resources:=TDictionary<string,TBytes>.Create; NoteFiles:=TDictionary<string,IXMLDOMDocument3>.Create;
+  Resources:=TDictionary<string,TBytes>.Create;
+  NoteFiles:=TObjectDictionary<string,TEpubNoteIndex>.Create([doOwnsValues]);
   WordPictureFallbacks:=nil; WordStyleRules:=nil; WordRenderedDrawings:=nil; WordFloatingDrawings:=nil; WordStyles:=nil;
   WordDefaultHidden:=False; WordHasVisibilityStyles:=False;
   WordPictureTemplates:=nil;
@@ -6890,31 +6906,31 @@ begin
         begin
           Check; I:=Pos('#',NoteLink.Target); if I=0 then Continue;
           CurrentPath:=Copy(NoteLink.Target,1,I-1); ID:=Copy(NoteLink.Target,I+1,MaxInt);
-          if Zip.IndexOf(CurrentPath)<0 then Continue;
           try
-          if not NoteFiles.TryGetValue(CurrentPath,Document) then
+          var Index: TEpubNoteIndex;
+          if not NoteFiles.TryGetValue(CurrentPath,Index) then
           begin
-            // Remember a broken resource as well: repeated references must not reread it.
+            // Index each note document once, even when thousands of links point to it.
+            // Remember missing or unreadable documents too.
             NoteFiles.Add(CurrentPath,nil);
-            ReadZip(CurrentPath,Data); Document:=XMLDocument(Data,rteAutomatic,nil,Warnings,CurrentPath); NoteFiles[CurrentPath]:=Document;
+            if Zip.IndexOf(CurrentPath)<0 then Continue;
+            ReadZip(CurrentPath,Data); Document:=XMLDocument(Data,rteAutomatic,nil,Warnings,CurrentPath);
             CollectNotes(Document.documentElement,CurrentPath+'#',False);
-          end;
-          if not Assigned(Document) then Continue;
-          Node:=NodeWithID(Document.documentElement,ID);
-          if (Node=nil) and ID.Contains(#$00A0) then
-          begin
-            // The note may be outside the spine, so check its own document.
-            var Alternative:=ID.Replace(#$00A0,' ');
-            var Candidates:=Document.selectNodes('//*[@id]');
-            for var CandidateIndex:=0 to Candidates.length-1 do
-            begin
-              Check;
-              var Candidate:=Candidates.item[CandidateIndex];
-              if Attribute(Candidate,'id')<>Alternative then Continue;
-              if Node<>nil then begin Node:=nil; Break; end;
-              Node:=Candidate;
+            Index:=TEpubNoteIndex.Create;
+            try
+              IndexEpubNoteTargets(Document.documentElement,Index);
+              NoteFiles[CurrentPath]:=Index;
+            except
+              Index.Free;
+              raise;
             end;
           end;
+          if not Assigned(Index) then Continue;
+          var Target: TEpubNoteTarget;
+          Node:=nil;
+          if Index.TryGetValue(ID,Target) then Node:=Target.Node
+          else if ID.Contains(#$00A0) and Index.TryGetValue(ID.Replace(#$00A0,' '),Target) and
+            not Target.Duplicate then Node:=Target.Node;
           if Assigned(Node) then
           begin
             var Text:=Trim(NoteText(Node));

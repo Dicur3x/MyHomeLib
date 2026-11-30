@@ -137,6 +137,9 @@ begin
   Result := sfUnknown;
   sz := Stream.Read(Buffer, SizeOf(Buffer));
   try
+    // URLMon may identify embedded JPEG metadata as a different file type.
+    if (sz>=3) and (Buffer[0]=$FF) and (Buffer[1]=$D8) and (Buffer[2]=$FF) then
+      Exit(sfJPEGImage);
     if NOERROR = FindMimeFromData(nil, nil, @Buffer, sz, nil, 0, pwszMIME, 0) then
     try
       strMIME := pwszMIME;

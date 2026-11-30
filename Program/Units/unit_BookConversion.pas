@@ -267,6 +267,7 @@ var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetT
   PreparingWordNotes: Boolean;
   LastSequence, CompletedPages, PageTotal, LastPercent, RenderedPages, KindleCompleted: Integer;
   WrittenEpubResources, CheckedEpubResources, PreparedGifs, PreparedDocumentChunks, PreparedWordTotal: Integer;
+  ReadFb2SourceBytes, PreparedFb2Images: Integer;
   PreparedChmDocuments, WrittenFb2Resources, WrittenFb2Sections, CheckedFb2Sections: Integer;
   Header: TBytes; MaximumInput: Int64;
   ImageOptionsName, ImageChoiceName: string; ImageChoiceHandled: Boolean;
@@ -384,6 +385,7 @@ begin
   Started:=GetTickCount64; LastAdvance:=Started; LastPoll:=0;
   KindleWriting:=False; KindleCompleted:=0;
   WrittenEpubResources:=-1; CheckedEpubResources:=-1; PreparedGifs:=0; PreparedDocumentChunks:=0; PreparedWordTotal:=0;
+  ReadFb2SourceBytes:=0; PreparedFb2Images:=-1;
   PreparingWordNotes:=False;
   PreparedChmDocuments:=-1; WrittenFb2Resources:=-1;
   WrittenFb2Sections:=0; CheckedFb2Sections:=0;
@@ -470,6 +472,18 @@ begin
         begin
           PreparedDocumentChunks:=Completed;
           Advanced:=True;
+        end
+        else if StreamingConversion and (Actual='.fb2') and (TargetExtension='.epub') and not Finalizing and
+          (Stage='reading-fb2-source') and (Total<=MAX_LARGE_FB2_CONVERSION_SOURCE) and
+          (Completed>ReadFb2SourceBytes) and (Completed<=Total) then
+        begin
+          ReadFb2SourceBytes:=Completed; Advanced:=True;
+        end
+        else if StreamingConversion and (Actual='.fb2') and (TargetExtension='.epub') and not Finalizing and
+          (Stage='preparing-fb2-images') and (Total>0) and (Total<=20000) and
+          (Completed>PreparedFb2Images) and (Completed>=0) and (Completed<=Total) then
+        begin
+          PreparedFb2Images:=Completed; Advanced:=True;
         end
         else if (Stage='preparing-images') and (Pos('|'+Extension+'|','|.cbz|.cbr|.cb7|')>0) and
           not Finalizing and (PageTotal=0) and (Total=0) and (Completed>0) and (Completed<=5000) then
@@ -754,6 +768,10 @@ begin
         // PDFium's decoded page resources can exceed the ordinary converter
         // limit even for a small on-disk PDF. Keep a bounded job for export.
         if (Extension='.pdf') and not ForReading and (TargetExtension<>'.pdf') then
+          ConverterMemoryLimit:=NativeUInt(1024)*1024*1024;
+        // EPUB to FB2 keeps parsed chapters and the generated text in memory.
+        // Even a small compressed input can expand past the ordinary limit.
+        if (Actual='.epub') and not ForReading and (TargetExtension='.fb2') then
           ConverterMemoryLimit:=NativeUInt(1024)*1024*1024;
         // WebView2 needs the same bounded allocation for pagination and for
         // MathML snapshots. The job still owns every process in the renderer.

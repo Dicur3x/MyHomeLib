@@ -328,17 +328,26 @@ var
   SavedPosition: Int64;
   StreamFormat: TStreamFormat;
   Converted, GraphicStream: TStream;
+  FirstGifFrameOnly: Boolean;
 begin
   Result := nil;
   if not Assigned(ImageStream) then Exit;
   SavedPosition:=ImageStream.Position;
+  FirstGifFrameOnly:=False;
   if not ImageFitsMemory(ImageStream,MaxDecodedBytes) then
   begin
     // A metafile retains its bounded vector command stream, not a pixel grid.
     if ImageStream.Size>16*1024*1024 then Exit;
     try ImageStream.Position:=0; StreamFormat:=DetectStreamFormat(ImageStream);
     finally ImageStream.Position:=SavedPosition; end;
-    if StreamFormat<>sfMetafile then Exit;
+    if StreamFormat=sfGif then
+    begin
+      // WIC decodes one frame. Bound that frame and its canvas independently
+      // of the memory the animation would need in the normal GIF decoder.
+      if not ImageFitsMemory(ImageStream,MaxDecodedBytes,True) then Exit;
+      FirstGifFrameOnly:=True;
+    end
+    else if StreamFormat<>sfMetafile then Exit;
   end;
   Converted := nil;
   try
@@ -357,7 +366,7 @@ begin
     if not IsSupportedImageFormat(StreamFormat) then
       Exit;
 
-    Result := InternalCreateGraphic(StreamFormat);
+    if not FirstGifFrameOnly then Result := InternalCreateGraphic(StreamFormat);
     if Assigned(Result) then
     try
       GraphicStream.Position := 0;
