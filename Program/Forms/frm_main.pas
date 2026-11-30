@@ -150,6 +150,8 @@ type
     miUpdateFromFile: TMenuItem;
     miGoToAuthor: TMenuItem;
     tlbrMain: TToolBar;
+    tbtnSearchSeparator: TToolButton;
+    tbtnCollectionTextSearch: TToolButton;
     tbtnCatalogSearch: TToolButton;
     tbtnRead: TToolButton;
     tbSendToDevice: TToolButton;
@@ -464,6 +466,7 @@ type
     acViewShowLocalOnly: TAction;
     acToolsQuickSearch: TAction;
     acCatalogSearch: TAction;
+    acCollectionTextSearch: TAction;
     acToolsUpdateOnlineCollections: TAction;
     acCollectionUpdateFromFile: TAction;
     N83: TMenuItem;
@@ -640,6 +643,7 @@ type
     procedure ShowLocalOnlyUpdate(Sender: TObject);
 
     procedure QuickSearchExecute(Sender: TObject);
+    procedure ShowCollectionTextSearch(Sender: TObject);
     procedure CatalogSearchExecute(Sender: TObject);
     procedure CatalogSearchUpdate(Sender: TObject);
     procedure UpdateOnlineCollectionExecute(Sender: TObject);
@@ -840,7 +844,6 @@ type
     procedure WMSettingChange(var Message: TMessage); message WM_SETTINGCHANGE;
     procedure WMApplicationTheme(var Message: TMessage); message WM_MHL_APP_THEME;
     procedure ShowOPDS(Sender: TObject);
-    procedure ShowCollectionTextSearch(Sender: TObject);
     procedure ShowLiveFolders(Sender: TObject);
     procedure LiveFolderTick(Sender: TObject);
     procedure StartLiveFolders;
@@ -4834,7 +4837,8 @@ var
   Collection: TCollectionInfo;
   Form: TfrmCollectionTextSearch;
 begin
-  if not Assigned(FCollection) then Exit;
+  CatalogSearchUpdate(acCollectionTextSearch);
+  if not acCollectionTextSearch.Enabled then Exit;
   Collection := FSystemData.GetCollectionInfo(FCollection.CollectionID);
   if isOnlineCollection(Collection.CollectionType) then
   begin
@@ -6216,11 +6220,8 @@ begin
   OPDSMenu.Caption:='Каталог для читалки (OPDS)…';
   OPDSMenu.OnClick:=ShowOPDS; Section.Add(OPDSMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miCollectionTextSearch';
-  FilterMenu.Caption:='Поиск по текстам книг…';
-  FilterMenu.OnClick:=ShowCollectionTextSearch; Section.Add(FilterMenu);
-  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miLiveFolders';
-  FilterMenu.Caption:='Живые папки…';
-  FilterMenu.OnClick:=ShowLiveFolders; miTools.Add(FilterMenu);
+  FilterMenu.Action:=acCollectionTextSearch;
+  miTools.Insert(Section.MenuIndex,FilterMenu);
   try
     if FileExists(LiveFolderStorePath(Settings.DataDir)) then StartLiveFolders;
   except
@@ -6358,6 +6359,9 @@ begin
   MoveMenuItem(miExplorerImportShortcut,Section);
   miPdfdjvu.Caption:='Из папки: книги других форматов…';
   miFBDImport.Caption:='Из папки: архивы с описаниями FBD…';
+  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miLiveFolders';
+  FilterMenu.Caption:='Живые папки…'; FilterMenu.OnClick:=ShowLiveFolders;
+  N39.Insert(miFb2Import.MenuIndex+1,FilterMenu);
   N6.Caption:='Обслуживание каталога';
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miMissingBookRecords';
   FilterMenu.Caption:='Найти записи без файлов…'; FilterMenu.OnClick:=ReviewMissingBooksExecute;
@@ -6439,6 +6443,7 @@ begin
   // Keep that gap at each monitor DPI while holding the designed row height.
   tlbrMain.AutoSize := False;
   tlbrMain.Margins.Top := MulDiv(4, CurrentPPI, 96);
+  tlbrMain.Margins.Right := MulDiv(45, CurrentPPI, 96);
   UpdateDownloadToolbarSize;
 
   ConnectTreeControllers;
@@ -6828,6 +6833,7 @@ begin
     FThemeToolbar.ButtonWidth:=MulDiv(36,NewDPI,96);
   end;
   tlbrMain.Margins.Top := MulDiv(4, NewDPI, 96);
+  tlbrMain.Margins.Right := MulDiv(45, NewDPI, 96);
   UpdateDownloadToolbarSize;
   UpdateThemeToolbar;
   UpdateSearchBookLayout;

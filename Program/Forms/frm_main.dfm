@@ -66,7 +66,7 @@
     Height = 44
     Margins.Left = 3
     Margins.Top = 3
-    Margins.Right = 3
+    Margins.Right = 45
     Margins.Bottom = 0
     Align = alTop
     AllowTextButtons = True
@@ -78,7 +78,7 @@
     ShowHint = True
     TabOrder = 0
     Transparent = True
-    Wrapable = False
+    Wrapable = True
     object tbtnRead: TToolButton
       Left = 6
       Top = 2
@@ -233,8 +233,21 @@
       Action = acHelpHelp
       ImageIndex = 26
     end
-    object tbtnCatalogSearch: TToolButton
+    object tbtnSearchSeparator: TToolButton
       Left = 485
+      Top = 2
+      Width = 8
+      Style = tbsSeparator
+    end
+    object tbtnCollectionTextSearch: TToolButton
+      Left = 493
+      Top = 2
+      Action = acCollectionTextSearch
+      AutoSize = True
+      Style = tbsTextButton
+    end
+    object tbtnCatalogSearch: TToolButton
+      Left = 624
       Top = 2
       Action = acCatalogSearch
       AutoSize = True
@@ -5088,6 +5101,13 @@
       Hint = #1055#1086#1082#1072#1079#1099#1074#1072#1090#1100' '#1090#1086#1083#1100#1082#1086' '#1079#1072#1075#1088#1091#1078#1077#1085#1085#1099#1077' '#1082#1085#1080#1075#1080
       OnExecute = ShowLocalOnlyExecute
       OnUpdate = ShowLocalOnlyUpdate
+    end
+    object acCollectionTextSearch: TAction
+      Category = #1050#1085#1080#1075#1072
+      Caption = #1055#1086#1080#1089#1082#32#1087#1086#32#1090#1077#1082#1089#1090#1072#1084#8230
+      Hint = #1055#1086#1080#1089#1082#32#1087#1086#32#1090#1077#1082#1089#1090#1072#1084#32#1082#1085#1080#1075#32#1074#32#1090#1077#1082#1091#1097#1077#1081#32#1083#1086#1082#1072#1083#1100#1085#1086#1081#32#1082#1086#1083#1083#1077#1082#1094#1080#1080
+      OnExecute = ShowCollectionTextSearch
+      OnUpdate = CatalogSearchUpdate
     end
     object acCatalogSearch: TAction
       Category = #1050#1085#1080#1075#1072

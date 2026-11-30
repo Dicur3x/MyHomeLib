@@ -79,7 +79,7 @@ type
     FSearch, FIndex, FRebuild, FDelete, FMove, FPrevious, FNext, FOpen: TButton;
     FPhrase, FFolder: TEdit;
     FProgress, FResultStatus, FStorage, FSetupEstimate: TLabel;
-    FSetupMode: TRadioGroup;
+    FSetupFastPhrases: TCheckBox;
     FMatches: TListView;
     FTimer: TTimer;
     FPageIndex, FNextOffset: Integer;
@@ -91,6 +91,7 @@ type
     procedure CheckExcerpt;
     procedure StartIndex;
     function ConfirmCreateIndex(Rebuild: Boolean = False): Boolean;
+    function SelectedSetupLayout: TCollectionTextLayout;
     procedure EstimateModeChanged(Sender: TObject);
     function EstimateText(Layout: TCollectionTextLayout): string;
     procedure RefreshStorage;
@@ -601,9 +602,11 @@ function TfrmCollectionTextSearch.ConfirmCreateIndex(Rebuild: Boolean): Boolean;
 var
   Folder: string;
   Dialog: TForm;
-  FolderInfo: TLabel;
+  FolderPath: TEdit;
+  FreeSpace: TLabel;
   CreateButton: TButton;
   Choice: TModalResult;
+  FooterTop: Integer;
 
   function LabelAt(const Name: string; Y, Height: Integer): TLabel;
   begin
@@ -615,14 +618,14 @@ var
     Result.SetBounds(12,Y,576,Height);
   end;
 
-  function DialogButton(const Name, Caption: string; X, Width: Integer; Choice: TModalResult): TButton;
+  function DialogButton(const Name, Caption: string; X, Y, Width: Integer; Choice: TModalResult): TButton;
   begin
     Result := TButton.Create(Dialog);
     Result.Parent := Dialog;
     Result.Name := Name;
     Result.Caption := Caption;
     Result.ModalResult := Choice;
-    Result.SetBounds(X,260,Width,28);
+    Result.SetBounds(X,Y,Width,28);
   end;
 
 begin
@@ -637,45 +640,57 @@ begin
     Dialog.Position := poOwnerFormCenter;
     Dialog.BorderStyle := bsDialog;
     Dialog.ClientWidth := 600;
-    Dialog.ClientHeight := 300;
+    FooterTop := 191;
+    if Rebuild then Inc(FooterTop,26);
+    Dialog.ClientHeight := FooterTop+40;
     Dialog.HelpContext := HelpContext;
-    FolderInfo := LabelAt('IndexFolderInfo',12,68);
-    FSetupMode := TRadioGroup.Create(Dialog);
-    FSetupMode.Parent := Dialog;
-    FSetupMode.Name := 'CollectionTextIndexMode';
-    FSetupMode.Caption := 'Режим индекса';
-    FSetupMode.SetBounds(12,87,576,84);
-    FSetupMode.Items.Add('Меньше места, фразы проверяются по книгам');
-    FSetupMode.Items.Add('Быстрее поиск фраз, индекс больше');
-    FSetupMode.ItemIndex := Ord(FLayout);
-    FSetupEstimate := LabelAt('CollectionTextIndexEstimate',181,73);
-    FSetupMode.OnClick := EstimateModeChanged;
-    DialogButton('CollectionTextSetupHelp','?',12,29,mrNone).OnClick := HelpClick;
-    if not Rebuild then DialogButton('CollectionTextChooseFolder','Выбрать папку…',51,151,mrRetry);
-    CreateButton := DialogButton('CollectionTextConfirmCreate','Создать индекс',348,130,mrOk);
+
+    LabelAt('IndexFolderLabel',12,18).Caption := 'Папка индекса';
+    FolderPath := TEdit.Create(Dialog);
+    FolderPath.Parent := Dialog;
+    FolderPath.Name := 'IndexFolderPath';
+    FolderPath.ReadOnly := True;
+    FolderPath.SetBounds(12,34,576,24);
+    if not Rebuild then
+    begin
+      FolderPath.Width := 424;
+      DialogButton('CollectionTextChooseFolder','Выбрать папку…',444,32,144,mrRetry);
+    end;
+    FreeSpace := LabelAt('IndexDiskSpace',67,22);
+    FSetupEstimate := LabelAt('CollectionTextIndexEstimate',95,61);
+
+    FSetupFastPhrases := TCheckBox.Create(Dialog);
+    FSetupFastPhrases.Parent := Dialog;
+    FSetupFastPhrases.Name := 'CollectionTextIndexFastPhrases';
+    FSetupFastPhrases.Caption := 'Ускорить поиск фраз (индекс займёт больше места)';
+    FSetupFastPhrases.SetBounds(12,158,576,24);
+    FSetupFastPhrases.Checked := FLayout=ctlPositions;
+    FSetupFastPhrases.OnClick := EstimateModeChanged;
+    if Rebuild then LabelAt('IndexRebuildNote',190,21).Caption := 'Книги и каталог сохранятся.';
+
+    DialogButton('CollectionTextSetupHelp','?',12,FooterTop,29,mrNone).OnClick := HelpClick;
+    CreateButton := DialogButton('CollectionTextConfirmCreate','Создать индекс',348,FooterTop,130,mrOk);
     if Rebuild then CreateButton.Caption := 'Перестроить';
     CreateButton.Default := True;
-    DialogButton('CollectionTextCancelCreate','Отмена',488,100,mrCancel).Cancel := True;
+    DialogButton('CollectionTextCancelCreate','Отмена',488,FooterTop,100,mrCancel).Cancel := True;
     ApplyMHLControlTheme(Dialog);
     repeat
       FEstimateFree := CollectionDiskFree(Folder);
       if Rebuild and (FEstimateFree>=0) then Inc(FEstimateFree,CollectionTextIndexBytes(FIndexPath));
-      FolderInfo.Caption := Folder;
-      if FEstimateFree>=0 then
-      begin
-        if Rebuild then FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'После удаления старого индекса свободно '
-        else FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'Свободно ';
-        FolderInfo.Caption := FolderInfo.Caption+IndexSizeText(FEstimateFree);
-      end;
-      if Rebuild then FolderInfo.Caption := FolderInfo.Caption+sLineBreak+'Книги и каталог сохранятся.';
+      FolderPath.Text := Folder;
+      if FEstimateFree<0 then FreeSpace.Caption := 'Свободное место на диске неизвестно.'
+      else if Rebuild then
+        FreeSpace.Caption := 'Свободно после удаления старого индекса '+IndexSizeText(FEstimateFree)
+      else FreeSpace.Caption := 'Свободно на диске '+IndexSizeText(FEstimateFree);
       CreateButton.Enabled := IndexHasSpace(FEstimateFree);
-      EstimateModeChanged(FSetupMode);
+      EstimateModeChanged(FSetupFastPhrases);
       Choice := Dialog.ShowModal;
       case Choice of
         mrOk:
           begin
             try
               SaveIndexFolder(Folder);
+              FLayout := SelectedSetupLayout;
               Result := True;
             except
               on E: Exception do FProgress.Caption := 'Не удалось сохранить папку индекса. ' + E.Message;
@@ -690,7 +705,7 @@ begin
     until False;
   finally
     FSetupEstimate := nil;
-    FSetupMode := nil;
+    FSetupFastPhrases := nil;
     Dialog.Free;
   end;
 end;
@@ -713,19 +728,22 @@ begin
     Exit('Ориентир по замерам FB2 — '+IndexSizeText(UpperBytesPerBook*1000)+' на тысячу книг.');
   if FBookCount=0 then Exit('В коллекции нет записей FB2, EPUB или TXT для индексации.');
   Bytes := FBookCount*UpperBytesPerBook;
-  Result := 'Примерно '+IndexSizeText(FBookCount*LowerBytesPerBook)+' – '+IndexSizeText(Bytes)+
-    ' для '+FormatFloat('#,##0',FBookCount)+' книг FB2, EPUB и TXT. '+
-    'Итоговый размер зависит от объёма текста и доступности файлов.';
+  Result := 'Для '+FormatFloat('#,##0',FBookCount)+' книг понадобится примерно '+
+    IndexSizeText(FBookCount*LowerBytesPerBook)+' – '+IndexSizeText(Bytes)+'.';
   if not IndexHasSpace(FEstimateFree,Bytes) then
     Result := Result+sLineBreak+'По верхней оценке может не хватить '+
       IndexSizeText(Bytes+IndexDiskReserve-FEstimateFree)+'.';
 end;
 
+function TfrmCollectionTextSearch.SelectedSetupLayout: TCollectionTextLayout;
+begin
+  if FSetupFastPhrases.Checked then Result := ctlPositions
+  else Result := ctlTerms;
+end;
+
 procedure TfrmCollectionTextSearch.EstimateModeChanged(Sender: TObject);
 begin
-  if Assigned(FSetupMode) and (FSetupMode.ItemIndex>=0) then
-    FLayout := TCollectionTextLayout(FSetupMode.ItemIndex);
-  if Assigned(FSetupEstimate) then FSetupEstimate.Caption := EstimateText(FLayout);
+  if Assigned(FSetupEstimate) then FSetupEstimate.Caption := EstimateText(SelectedSetupLayout);
 end;
 
 procedure TfrmCollectionTextSearch.MoveIndexClick(Sender: TObject);
@@ -802,7 +820,7 @@ begin
   begin
     FBookCount := FCountWorker.BookCount;
     FreeAndNil(FCountWorker);
-    if Assigned(FSetupEstimate) then EstimateModeChanged(FSetupMode);
+    if Assigned(FSetupEstimate) then EstimateModeChanged(FSetupFastPhrases);
   end;
   CheckSearch;
   CheckExcerpt;
