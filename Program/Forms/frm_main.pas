@@ -1515,7 +1515,6 @@ rstrFileNotFoundMsg = 'Файл %s не найден!' + CRLF + 'Проверь�
    rstrEditSeries = 'Редактирование серии';
    rstrAddingBookToGroup = 'Добавляем книги в группу...';
    rstrRemovingBookFromGroup = 'Удаляем книги из группы...';
-   rstrNeedSpecialDataTypeForSeries = 'Необходимо использовать отдельный тип данных для серии';
    rstrBookNotFoundInArchive = 'В архиве %s не найдено описания книги!';
    rstrCollectionNotRegistered = 'Коллекция не зарегистрирована!';
    rstrRemoveFromGroup = 'Удалить из группы';
@@ -11875,35 +11874,17 @@ end;
 
 procedure TfrmMain.miAddToSearchClick(Sender: TObject);
 var
-  Edit: TMHLButtonedEdit;
-  treeView: TVirtualStringTree;
   Node: PVirtualNode;
   Data: PAuthorData;
   Expression, AuthorCondition: string;
   QueryMode: TSearchQueryMode;
   Added: Boolean;
 begin
-  case ActiveView of
-    AuthorsView:
-      begin
-        treeView := tvAuthors;
-        Edit := edFFullName;
-      end;
-    SeriesView:
-      begin
-        Assert(False, rstrNeedSpecialDataTypeForSeries);
-        Exit;
-      end
-    else
-      // Assert убирается в Release, так что выходим явно: для других видов
-      // treeView и Edit остались бы неинициализированными
-      Assert(False);
-      Exit;
-  end;
+  if ActiveView <> AuthorsView then Exit;
 
-  Node := treeView.GetFirstSelected;
+  Node := tvAuthors.GetFirstSelected;
   if not Assigned(Node) then Exit;
-  Expression := Edit.Text;
+  Expression := edFFullName.Text;
   QueryMode := sqmLegacy;
   if Assigned(FSearchMode) then QueryMode := FSearchMode.Mode;
   if Trim(Expression) <> '' then
@@ -11918,7 +11899,7 @@ begin
   Added := False;
   while Assigned(Node) do
   begin
-    Data := treeView.GetNodeData(Node);
+    Data := tvAuthors.GetNodeData(Node);
     if Assigned(Data) then
     begin
       AuthorCondition := '="' + StringReplace(Data^.GetFullName, '"', '""', [rfReplaceAll]) + '"';
@@ -11926,11 +11907,11 @@ begin
       else Expression := Expression + ' OR' + CRLF + AuthorCondition;
       Added := True;
     end;
-    Node := treeView.GetNextSelected(Node);
+    Node := tvAuthors.GetNextSelected(Node);
   end;
   if Added then
   begin
-    Edit.Text := Expression;
+    edFFullName.Text := Expression;
     if Assigned(FSearchMode) then FSearchMode.Mode := sqmExpression;
   end;
 end;
@@ -13988,7 +13969,7 @@ begin
     if Personal.Hidden then FPersonalHideMenu.Caption:='Показывать автора'
     else FPersonalHideMenu.Caption:='Скрыть автора';
   end;
-  miAddToSearch.Visible := not (ActiveView in [GenresView, PublisherSeriesView]);
+  miAddToSearch.Visible := ActiveView = AuthorsView;
   FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and
     (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]);
   if FSelectorMergeMenu.Visible then

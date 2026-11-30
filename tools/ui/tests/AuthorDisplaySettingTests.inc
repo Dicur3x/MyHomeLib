@@ -133,6 +133,12 @@ begin
     Toggle := frmMain.FindComponent('miAuthorInitials') as TMenuItem;
     FavoriteToggle := frmMain.FindComponent('miAuthorInitialsFavorite') as TMenuItem;
     Require(Assigned(Toggle) and Assigned(FavoriteToggle), 'Existing author display menus are missing');
+    ShowPage(PAGE_AUTHORS); frmMain.pmAuthorPopup(frmMain.pmAuthor);
+    Require(frmMain.miAddToSearch.Visible, 'Add to Search is missing from the author menu');
+    ShowPage(PAGE_SERIES); frmMain.pmAuthorPopup(frmMain.pmAuthor);
+    Require(not frmMain.miAddToSearch.Visible, 'Add to Search is still present in the series menu');
+    ShowPage(PAGE_AUTHORS); frmMain.pmAuthorPopup(frmMain.pmAuthor);
+    Require(frmMain.miAddToSearch.Visible, 'Add to Search stayed hidden after returning to authors');
     for var Initials in TArray<Boolean>.Create(False, True) do
     begin
       AllAuthors; BeforeOrder := Order;
@@ -194,4 +200,5 @@ begin
   end;
   Writeln('PASS existing author initials/full-name menus preserve eleven Unicode/compound/incomplete names, card formatting, IDs, raw locate/search and profile choice');
   Writeln('PASS actual Add to Search preserves literal, legacy and expression drafts, escaped author quotes/apostrophes and generated OR mode');
+  Writeln('PASS Add to Search is shown for authors and hidden for series');
 end;
