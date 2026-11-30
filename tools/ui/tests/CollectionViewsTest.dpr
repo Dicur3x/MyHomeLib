@@ -7085,6 +7085,8 @@ begin
       begin TestUnifiedDescription(One,OneID); TestDescriptionPackagePreview; TestDescriptionSiteAndLayout; end
       else if ParamStr(1) = 'feedback20-main' then
         TestFeedback20(One,Two,OneID,TwoID)
+      else if ParamStr(1) = 'catalogue-notes-cleanup' then
+        TestCatalogueNotesCleanup(One)
       else if ParamStr(1) = 'compact-search-filters' then TestCompactSearchFilters
       else if ParamStr(1) = 'publisher-search' then
         TestPublisherSearch(One, OneID)

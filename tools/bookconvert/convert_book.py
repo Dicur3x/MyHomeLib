@@ -3478,6 +3478,55 @@ def epub_fragment_manifest_aliases(archive, package_path, package, groups, check
     return skipped
 
 
+def recover_epub_duplicate_resources(archive, package_path, package, metadata, spine, groups, skipped, warnings):
+    duplicates = {identity: entries for identity, entries in groups.items()
+                  if len(entries) > 1 and identity not in skipped
+                  and all(set(item.attrib) == {'id', 'href', 'media-type'} for item in entries)}
+    if not duplicates:
+        return
+    spine_refs = {identity: [] for identity in duplicates}
+    spine_items = list(children(spine, 'itemref'))
+    for item in spine_items:
+        if (identity := item.get('idref')) in spine_refs:
+            spine_refs[identity].append(item)
+    other_refs = {item.get(key) for item in package.iter()
+                  for key in ('toc', 'fallback', 'fallback-style', 'media-overlay')}
+    other_refs.update(item.get('refines', '').removeprefix('#') for item in package.iter())
+    other_refs.update(item.get('content') for item in children(metadata, 'meta') if item.get('name') == 'cover')
+    guide = first(package, 'guide')
+    guide_hrefs = {item.get('href') for item in children(guide, 'reference')} if guide is not None else set()
+    existing = set(groups)
+    for identity, entries in duplicates.items():
+        if identity in other_refs:
+            continue
+        try:
+            paths = [archive.resolve(package_path, item.get('href', '')) for item in entries]
+        except (ConversionError, ValueError):
+            continue
+        if len(set(paths)) != len(paths) or any(path not in archive.names or fragment for path, fragment in paths):
+            continue
+        refs = spine_refs[identity]
+        media = [item.get('media-type') for item in entries]
+        if refs:
+            # The guide identifies the opening document independently. Pair the
+            # repeated spine entries with the distinct XHTML entries in order.
+            if (len(refs) != len(entries) or not all(mime in EPUB_XHTML_TYPES for mime in media)
+                    or refs[0] is not spine_items[0] or entries[0].get('href') not in guide_hrefs):
+                continue
+        elif (len(entries) != 2 or not any(mime in EPUB_MISLABELED_XHTML_TYPES for mime in media)
+              or not any(mime in {'image/jpeg', 'image/png', 'image/gif', 'image/webp'} for mime in media)):
+            continue
+        for i, item in enumerate(entries[1:], 1):
+            replacement = f'{identity}-homelibre-{i}'
+            while replacement in existing:
+                replacement += '-2'
+            item.set('id', replacement)
+            if refs:
+                refs[i].set('idref', replacement)
+            existing.add(replacement)
+        warnings.add('Восстановлены отдельные ресурсы EPUB, ошибочно записанные с одним идентификатором.')
+
+
 def epub_reading_order(archive, warnings, check=None, *, allow_partial_epub=False,
                        include_cover_pages=False, attached_styles=None, spool_directory=None):
     """Read the spine and the local XHTML documents linked from it."""
@@ -3495,6 +3544,7 @@ def epub_reading_order(archive, warnings, check=None, *, allow_partial_epub=Fals
     skipped = epub_fragment_manifest_aliases(archive, package_path, package, groups, check)
     if skipped:
         warnings.add('Восстановлены переходы EPUB к иллюстрациям и разделам книги.')
+    recover_epub_duplicate_resources(archive, package_path, package, metadata, spine, groups, skipped, warnings)
     items = {}
     for item in manifest:
         key = item.get('id')

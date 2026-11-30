@@ -4,6 +4,7 @@
 
 [О программе](../../README.md) · [Сборка и проверки](../../BUILDING.md)
 
+- [HomeLibre 3.0 beta 21](RELEASE_NOTES_3.0.0_pre1.21.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.21)
 - [HomeLibre 3.0 beta 20](RELEASE_NOTES_3.0.0_pre1.20.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.20)
 - [HomeLibre 3.0 beta 19](RELEASE_NOTES_3.0.0_pre1.19.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.19)
 - [HomeLibre 3.0 beta 18](RELEASE_NOTES_3.0.0_pre1.18.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.18) · [Подробности проверки](../audits/2026-11-20-usr-compatibility-followup.md#сообщения-после-выхода-beta-17)

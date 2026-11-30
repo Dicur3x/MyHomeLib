@@ -170,9 +170,6 @@ type
     BtnFav_add: TToolButton;
     tbtnSettings: TToolButton;
     pmScripts: TPopupMenu;
-    MenuItem1: TMenuItem;
-    MenuItem2: TMenuItem;
-    MenuItem3: TMenuItem;
     pmiScripts: TMenuItem;
     mmiScripts: TMenuItem;
     miSyncOnline: TMenuItem;
@@ -1263,6 +1260,8 @@ type
     procedure CreateSearchPanelAdapter;
     procedure UpdateSearchGuide(Active: Boolean);
     procedure BrowseAllReaderNotes(Sender: TObject);
+    procedure ShowCatalogueReaderNotes(const Notice: string);
+    function TryOpenReaderNote(const Note: TReaderAnnotation): string;
     procedure OpenReaderNote(const Note: TReaderAnnotation);
     procedure RefreshNotesSearch;
     procedure UpdateSearchBookLayout;
@@ -3257,8 +3256,8 @@ begin
   SubItem.ImageIndex := 1;
   pmCollection.Items.Add(SubItem);
 
-  miCopyToCollection.Enabled := (miCopyToCollection.Count > 0);
-  miCollSelect.Enabled := (miCollSelect.Count > 0);
+  miCopyToCollection.Visible := miCopyToCollection.Count > 0;
+  miCollSelect.Visible := miCollSelect.Count > 0;
 end;
 
 procedure TfrmMain.CreateLanguageMenu;
@@ -3355,6 +3354,10 @@ begin
       miAddToGroup.Add(ItemP);
     end;
   end;
+  pmiGroups.Visible:=(ActiveView<>FavoritesView) and (pmiGroups.Count>0);
+  miAddToGroup.Visible:=pmiGroups.Visible;
+  if pmiGroups.Visible then BtnFav_add.DropdownMenu:=pmGroups
+  else BtnFav_add.DropdownMenu:=nil;
 end;
 
 procedure TfrmMain.CreateScriptMenu;
@@ -8323,11 +8326,19 @@ begin
 end;
 
 procedure TfrmMain.BrowseAllReaderNotes(Sender: TObject);
-var Note: TReaderAnnotation;
+begin ShowCatalogueReaderNotes(''); end;
+
+procedure TfrmMain.ShowCatalogueReaderNotes(const Notice: string);
+var Dialog: TReaderSavedDialog; SettingsFile: string;
 begin
+  SettingsFile:=ResolveReaderSettingsFile(Settings.DataDir);
+  Dialog:=TReaderSavedDialog.CreateProfile(Self,SettingsFile,TryOpenReaderNote,
+    function(const Notes: TArray<TReaderAnnotation>; out Unchecked: Integer): TArray<TReaderNoteCleanupEntry>
+    begin Result:=ReviewMissingCatalogueNotes(FSystemData,SettingsFile,Notes,Unchecked); end);
   try
-    if BrowseReaderNotes(Self,ResolveReaderSettingsFile(Settings.DataDir),Note) then OpenReaderNote(Note);
-  finally RefreshNotesSearch; end;
+    if Notice<>'' then Dialog.ShowNotice(Notice);
+    Dialog.ShowModal;
+  finally Dialog.Free; RefreshNotesSearch; end;
 end;
 
 procedure TfrmMain.RefreshNotesSearch;
@@ -8341,21 +8352,34 @@ begin
 end;
 
 procedure TfrmMain.OpenReaderNote(const Note: TReaderAnnotation);
+var Notice: string;
+begin
+  Notice:=TryOpenReaderNote(Note);
+  if Notice<>'' then ShowCatalogueReaderNotes(Notice);
+end;
+
+function TfrmMain.TryOpenReaderNote(const Note: TReaderAnnotation): string;
 var Book: TBookRecord; Ini: TMemIniFile; SettingsFile: string; Preferred: Integer;
 begin
-  Preferred:=-1; if Assigned(FCollection) then Preferred:=FCollection.CollectionID;
-  SettingsFile:=ResolveReaderSettingsFile(Settings.DataDir);
-  if not FindReaderNoteBook(FSystemData,SettingsFile,Note,Preferred,Book) then
-  begin
-    MHLShowInfo('Книга этой заметки не найдена в подключённых коллекциях. Сама заметка сохранена.'); Exit;
-  end;
-  if not Assigned(FCollection) or not CatalogBookAvailable(Book) then Exit;
-  Ini:=TMemIniFile.Create(SettingsFile,TEncoding.UTF8);
+  Result:='';
   try
-    Ini.WriteInteger('Book.'+Note.BookID,'Position',Note.Position); SaveMemIniFileAtomically(Ini);
-  finally Ini.Free; end;
-  // This is a resolved catalog note, independent of the selected group row.
-  ReadPreparedBook(Book,True,False,False,'',False,True);
+    Preferred:=-1; if Assigned(FCollection) then Preferred:=FCollection.CollectionID;
+    SettingsFile:=ResolveReaderSettingsFile(Settings.DataDir);
+    if not FindReaderNoteBook(FSystemData,SettingsFile,Note,Preferred,Book) then
+      Exit('Книга этой записи не найдена в подключённых коллекциях. Запись сохранена.');
+    if not Assigned(FCollection) or not CatalogBookAvailable(Book,False) then
+      Exit('Откройте коллекцию, чтобы перейти к книге. Запись сохранена.');
+    Ini:=TMemIniFile.Create(SettingsFile,TEncoding.UTF8);
+    try
+      Ini.WriteInteger('Book.'+Note.BookID,'Position',Note.Position); SaveMemIniFileAtomically(Ini);
+    finally Ini.Free; end;
+    ReadPreparedBook(Book,True,False,False,'',False,True);
+  except on E: Exception do
+    begin
+      LogDiagnosticError('open-catalogue-reader-note',E);
+      Result:='Не удалось открыть книгу. Запись сохранена.';
+    end;
+  end;
 end;
 
 procedure TfrmMain.SavePendingCatalogueReader(Persist: Boolean);
@@ -8626,6 +8650,11 @@ begin
       GroupNode: PVirtualNode; GroupData: PBookRecord;
     begin
       if Application.Terminated or (csDestroying in ComponentState) then Exit;
+      if Remembered and (ReaderKey.BookID>0) then
+      begin
+        FController.SetBookOpen(ReaderKey,False);
+        UpdateNodes(ReaderKey,nil);
+      end;
       if Reply.HasProgress and (Expected.BookKey.BookID>0) then
       begin
         if not Remembered then RememberBookOpened(Expected);
@@ -8667,8 +8696,14 @@ begin
     end,
     procedure
     begin
+      if Application.Terminated or (csDestroying in ComponentState) then Exit;
       RememberBookOpened(Expected);
       Remembered:=True;
+      if ReaderKey.BookID>0 then
+      begin
+        FController.SetBookOpen(ReaderKey,True);
+        UpdateNodes(ReaderKey,nil);
+      end;
     end);
 end;
 
@@ -12616,9 +12651,9 @@ begin
       Item.OnClick:=BookWebSearchClick;
       pmiSearchAuthorOnline.Add(Item);
     end;
-  pmiSearchBookOnline.Enabled := Length(FBookSearchURLs)>0;
-  pmiSearchAuthorOnline.Enabled := Length(FAuthorSearchURLs)>0;
-  pmiBookWebSearch.Visible := pmiSearchBookOnline.Enabled or pmiSearchAuthorOnline.Enabled;
+  pmiSearchBookOnline.Visible := Length(FBookSearchURLs)>0;
+  pmiSearchAuthorOnline.Visible := Length(FAuthorSearchURLs)>0;
+  pmiBookWebSearch.Visible := pmiSearchBookOnline.Visible or pmiSearchAuthorOnline.Visible;
 
   SetLength(FFavoriteBookAuthors,Length(Book^.Authors)); Count:=0;
   Seen:=TDictionary<string,Boolean>.Create;
@@ -13144,7 +13179,7 @@ begin
   FSearchFavoriteCheck.TabOrder := 1;
   FSearchFavoriteCheck.Caption := 'Только любимые авторы';
   FSearchFavoriteCheck.ShowHint := True;
-  FSearchFavoriteCheck.Hint := 'Все книги авторов, отмеченных сердечком на вкладке «Авторы». Поле автора можно оставить пустым. Поиск запускается кнопкой «Применить». Избранные книги — отдельный список.';
+  FSearchFavoriteCheck.Hint := 'Показать книги любимых авторов';
   FSearchFavoriteCheck.OnClick := SearchFavoriteClick;
 
   Panel := TPanel.Create(Self); Panel.Name := 'pnFavoriteAuthors';
@@ -14802,10 +14837,11 @@ begin
       miDelFavorites.Visible := False;
       miAddFavorites.Visible := True;
       BtnFav_add.Hint := rstrAddToFavorites;
-      BtnFav_add.DropdownMenu := pmGroups;
+      if pmGroups.Items.Count>0 then BtnFav_add.DropdownMenu:=pmGroups
+      else BtnFav_add.DropdownMenu:=nil;
       BtnFav_add.ImageIndex := 15;
-      pmiGroups.Visible := True;
-      miAddToGroup.Visible := True;
+      pmiGroups.Visible := pmiGroups.Count>0;
+      miAddToGroup.Visible := pmiGroups.Visible;
       miAdd2Favorites.Visible := True;
       miRemoveFromGroup.Visible := False;
     end;
@@ -15453,9 +15489,12 @@ begin
       Assert(Assigned(Data));
       if Assigned(Data) then
       begin
-        UpdateProc(Data);
+        if Assigned(UpdateProc) then
+        begin
+          UpdateProc(Data);
+          if Assigned(FBookPreviews[Tree.Tag]) then FBookPreviews[Tree.Tag].UpdateReadingProgress(Data^);
+        end;
         Tree.RepaintNode(Node);
-        if Assigned(FBookPreviews[Tree.Tag]) then FBookPreviews[Tree.Tag].UpdateReadingProgress(Data^);
       end;
     end;
   end;

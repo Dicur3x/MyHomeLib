@@ -146,12 +146,13 @@ def remove_profile(profile, work):
         try:
             shutil.rmtree(profile)
             return
-        except FileNotFoundError:
-            if not profile.exists():
-                return
-            raise
         except OSError as error:
-            if not isinstance(error, PermissionError) and getattr(error, 'winerror', None) != 145:
+            if isinstance(error, FileNotFoundError) and not profile.exists():
+                return
+            # Chromium may also remove a child between directory enumeration
+            # and deletion. Retry the remaining files when that race occurs.
+            if (not isinstance(error, (FileNotFoundError, PermissionError))
+                    and getattr(error, 'winerror', None) != 145):
                 raise
             if time.monotonic() >= deadline:
                 raise

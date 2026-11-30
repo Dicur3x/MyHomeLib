@@ -51,6 +51,13 @@ begin
         Require(Abs(Abs(Form.edProgramInterval.Font.Height) -
           MulDiv(BaseFontHeight, TargetPPI, BasePPI)) <= 1,
           'Settings interval font height did not scale');
+        var Sites := Form.btnWebSearchSites;
+        Require(Sites.Showing and Sites.Enabled and (Sites.Parent = Form.cbBookWebSearch.Parent) and
+          (Sites.Left >= Form.cbBookWebSearch.BoundsRect.Right) and (Sites.Top >= 0) and
+          (Sites.BoundsRect.Right <= Sites.Parent.ClientWidth) and
+          (Sites.BoundsRect.Bottom <= Sites.Parent.ClientHeight),
+          Format('Internet settings clip or cover the search sites button at %d DPI',[TargetPPI]));
+        Writeln('PASS Internet settings show the search sites button at ',TargetPPI,' DPI');
         Require((Form.cbProgramInterval.ItemIndex = 8) and
           not Form.udProgramInterval.Thousands and
           TryStrToInt(Form.edProgramInterval.Text,Parsed) and (Parsed = Value),

@@ -55,6 +55,10 @@ type
   protected
     procedure WndProc(var Message: TMessage); override;
   end;
+  TReaderPaletteListView = class(TListView)
+  private
+    procedure WMNotify(var Message: TWMNotify); message WM_NOTIFY;
+  end;
   TReaderPaletteColorBox = class(TColorBox)
   private
     FBeforeDropDown: Integer;
@@ -170,6 +174,55 @@ begin
         PaintReaderScroll(Handle,CurrentPPI,Color,Font.Color,Longint(OBJID_HSCROLL));
       end;
   end;
+end;
+
+procedure TReaderPaletteListView.WMNotify(var Message: TWMNotify);
+var Draw: PNMCustomDraw; Bounds, Column: TRect; DCState: Integer;
+  Shade: TColor; Caption: string;
+  procedure Fill(const Area: TRect; Color: TColor);
+  var Brush: HBRUSH;
+  begin
+    Brush:=CreateSolidBrush(ColorToRGB(Color));
+    try FillRect(Draw.hdc,Area,Brush); finally DeleteObject(Brush); end;
+  end;
+begin
+  if HandleAllocated and not (csDestroying in ComponentState) and Assigned(Message.NMHdr) and
+    (Message.NMHdr.code=NM_CUSTOMDRAW) and (Message.NMHdr.hwndFrom=ListView_GetHeader(Handle)) then
+  begin
+    Draw:=PNMCustomDraw(Message.NMHdr);
+    Shade:=ReaderBlendColor(Color,Font.Color,17);
+    case Draw.dwDrawStage of
+      CDDS_PREPAINT:
+        begin Message.Result:=CDRF_NOTIFYITEMDRAW or CDRF_NOTIFYPOSTPAINT; Exit; end;
+      CDDS_ITEMPREPAINT:
+        if Draw.dwItemSpec<NativeUInt(Columns.Count) then
+        begin
+          Bounds:=Draw.rc;
+          Fill(Bounds,Shade);
+          Fill(Rect(Bounds.Right-1,Bounds.Top,Bounds.Right,Bounds.Bottom),ReaderBlendColor(Color,Font.Color,60));
+          DCState:=SaveDC(Draw.hdc);
+          try
+            SelectObject(Draw.hdc,Font.Handle); SetTextColor(Draw.hdc,ColorToRGB(Font.Color));
+            SetBkMode(Draw.hdc,TRANSPARENT);
+            InflateRect(Bounds,-MulDiv(6,CurrentPPI,96),0);
+            Caption:=Columns[Integer(Draw.dwItemSpec)].Caption;
+            DrawText(Draw.hdc,PChar(Caption),Length(Caption),Bounds,
+              DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX);
+          finally RestoreDC(Draw.hdc,DCState); end;
+          Message.Result:=CDRF_SKIPDEFAULT; Exit;
+        end;
+      CDDS_POSTPAINT:
+        begin
+          Winapi.Windows.GetClientRect(Message.NMHdr.hwndFrom,Bounds);
+          for var I:=0 to Columns.Count-1 do
+            if Header_GetItemRect(Message.NMHdr.hwndFrom,I,@Column) then
+              Bounds.Left:=Max(Bounds.Left,Column.Right);
+          if not Bounds.IsEmpty then Fill(Bounds,Shade);
+          Message.Result:=CDRF_DODEFAULT; Exit;
+        end;
+    end;
+  end;
+  inherited;
 end;
 
 function ReaderThemeText(Index: Integer): TColor;

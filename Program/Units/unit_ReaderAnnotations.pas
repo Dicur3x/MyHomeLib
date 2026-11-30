@@ -14,6 +14,10 @@ type
     RangeStart, RangeEnd: Integer;
     RangeIsPageText: Boolean;
   end;
+  TReaderNoteCleanupEntry = record
+    Note: TReaderAnnotation;
+    ConfirmedMissing: Boolean;
+  end;
   TReaderAnnotationIndex = class
   private
     type

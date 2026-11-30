@@ -96,11 +96,12 @@ inherited frameNCWProgress: TframeNCWProgress
     object btnSaveLog: TButton
       Left = 14
       Top = 3
-      Width = 75
+      Width = 150
       Height = 25
       Anchors = [akLeft, akBottom]
-      Caption = #1057#1086#1093#1088#1072#1085#1080#1090#1100
+      Caption = #1057#1086#1093#1088#1072#1085#1080#1090#1100' '#1086#1090#1095#1105#1090#8230
       TabOrder = 0
+      OnClick = SaveLogClick
     end
   end
 end

@@ -82,6 +82,177 @@ end;
 
 procedure TestCatalogueDescription(const One: IBookCollection; OneID: Integer); forward;
 
+procedure ConfirmAllListedNotes(Accept: Boolean; EntryCount: Integer);
+begin
+  TThread.ForceQueue(nil,procedure
+    begin
+      for var I:=0 to Screen.FormCount-1 do
+        if Screen.Forms[I].Visible and (Screen.Forms[I].Name='ReaderDeleteAllListedNotesPrompt') then
+        begin
+          var Prompt:=Screen.Forms[I]; Prompt.ModalResult:=mrCancel;
+          var ShowsCount:=False;
+          for var Component in Prompt do
+            if (Component is TLabel) and string(TLabel(Component).Caption).Contains('('+IntToStr(EntryCount)+')') then
+              ShowsCount:=True;
+          Require(ShowsCount,'Bulk cleanup did not show the number of listed notes');
+          if Accept then Prompt.ModalResult:=mrOk;
+          Exit;
+        end;
+      Require(False,'Bulk cleanup did not ask for confirmation');
+    end,150);
+end;
+
+procedure ConfirmCatalogueNotesCleanup(Accept, SelectLegacy: Boolean; ConfirmedCount, LegacyCount: Integer;
+  DeleteAll: Boolean = False);
+begin
+  TThread.ForceQueue(nil,procedure
+    begin
+      for var I:=0 to Screen.FormCount-1 do
+        if Screen.Forms[I].Visible and (Screen.Forms[I].Name='ReaderDeleteMissingNotesPrompt') then
+        begin
+          var Prompt:=Screen.Forms[I];
+          try
+            Require(ColorToRGB(Prompt.Color)=ColorToRGB(MHLThemeBackground),'Cleanup review ignored the dark theme');
+            var List:=TListView(Prompt.FindComponent('NotesCleanupList'));
+            var Confirm:=TButton(Prompt.FindComponent('ConfirmNotesCleanup'));
+            Require(List.Items.Count=ConfirmedCount+LegacyCount,'Cleanup review omitted a candidate or included a protected note');
+            var Checked:=0;
+            for var Item in List.Items do
+              if Item.Checked then
+              begin
+                Inc(Checked);
+                Require(Item.SubItems[1]='Книга отсутствует в каталогах','Cleanup preselected a legacy note');
+              end;
+            Require((Checked=ConfirmedCount) and (Confirm.Enabled=(Checked>0)),'Wrong initial cleanup selection');
+            if DeleteAll then
+            begin
+              var Bulk:=TButton(Prompt.FindComponent('ConfirmAllNotesCleanup'));
+              Require(Bulk.Enabled,'Deleting all listed notes required individual checkmarks');
+              ConfirmAllListedNotes(Accept,List.Items.Count);
+              Bulk.Click;
+              Require(Prompt.ModalResult<>mrOk,'Bulk cleanup used the selected-only action');
+              if not Accept then
+              begin
+                Require(Prompt.ModalResult=mrNone,'Cancelling bulk confirmation closed the review');
+                Prompt.ModalResult:=mrCancel;
+              end;
+              Exit;
+            end;
+            if SelectLegacy then
+              for var Item in List.Items do
+                if Item.SubItems[1]='Старая заметка без привязки' then begin Item.Checked:=True; Break; end;
+            if Accept then
+            begin Require(Confirm.Enabled,'Checking the legacy note did not enable deletion'); Confirm.Click; end
+            else Prompt.ModalResult:=mrCancel;
+          except
+            Prompt.ModalResult:=mrCancel;
+            raise;
+          end;
+          Exit;
+        end;
+      Require(False,'Cleanup did not ask before deleting notes');
+    end,150);
+end;
+
+procedure TestCatalogueNotesCleanup(const One: IBookCollection);
+var Profile, OrphanID, LiveID, LegacyID, StandaloneID: string; Store: TReaderAnnotations;
+  MissingBook, LiveBook, LegacyBook, StandaloneBook, Found: TBookRecord; Notes: TArray<TReaderAnnotation>;
+  Review: TArray<TReaderNoteCleanupEntry>;
+  ExtraLegacyIDs: array[1..2] of string;
+  Unchecked: Integer; Ini: TMemIniFile; Ran: Boolean;
+  function AddNote(const Book: TBookRecord; Bind: Boolean): string;
+  var Note: TReaderAnnotation;
+  begin
+    Note:=Default(TReaderAnnotation);
+    Note.BookID:=ReaderNoteIdentity(ReaderHistoryName(Book,''));
+    Note.BookTitle:=Book.Title; Note.Text:='Проверка заметок';
+    if Bind then RegisterReaderNoteBook(Profile,Book,'');
+    Result:=Store.Put(Note);
+  end;
+begin
+  RequireIsolatedRegression;
+  Profile:=ResolveReaderSettingsFile(Settings.DataDir);
+  One.GetBookRecord(CreateBookKey(AddBook(One,'Removed note book','Test','ru','','0.1'),One.CollectionID),MissingBook,True);
+  One.GetBookRecord(CreateBookKey(AddBook(One,'Available note book','Test','ru','','0.1'),One.CollectionID),LiveBook,True);
+  Store:=TReaderAnnotations.Create(Profile);
+  try
+    OrphanID:=AddNote(MissingBook,True); LiveID:=AddNote(LiveBook,True);
+    LegacyBook:=LiveBook; LegacyBook.Title:='Legacy note book'; LegacyBook.LibID:=LegacyBook.Title;
+    LegacyBook.FileName:=LegacyBook.Title; LegacyID:=AddNote(LegacyBook,False);
+    StandaloneBook:=LegacyBook; StandaloneBook.Title:='Standalone old note'; StandaloneBook.LibID:=StandaloneBook.Title;
+    StandaloneBook.FileName:=StandaloneBook.Title; StandaloneID:=AddNote(StandaloneBook,False);
+    for var I:=Low(ExtraLegacyIDs) to High(ExtraLegacyIDs) do
+    begin
+      var Extra:=LegacyBook; Extra.Title:='Extra legacy note '+IntToStr(I);
+      Extra.LibID:=Extra.Title; Extra.FileName:=Extra.Title; ExtraLegacyIDs[I]:=AddNote(Extra,False);
+    end;
+    Notes:=Store.Items;
+  finally Store.Free; end;
+  var BookID:=ReaderNoteIdentity(ReaderHistoryName(LiveBook,''));
+  Ini:=TMemIniFile.Create(Profile,TEncoding.UTF8);
+  try
+    var Section:='Book.'+ReaderNoteIdentity(ReaderHistoryName(LegacyBook,''));
+    Ini.WriteString(Section,'Title',LegacyBook.Title); Ini.WriteInteger(Section,'Position',24);
+    Ini.WriteInteger(Section,'Zoom',100);
+    Section:='Book.'+ReaderNoteIdentity(ReaderHistoryName(StandaloneBook,''));
+    Ini.WriteString(Section,'StandaloneFile',Settings.AppPath+'standalone.fb2');
+    Ini.WriteInteger('Bookmarks.'+BookID,'Count',1); Ini.WriteInteger('Bookmarks.'+BookID,'Position0',10); Ini.UpdateFile;
+  finally Ini.Free; end;
+  One.DeleteBook(MissingBook.BookKey);
+  Review:=ReviewMissingCatalogueNotes(SystemDB,Profile,Notes,Unchecked);
+  Require((Length(Review)=4) and (Review[0].Note.ID=OrphanID) and Review[0].ConfirmedMissing and
+    (Review[1].Note.ID=LegacyID) and not Review[1].ConfirmedMissing and (Unchecked=1),
+    'Expected a confirmed catalogue orphan, a legacy orphan to review and a protected standalone note');
+  var Live:=Default(TReaderAnnotation);
+  for var Note in Notes do if Note.ID=LiveID then Live:=Note;
+  Require(FindReaderNoteBook(SystemDB,Profile,Live,One.CollectionID,Found) and
+    Found.BookKey.IsSameAs(LiveBook.BookKey),'The remaining catalogue book could not be resolved');
+  Ran:=False; SetMHLTheme(True);
+  TThread.ForceQueue(nil,procedure
+    begin
+      var Dialog: TForm:=nil;
+      for var I:=0 to Screen.FormCount-1 do
+        if Screen.Forms[I].Visible and (Screen.Forms[I] is TReaderSavedDialog) then
+        begin Dialog:=Screen.Forms[I]; Break; end;
+      Require(Assigned(Dialog),'The catalog notes action did not open its dialog');
+      try
+        var Manager:=TReaderSavedDialog(Dialog);
+        var List:=TListView(Manager.FindComponent('NotesList'));
+        var Status:=TLabel(Manager.FindComponent('NotesResultStatus'));
+        var Cleanup:=TButton(Manager.FindComponent('NotesDeleteMissing'));
+        for var Row:=0 to List.Items.Count-1 do
+          if List.Items[Row].SubItems[2]=LegacyBook.Title then
+          begin List.Items[Row].Selected:=True; List.Items[Row].Focused:=True; Break; end;
+        List.OnDblClick(List);
+        Require((Manager.ModalResult=mrNone) and Manager.Visible and (List.Items.Count=7) and
+          string(Status.Caption).Contains('Книга этой записи не найдена'),'Double-click closed notes or hid the missing-book message');
+        ConfirmCatalogueNotesCleanup(False,False,1,3,True); Cleanup.Click;
+        Require(List.Items.Count=7,'Cancelling bulk cleanup deleted an entry');
+        ConfirmCatalogueNotesCleanup(True,False,1,3); Cleanup.Click;
+        Require(List.Items.Count=6,'An unchecked legacy note was deleted with the confirmed orphan');
+        ConfirmCatalogueNotesCleanup(True,True,0,3); Cleanup.Click;
+        Require(List.Items.Count=5,'Review did not delete the manually selected legacy note');
+        ConfirmCatalogueNotesCleanup(True,False,0,2,True); Cleanup.Click;
+        Require((Manager.ModalResult=mrNone) and (List.Items.Count=3) and string(Status.Caption).Contains('Удалено заметок: 2'),
+          'Bulk cleanup did not delete exactly the unchecked notes in the review');
+        Ran:=True;
+      finally Dialog.ModalResult:=mrCancel; end;
+    end,150);
+  try TAction(frmMain.FindComponent('acAllReaderNotes')).Execute;
+  finally SetMHLTheme(False); end;
+  Require(Ran,'The actual catalogue notes dialog was not exercised');
+  Store:=TReaderAnnotations.Create(Profile);
+  try
+    Require(not Store.Find(OrphanID,Live) and not Store.Find(LegacyID,Live) and
+      Store.Find(LiveID,Live) and Store.Find(StandaloneID,Live),'Cleanup changed an unrelated note');
+    for var ID in ExtraLegacyIDs do Require(not Store.Find(ID,Live),'Bulk cleanup left a listed note behind');
+  finally Store.Free; end;
+  Ini:=TMemIniFile.Create(Profile,TEncoding.UTF8);
+  try Require(Ini.ReadInteger('Bookmarks.'+BookID,'Count',0)=1,'Cleanup deleted a bookmark');
+  finally Ini.Free; end;
+  Writeln('PASS catalogue notes double-click, themed review, explicit deletion, bulk confirmation and bookmark protection');
+end;
+
 procedure TestFeedback20(const One, Two: IBookCollection; OneID, TwoID: Integer);
 var A,B,C,Remapped: Integer; Book,Original,Found: TBookRecord;
   Criteria: TBookSearchCriteria; Iterator: IBookIterator;

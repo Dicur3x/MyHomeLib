@@ -3278,6 +3278,34 @@ class ConversionTests(unittest.TestCase):
                 archive.writestr('duplicate.xhtml','first'); archive.writestr('duplicate.xhtml','second')
         with self.assertRaises(c.ConversionError): c.convert_book(source,self.root/'duplicate.fb2')
         self.assertFalse((self.root/'duplicate.fb2').exists())
+
+    def test_repeated_opening_spine_id_preserves_both_documents_in_order(self):
+        source = self.generic('<p>Opening document.</p>', '<p>Remaining document.</p>')
+        with zipfile.ZipFile(source) as archive:
+            resources = {name: archive.read(name) for name in archive.namelist()}
+        package = ET.fromstring(resources['OPS/package.opf'])
+        manifest = c.first(package, 'manifest')
+        spine = c.first(package, 'spine')
+        entries = {item.get('href'): item for item in manifest}
+        second_id = entries['notes.xhtml'].get('id')
+        entries['notes.xhtml'].set('id', 'c')
+        next(ref for ref in spine if ref.get('idref') == second_id).set('idref', 'c')
+        guide = ET.SubElement(package, '{' + c.OP + '}guide')
+        ET.SubElement(guide, '{' + c.OP + '}reference', type='text', href='chapter.xhtml')
+        resources['OPS/package.opf'] = ET.tostring(package, encoding='utf-8')
+        with zipfile.ZipFile(source, 'w') as archive:
+            for name, data in resources.items():
+                archive.writestr(name, data)
+        before = digest(source)
+        output = self.root / 'recovered-spine.fb2'
+        result = c.convert_book(source, output)
+        self.validate_fb2(output)
+        flattened = c.plain(c.first(ET.parse(output).getroot(), 'body'))
+        self.assertLess(flattened.index('Opening document.'), flattened.index('Remaining document.'))
+        self.assertEqual(flattened.count('Remaining document.'), 1)
+        self.assertTrue(any('одним идентификатором' in warning for warning in result['warnings']))
+        self.assertEqual(digest(source), before)
+
     def test_same_catalog_entry_is_coalesced_but_ambiguity_fails(self):
         for ambiguous in [False,True]:
             source=self.generic('<p>Текст</p>','<p>Конец</p>')

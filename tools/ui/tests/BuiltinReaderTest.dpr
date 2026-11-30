@@ -2779,6 +2779,26 @@ begin
   Writeln('PASS async PDF responsive UI, uncached jumps, final destination, themes and cancellation');
 end;
 
+procedure AuditNotesBookPalette;
+var Dialog: TCustomForm; Books: TComboBox;
+begin
+  try
+    for var Dark:=False to True do
+    begin
+      SetMHLTheme(Dark);
+      Dialog:=CreateReaderNotesDialog(nil,'notes-book-palette.ini');
+      try
+        Books:=TComboBox(Dialog.FindComponent('NotesBooks'));
+        Require(Assigned(Books) and (Books.Style=csOwnerDrawFixed) and (Books.ItemIndex=0),
+          'The saved-notes book filter bypasses the palette or lacks the default choice');
+        Require(ColorToRGB(Books.Color)=ColorToRGB(MHLThemeField),
+          'The saved-notes book filter did not receive the catalogue field colour');
+      finally Dialog.Free; end;
+    end;
+  finally SetMHLTheme(False); end;
+  Writeln('PASS book filter uses the catalogue palette in light and dark themes');
+end;
+
 procedure AuditNoteDialogs;
 var Reader: TfrmBuiltinReader; Store: TReaderAnnotations; Notes: TArray<TReaderAnnotation>;
   Ini: TMemIniFile;
@@ -3116,6 +3136,58 @@ begin
   finally Reader.Free; end;
   Require(BeforeHash=THashSHA2.GetHashStringFromFile('css-style.epub'),'CSS rendering rewrote source EPUB');
   Writeln('PASS EPUB linked/embedded/inline CSS cascade, emphasis, alignment and relative sizes preserve body font, light/dark heading colors, Unicode copy and source');
+end;
+
+procedure AuditSearchPagination;
+const Query = 'ЛЮБЛЮ';
+var Reader: TfrmBuiltinReader; Progress: TLabel; Text: TStringBuilder;
+  MatchStart, PreviousStart, Total, LargerTotal: Integer; Parts: TArray<string>;
+  Watch: TStopwatch;
+  function WaitForTotal: Integer;
+  begin
+    Watch:=TStopwatch.StartNew;
+    while not Reader.GlobalPaginationReady and (Watch.ElapsedMilliseconds<8000) do
+    begin Application.ProcessMessages; CheckSynchronize(1); Sleep(5); end;
+    Require(Reader.GlobalPaginationReady,'The page count never finished');
+    Parts:=string(Progress.Caption).Split(['/']);
+    Require(Length(Parts)=2,'The status lacks current and total page numbers');
+    Result:=StrToInt(Parts[1]);
+  end;
+begin
+  Text:=TStringBuilder.Create;
+  try
+    for var I:=1 to 85 do
+    begin
+      if I=36 then Text.Append('Начало абзаца со словом '+Query+' и продолжением. ');
+      Text.AppendLine(Format('Строка %.3d. Длинный текст с пробелами для проверки перелистывания после поиска.',[I]));
+    end;
+    TFile.WriteAllText('search-pagination.txt',Text.ToString,TEncoding.UTF8);
+  finally Text.Free; end;
+  Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Reader.SetBounds(30,30,680,480); Reader.SetPageLayout(rplSingle); Reader.Show;
+    Reader.OpenBook('search-pagination.txt','Search pagination','search-pagination','search-pagination.ini','pdfium.dll');
+    WaitReady(Reader);
+    Progress:=TLabel(Reader.FindComponent('ReaderReadingPercent'));
+    Total:=WaitForTotal;
+    Require((Total>2) and string(Progress.Caption).Contains('1/'),'Opening page number is incorrect');
+    Reader.FindText(Query);
+    MatchStart:=Reader.TextPosition;
+    Require((MatchStart>0) and Reader.PageText.Contains(Query) and (Reader.HighlightCount=1),'The search result is missing');
+    Reader.PreviousPage;
+    PreviousStart:=Reader.TextPosition;
+    Require((PreviousStart<MatchStart) and (Reader.PageText<>'') and not Reader.PageText.Contains(Query),
+      'The previous page repeats text from the search result');
+    Reader.NextPage;
+    Require((Reader.TextPosition=MatchStart) and Reader.PageText.Contains(Query),'Forward lost the search page');
+    Reader.PreviousPage;
+    Require((Reader.TextPosition=PreviousStart) and not Reader.PageText.Contains(Query),'Back forward back changed the seam');
+    Reader.GoToPosition(0); Reader.ChangeSize(6);
+    LargerTotal:=WaitForTotal;
+    Require(LargerTotal>Total,'Changing the font did not recalculate the page count');
+    Reader.Close;
+  finally Reader.Free; end;
+  Writeln('PASS search page back and forward without overlap, current page and total after font change');
 end;
 
 procedure AuditSearchResults;
@@ -3619,6 +3691,7 @@ begin
       else if ParamStr(1)='selection-contrast' then AuditSelectionContrast
       else if ParamStr(1)='unspaced-history' then AuditUnspacedHistory
       else if ParamStr(1)='reader-note-ui' then begin AuditNoteDialogs; AuditDirectTextSelection; end
+      else if ParamStr(1)='notes-book-palette' then AuditNotesBookPalette
       else if ParamStr(1)='feedback16-reader' then begin AuditDirectTextSelection; AuditFeedbackPDF; AuditAsyncPDF; end
       else if ParamStr(1)='reader-additions' then
       begin
@@ -3642,6 +3715,7 @@ begin
       else if ParamStr(1)='oct10-reader' then AuditOctoberReader
       else if ParamStr(1)='raster-reader' then AuditRasterReader
       else if ParamStr(1)='release-pagination' then AuditReleasePagination
+      else if ParamStr(1)='search-pagination' then AuditSearchPagination
       else if ParamStr(1)='chapter-pages' then AuditChapterPages
       else if ParamStr(1)='split-fb2-chapter' then AuditSplitFB2Chapter
       else if ParamStr(1)='picture-zoom' then AuditPictureZoom
@@ -3899,10 +3973,12 @@ begin
     try
       Form.Show; Form.OpenBook('sample.fb2','Find','find','reader-test.ini','pdfium.dll'); WaitReady(Form);
       Watch:=TStopwatch.StartNew; Form.FindText('текст второй главы');
-      Require(Pos('Текст второй главы',Copy(Form.BookText,Form.TextPosition+1,40))=1,'Unicode native search position wrong after image');
+      Require((Pos('Текст второй главы',Copy(Form.BookText,Form.MatchPosition+1,40))=1) and
+        Form.PageText.Contains('Текст второй главы'),'Unicode native search position wrong after image');
       Writeln('PROFILE native text search_ms=',Watch.ElapsedMilliseconds);
       Form.FindText('ПЕРВАЯ ГЛАВА');
-      Require(Pos('Первая глава',Copy(Form.BookText,Form.TextPosition+1,40))=1,'Native search failed case-insensitive wrap');
+      Require((Pos('Первая глава',Copy(Form.BookText,Form.MatchPosition+1,40))=1) and
+        Form.PageText.Contains('Первая глава'),'Native search failed case-insensitive wrap');
       Position:=Form.TextPosition; Form.FindText('DefinitelyAbsentQuery');
       Require((Form.TextPosition=Position) and (Form.ReaderStatus.Caption='Текст не найден.'),'Absent search moved reading position'); Form.Close;
     finally Form.Free; end;

@@ -9,16 +9,11 @@ procedure ManageReaderFonts(Owner: TCustomForm; const SettingsFile: string;
 
 implementation
 
-uses Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, System.Types, System.Math, System.SysUtils, System.Classes,
+uses Winapi.Windows, Winapi.Messages, System.Types, System.Math, System.SysUtils, System.Classes,
   Vcl.Controls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, Vcl.Graphics, Vcl.ExtCtrls,
   unit_ReaderFonts, unit_ReaderFontDownloads, unit_ReaderPalette, unit_ContextToolGuide;
 
 type
-  TReaderFontListView = class(TListView)
-  private
-    procedure WMNotify(var Message: TWMNotify); message WM_NOTIFY;
-  end;
-
   TReaderWindowsFontList = class(TListBox)
   protected
     procedure DrawItem(Index: Integer; Rect: TRect; State: TOwnerDrawState); override;
@@ -107,51 +102,6 @@ begin
   Text:=Items[Index]; Inc(Rect.Left,4); Dec(Rect.Right,4);
   DrawText(Canvas.Handle,PChar(Text),Length(Text),Rect,DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX);
   if odFocused in State then Canvas.DrawFocusRect(Rect);
-end;
-
-procedure TReaderFontListView.WMNotify(var Message: TWMNotify);
-var Draw: PNMCustomDraw; Bounds: TRect; DCState: Integer; Brush: HBRUSH;
-begin
-  if not (csDestroying in ComponentState) and (Message.NMHdr <> nil) and (Message.NMHdr.hwndFrom = ListView_GetHeader(Handle)) and
-    (Message.NMHdr.code = NM_CUSTOMDRAW) then
-  begin
-    Draw := PNMCustomDraw(Message.NMHdr);
-    case Draw.dwDrawStage of
-      CDDS_PREPAINT:
-        begin Message.Result := CDRF_NOTIFYITEMDRAW or CDRF_NOTIFYPOSTPAINT; Exit; end;
-      CDDS_ITEMPREPAINT:
-        if Draw.dwItemSpec < NativeUInt(Columns.Count) then
-        begin
-          DCState := SaveDC(Draw.hdc);
-          Brush := CreateSolidBrush(ColorToRGB(Color));
-          try
-            Bounds := Draw.rc; FillRect(Draw.hdc,Bounds,Brush);
-            SelectObject(Draw.hdc,Font.Handle); SetTextColor(Draw.hdc,ColorToRGB(Font.Color));
-            SetBkMode(Draw.hdc,TRANSPARENT);
-            InflateRect(Bounds,-MulDiv(6,CurrentPPI,96),0);
-            var Caption := Columns[Integer(Draw.dwItemSpec)].Caption;
-            DrawText(Draw.hdc,PChar(Caption),Length(Caption),Bounds,
-              DT_LEFT or DT_VCENTER or DT_SINGLELINE or DT_END_ELLIPSIS or DT_NOPREFIX);
-          finally DeleteObject(Brush); RestoreDC(Draw.hdc,DCState); end;
-          Message.Result := CDRF_SKIPDEFAULT; Exit;
-        end;
-      CDDS_POSTPAINT:
-        begin
-          Winapi.Windows.GetClientRect(Message.NMHdr.hwndFrom,Bounds);
-          if Columns.Count > 0 then
-          begin
-            var Last: TRect;
-            if Header_GetItemRect(Message.NMHdr.hwndFrom,Columns.Count-1,@Last) then
-              Bounds.Left := Last.Right
-            else Bounds.Left := Bounds.Right;
-          end;
-          Brush := CreateSolidBrush(ColorToRGB(Color));
-          try FillRect(Draw.hdc,Bounds,Brush); finally DeleteObject(Brush); end;
-          Message.Result := CDRF_DODEFAULT; Exit;
-        end;
-    end;
-  end;
-  inherited;
 end;
 
 constructor TReaderFontPreview.Create(AOwner: TComponent);
@@ -410,7 +360,7 @@ begin
   FPack:=AddButton(Self,'ReaderDownloadFontPack','Скачать набор…',372,54,192,PackClick);
   FPack.Hint:='PT Serif, PT Sans, Noto Serif и Noto Sans: кириллица и латиница, по четыре начертания.';
   FPack.ShowHint:=True;
-  FList:=TReaderFontListView.Create(Self); FList.Parent:=Self; FList.Name:='ReaderFontLibrary';
+  FList:=TReaderPaletteListView.Create(Self); FList.Parent:=Self; FList.Name:='ReaderFontLibrary';
   FList.SetBounds(16,94,548,194); FList.ViewStyle:=vsReport;
   FList.ReadOnly:=True; FList.RowSelect:=True; FList.HideSelection:=False;
   FList.Columns.Add.Caption:='Шрифт'; FList.Columns[0].Width:=210;

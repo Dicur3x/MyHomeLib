@@ -14,6 +14,9 @@ const
   ReaderMaxFontSize = 48;
 
 type
+  TReaderSavedOpenNote = reference to function(const Note: TReaderAnnotation): string;
+  TReaderFindMissingNotes = reference to function(const Notes: TArray<TReaderAnnotation>;
+    out Unchecked: Integer): TArray<TReaderNoteCleanupEntry>;
   TReaderInitialsMode = (rimNone, rimChapter, rimParagraph);
   TReaderPageLayout = (rplSingle, rplDouble, rplAutomatic, rplContinuous);
   TReaderPageFootnotes = array[0..1] of string;
@@ -107,6 +110,7 @@ type
     FPDFPageViews: TArray<TReaderPDFPageView>;
     FPDFSelectionRects: TArray<TRectF>;
     FCopyMenu, FAnnotationMenu: TPopupMenu;
+    FCopyDeleteNoteItem: TMenuItem;
     FAnnotationIndex: TReaderAnnotationIndex;
     FVisibleAnnotations: TArray<TReaderVisibleAnnotation>;
     FAnnotationMenuNotes: TArray<TReaderAnnotation>;
@@ -294,6 +298,8 @@ type
     procedure AnnotationHover(X,Y: Integer);
     procedure AnnotationClick(X,Y: Integer);
     procedure AnnotationMenuClick(Sender: TObject);
+    procedure DeleteAnnotationMenuClick(Sender: TObject);
+    function AnnotationsAtPoint(X,Y: Integer): TArray<TReaderAnnotation>;
     procedure RenderPage(KnownFirstBreak: Integer = -1);
     procedure RenderPDFPages;
     function PDFViewRectangles(Page: Integer; const Rectangles: TArray<TRectF>): TArray<TRect>;
@@ -318,6 +324,7 @@ type
     function UpdateHeadingColor(Value: TColor; Subtitle: Boolean): Boolean;
     function ThemeUsesNightColors: Boolean;
     procedure CopyMenuPopup(Sender: TObject);
+    procedure SurfaceContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
     procedure DictionaryLookupClick(Sender: TObject);
     procedure WebLookupClick(Sender: TObject);
     procedure ConfigureDictionaryClick(Sender: TObject);
@@ -413,7 +420,8 @@ type
     procedure UpdateFootnotesPanel;
     procedure LayoutFootnotes(const Notes: TReaderPageFootnotes; Height: Integer);
     function MeasureTextFootnotes(Start, Height: Integer; Target: TBitmap;
-      out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer): Integer;
+      out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer;
+      Finish: Integer = -1; FirstLimit: Integer = -1): Integer;
     procedure ApplyBookStyles(ColorsOnly: Boolean = False; Start: Integer = 0;
       Finish: Integer = MaxInt; FixedPitchRanges: TList<TPoint> = nil);
     procedure EnsureBookStyles(Start, Finish: Integer);
@@ -587,6 +595,8 @@ type
     FExports: TPopupMenu;
     FRequestedNote: TReaderAnnotation;
     FUpdatingBooks: Boolean;
+    FOpenNote: TReaderSavedOpenNote;
+    FFindMissingNotes: TReaderFindMissingNotes;
     procedure BuildUI;
     function SelectedBookID: string;
     function RowValue(Item: TListItem): Integer;
@@ -607,6 +617,7 @@ type
     procedure EditSelected(Sender: TObject);
     procedure DeleteSelected(Sender: TObject);
     procedure DeleteAll(Sender: TObject);
+    procedure DeleteMissingNotes(Sender: TObject);
     procedure AddSelected(Sender: TObject);
     procedure ExportMenu(Sender: TObject);
     procedure ExportSelected(Sender: TObject);
@@ -615,9 +626,11 @@ type
     procedure DoHide; override;
   public
     constructor CreateFor(Reader: TfrmBuiltinReader);
-    constructor CreateProfile(AOwner: TComponent; const SettingsFile: string);
+    constructor CreateProfile(AOwner: TComponent; const SettingsFile: string;
+      const OpenNote: TReaderSavedOpenNote = nil; const FindMissing: TReaderFindMissingNotes = nil);
     destructor Destroy; override;
     function VisibleItems: TArray<TReaderAnnotation>;
+    procedure ShowNotice(const Text: string);
   end;
 
 function ReaderColorContrast(Foreground, Background: TColor): Double;
@@ -1328,7 +1341,7 @@ begin
 end;
 
 destructor TReaderSearchResults.Destroy;
-begin if Assigned(FTimer) then FTimer.Enabled:=False; FReader.FPaginationTimer.Enabled:=False; FHits.Free; inherited; end;
+begin if Assigned(FTimer) then FTimer.Enabled:=False; FHits.Free; inherited; end;
 
 procedure TReaderSearchResults.UpdateStatus(const Stage: string);
 begin
@@ -1496,8 +1509,7 @@ begin
   MakeButton('−',SmallerClick,30); MakeButton('+',BiggerClick,30);
   FThemes:=TReaderPaletteCombo.Create(Self); FThemes.Parent:=FButtons; FThemes.Tag:=108; FToolbarItems.Add(FThemes);
   FThemes.Name:='ReaderThemeSelector';
-  FThemes.Width:=108; FThemes.Style:=csDropDownList;
-  FThemes.Style:=csOwnerDrawFixed;
+  FThemes.Width:=108;
   FThemes.Items.Text:='Светлая'+#13+'Бумага'+#13+'Сепия'+#13+'Серая'+#13+'Тёмная'+#13+'Ночь'+#13+'Моя тема';
   FThemes.ItemIndex:=0; FThemes.OnChange:=ThemeClick; FThemes.ShowHint:=True;
   FThemes.Hint:='Цветовая тема; для PDF тёмные темы включают инверсию страниц';
@@ -1567,9 +1579,11 @@ begin
   FStatus:=TLabel.Create(Self); FStatus.Parent:=FBottom; FStatus.Align:=alClient; FStatus.Layout:=tlCenter; FStatus.Alignment:=taCenter;
   FStatus.Caption:='Колесо — страницы · Ctrl+колесо — размер · F11 — полный экран · Ctrl+F — поиск';
   FPercentLabel:=TLabel.Create(Self); FPercentLabel.Name:='ReaderReadingPercent';
-  FPercentLabel.Parent:=FBottom; FPercentLabel.AutoSize:=False; FPercentLabel.Align:=alLeft;
-  FPercentLabel.Width:=48; FPercentLabel.Alignment:=taCenter; FPercentLabel.Layout:=tlCenter;
-  FPercentLabel.Hint:='Прочитано'; FPercentLabel.ShowHint:=True; FPercentLabel.Visible:=False;
+  FPercentLabel.Parent:=FBottom; FPercentLabel.AlignWithMargins:=True;
+  FPercentLabel.Margins.SetBounds(8,0,8,0); FPercentLabel.AutoSize:=True;
+  FPercentLabel.Align:=alLeft; FPercentLabel.Layout:=tlCenter;
+  FPercentLabel.Hint:='Прочитано · текущая страница / всего страниц';
+  FPercentLabel.ShowHint:=True; FPercentLabel.Visible:=False;
   FProgressLine:=TReaderProgress.Create(Self); FProgressLine.Parent:=FBottom; FProgressLine.Align:=alBottom;
   FProgressLine.Name:='ReaderProgressLine';
   FProgressLine.Height:=14; FProgressLine.OnPaint:=PaintProgress; FProgressLine.Cursor:=crHandPoint;
@@ -1657,6 +1671,10 @@ begin
   MenuItem:=TMenuItem.Create(FCopyMenu); MenuItem.Caption:='-'; FCopyMenu.Items.Add(MenuItem);
   MenuItem:=TMenuItem.Create(FCopyMenu); MenuItem.Caption:='Добавить заметку…';
   MenuItem.OnClick:=NotesClick; FCopyMenu.Items.Add(MenuItem);
+  FCopyDeleteNoteItem:=TMenuItem.Create(FCopyMenu);
+  FCopyDeleteNoteItem.Name:='ReaderDeleteAnnotation';
+  FCopyDeleteNoteItem.Visible:=False; FCopyMenu.Items.Add(FCopyDeleteNoteItem);
+  FSurface.OnContextPopup:=SurfaceContextPopup;
   FEncodingMenu:=AddTextEncodingMenu(FCopyMenu.Items);
   FNavigationKeysItem:=TMenuItem.Create(FCopyMenu);
   FNavigationKeysItem.Name:='ReaderNavigationKeysContext';
@@ -1977,7 +1995,6 @@ var C: TReaderChapter; Chapter: TPDFChapter; SavedPage, PreviousPosition, Previo
   RequestedSearch, Words: string;
   MatchExpression: TRegEx;
   SearchHit: TMatch;
-  FoundSearchHit: Boolean;
 begin
   if FClosing then Exit;
   ChangingEncoding:=FChangingEncoding; FChangingEncoding:=False;
@@ -2022,12 +2039,6 @@ begin
   PreviousPosition:=VisibleReadingPosition; PreviousLength:=FLength;
   RequestedSearch:=FInitialSearch;
   FInitialSearch:='';
-  FoundSearchHit:=False;
-  if (RequestedSearch<>'') and BuildReaderTextPhrase(RequestedSearch,Words,MatchExpression) then
-  begin
-    SearchHit:=MatchExpression.Match(FLoader.Document.PlainText);
-    FoundSearchHit:=SearchHit.Success;
-  end;
   // RichEdit builds its own text buffer. Release the parsing copy first.
   FLoader.Document.ReleasePlainText;
   LoadPresentation(FLoader.Document);
@@ -2076,10 +2087,20 @@ begin
     InvalidateLayout;
     RestoreSettings;
     RenderPage;
-    if FoundSearchHit and (SearchHit.Index+SearchHit.Length<=FLength) then
-      ShowTextMatch(SearchHit.Index,SearchHit.Length)
-    else if RequestedSearch<>'' then
-      FindText(RequestedSearch);
+    if RequestedSearch<>'' then
+    begin
+      if BuildReaderTextPhrase(RequestedSearch,Words,MatchExpression) then
+        SearchHit:=MatchExpression.Match(BookText);
+      if SearchHit.Success then
+      begin
+        FSearchQuery:=Copy(RequestedSearch,1,1024);
+        FSearch.Text:=FSearchQuery;
+        // The regular expression uses one-based indexes. Pagination and
+        // highlighting both use zero-based offsets in the RichEdit buffer.
+        ShowTextMatch(SearchHit.Index-1,SearchHit.Length);
+      end
+      else FindText(RequestedSearch);
+    end;
   end;
   except
     on E: Exception do
@@ -3103,7 +3124,7 @@ begin
 end;
 
 procedure TfrmBuiltinReader.RenderPage(KnownFirstBreak: Integer);
-var I, FullHeight, NotesHeight, FirstBreak: Integer; Notes: TReaderPageFootnotes;
+var I, FullHeight, NotesHeight, FirstBreak, Finish, FirstLimit: Integer; Notes: TReaderPageFootnotes;
 begin
   FVisibleAnnotations:=nil; FSurface.Hint:=''; FAnnotationClick:=-1;
   if not Assigned(FPDF) then SyncRasterPanBar;
@@ -3141,7 +3162,14 @@ begin
     if not ContinuousReading then
     begin
       FBitmap.SetSize(FSurface.ClientWidth,FullHeight);
-      FNext:=MeasureTextFootnotes(CurrentPosition,FullHeight,FBitmap,Notes,NotesHeight,FirstBreak);
+      Finish:=-1; FirstLimit:=-1;
+      // When turning back from a search or other jump, the visited start is
+      // the page boundary. In sliding spreads it starts the right-hand page.
+      if FPage+1<FPages.Count then
+        if (TextPageCount=2) and (FPageTurn=rptSliding) then FirstLimit:=FPages[FPage+1]
+        else Finish:=FPages[FPage+1];
+      FNext:=MeasureTextFootnotes(CurrentPosition,FullHeight,FBitmap,Notes,NotesHeight,FirstBreak,
+        Finish,FirstLimit);
       if NotesHeight>0 then FBitmap.SetSize(FSurface.ClientWidth,FullHeight-NotesHeight);
     end;
     LayoutFootnotes(Notes,NotesHeight);
@@ -3442,7 +3470,8 @@ begin
 end;
 
 function TfrmBuiltinReader.MeasureTextFootnotes(Start, Height: Integer; Target: TBitmap;
-  out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer): Integer;
+  out Notes: TReaderPageFootnotes; out NotesHeight, FirstBreak: Integer;
+  Finish, FirstLimit: Integer): Integer;
 var Required, Minimum, Maximum, Width, ClientWidth: Integer; Box: TRect; Note: string;
 begin
   Notes:=Default(TReaderPageFootnotes); NotesHeight:=0;
@@ -3450,7 +3479,7 @@ begin
   Minimum:=MulDiv(70,CurrentPPI,96);
   Maximum:=Min(Max(0,Height-100),Max(Minimum,Min(MulDiv(200,CurrentPPI,96),Height div 3)));
   repeat
-    Result:=FormatText(Start,-1,False,Target,ClientWidth,Height-NotesHeight,False,@FirstBreak);
+    Result:=FormatText(Start,Finish,False,Target,ClientWidth,Height-NotesHeight,False,@FirstBreak,FirstLimit);
     if not FShowFootnotes or not Assigned(FDocument) or not FDocument.HasFootnotes then Exit;
     Notes[0]:=FDocument.FootnotesForRange(Start,FirstBreak);
     if FirstBreak<Result then Notes[1]:=FDocument.FootnotesForRange(FirstBreak,Result)
@@ -4377,6 +4406,34 @@ begin
   finally Ini.Free; end;
 end;
 
+function ReaderAnnotationMenuTitle(const Note: TReaderAnnotation): string;
+begin
+  Result:=ReaderAnnotationDisplayTitle(Note);
+  if Result='—' then Result:=Copy(Note.Text.Replace(#13,' ').Replace(#10,' '),1,72);
+  if Result='' then Result:='Заметка к странице';
+  Result:=Result.Replace('&','&&');
+end;
+
+procedure TfrmBuiltinReader.SurfaceContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var Item: TMenuItem;
+begin
+  FCopyDeleteNoteItem.Clear;
+  FAnnotationMenuNotes:=AnnotationsAtPoint(MousePos.X,MousePos.Y);
+  FCopyDeleteNoteItem.Visible:=Length(FAnnotationMenuNotes)>0;
+  FCopyDeleteNoteItem.Caption:='Удалить заметку…';
+  FCopyDeleteNoteItem.OnClick:=DeleteAnnotationMenuClick;
+  if Length(FAnnotationMenuNotes)>1 then
+  begin
+    FCopyDeleteNoteItem.Caption:='Удалить заметку';
+    FCopyDeleteNoteItem.OnClick:=nil;
+    for var I:=0 to High(FAnnotationMenuNotes) do
+    begin
+      Item:=TMenuItem.Create(FCopyMenu); Item.Caption:=ReaderAnnotationMenuTitle(FAnnotationMenuNotes[I]);
+      Item.Tag:=I; Item.OnClick:=DeleteAnnotationMenuClick; FCopyDeleteNoteItem.Add(Item);
+    end;
+  end;
+end;
+
 procedure TfrmBuiltinReader.CopyMenuPopup(Sender: TObject);
 begin
   FShowInterfaceItem.Visible:=FInterfaceHidden;
@@ -4736,13 +4793,102 @@ begin
 end;
 
 procedure TfrmBuiltinReader.ShowTextMatch(Position, Count: Integer);
-var PagePosition: Integer;
+var PagePosition, PageNumber, PreviousNumber, Start, Next, FirstBreak, ParagraphBreak: Integer;
+  BeforeMatch: string;
 begin
   FTextMatch:=Position; FTextMatchLength:=Count;
   PagePosition:=TextMatchPagePosition(Position);
   if not ContinuousReading and (PagePosition>=CurrentPosition) and (PagePosition<FNext) then
-    RenderPage
-  else NavigateTo(PagePosition);
+  begin RenderPage; Exit; end;
+  if ContinuousReading then begin NavigateTo(PagePosition); Exit; end;
+
+  PageNumber:=GlobalPageAt(PagePosition);
+  if (PageNumber>0) and (PageNumber<=FGlobalPages.Count) then
+  begin
+    if PageTurnStep=2 then PageNumber:=PageNumber-Ord(not Odd(PageNumber));
+    NavigateTo(FGlobalPages[PageNumber-1]);
+    PreviousNumber:=PageNumber-PageTurnStep;
+    if (PreviousNumber>0) and (FPage=0) and (FPages.Count=1) then
+    begin FPages.Insert(0,FGlobalPages[PreviousNumber-1]); Inc(FPage); end;
+    Exit;
+  end;
+
+  // The count may still be running for a long book. Start in the paragraph
+  // containing the match so a backward turn cannot paint its line twice.
+  if PagePosition=Position then
+  begin
+    Start:=Max(0,PagePosition-65536);
+    BeforeMatch:=ReaderTextRange(FRichEdit,Start,PagePosition-Start);
+    ParagraphBreak:=LastDelimiter(#13#10,BeforeMatch);
+    if (ParagraphBreak>0) or (Start=0) then
+    begin
+      Inc(Start,ParagraphBreak);
+      while Start<PagePosition do
+      begin
+        Next:=MeasureGlobalPage(Start,FirstBreak);
+        if (Next<=Start) or (Next>PagePosition) then Break;
+        Start:=Next;
+      end;
+      PagePosition:=Start;
+    end;
+  end;
+  NavigateTo(PagePosition);
+end;
+
+function ReaderForDialog(Owner: TCustomForm): TfrmBuiltinReader;
+begin
+  Result:=nil;
+  if Owner is TfrmBuiltinReader then Result:=TfrmBuiltinReader(Owner)
+  else if Owner is TReaderSavedDialog then Result:=TReaderSavedDialog(Owner).FReader
+  else if Assigned(Owner) and (Owner.Owner is TCustomForm) then
+    Result:=ReaderForDialog(TCustomForm(Owner.Owner));
+end;
+
+function ReaderPrompt(Owner: TCustomForm; const DialogName, Caption, Prompt, AcceptCaption: string;
+  Value: PString = nil): Boolean;
+var Dialog: TForm; LabelText: TLabel; Edit: TEdit; Button: TButton; Reader: TfrmBuiltinReader;
+  procedure AddButton(const Caption: string; Left, Modal: Integer);
+  begin
+    Button:=TReaderPaletteButton.Create(Dialog); Button.Parent:=Dialog;
+    Button.SetBounds(Left,Dialog.ClientHeight-42,106,28); Button.Caption:=Caption;
+    Button.ModalResult:=Modal;
+  end;
+begin
+  Dialog:=TForm.CreateNew(Owner);
+  try
+    Dialog.Name:=DialogName; Dialog.Caption:=Caption; Dialog.BorderStyle:=bsDialog;
+    Dialog.Position:=poOwnerFormCenter; Dialog.PopupMode:=pmExplicit; Dialog.PopupParent:=Owner;
+    Dialog.Font.Name:='Segoe UI'; Dialog.Font.Size:=10;
+    Dialog.ClientWidth:=480; Dialog.ClientHeight:=122;
+    LabelText:=TLabel.Create(Dialog); LabelText.Parent:=Dialog;
+    LabelText.AutoSize:=False; LabelText.WordWrap:=True; LabelText.ShowAccelChar:=False;
+    LabelText.SetBounds(14,13,452,58); LabelText.Caption:=Prompt;
+    Edit:=nil;
+    if Assigned(Value) then
+    begin
+      LabelText.Height:=20;
+      Edit:=TEdit.Create(Dialog); Edit.Name:='ReaderPromptValue'; Edit.Parent:=Dialog;
+      Edit.SetBounds(14,41,452,28); Edit.MaxLength:=256;
+      Edit.Text:=Value^; LabelText.FocusControl:=Edit;
+    end;
+    AddButton(AcceptCaption,246,mrOk); Button.Default:=Assigned(Edit);
+    AddButton('Отмена',360,mrCancel); Button.Cancel:=True; Button.Default:=not Assigned(Edit);
+    if Assigned(Edit) then Dialog.ActiveControl:=Edit else Dialog.ActiveControl:=Button;
+    ApplyMHLControlTheme(Dialog);
+    Reader:=ReaderForDialog(Owner);
+    if Assigned(Reader) then Reader.ApplyWindowPalette(Dialog);
+    Result:=Dialog.ShowModal=mrOk;
+    if Result and Assigned(Edit) then Value^:=Edit.Text;
+  finally Dialog.Free; end;
+end;
+
+function ConfirmReaderNoteRemoval(Owner: TCustomForm; const Note: TReaderAnnotation): Boolean;
+var Title, Prompt: string;
+begin
+  Title:=ReaderAnnotationDisplayTitle(Note);
+  if Title='—' then Prompt:='Удалить эту заметку?'
+  else Prompt:='Удалить заметку «'+Copy(Title,1,72)+'»?';
+  Result:=ReaderPrompt(Owner,'ReaderDeleteNotePrompt','Удаление заметки',Prompt,'Удалить');
 end;
 
 type
@@ -4754,12 +4900,13 @@ type
     FText, FLatest, FQuote: TMemo;
     FRecovery: TPanel;
     FMessage, FDraftLabel: TLabel;
-    FSave, FReload, FCopy: TButton;
+    FSave, FReload, FCopy, FDelete: TButton;
     FCopyAfterConflict, FSaved, FLayoutUpdating: Boolean;
     function Draft: TReaderAnnotation;
     procedure ShowRecovery(const Text: string);
     procedure UpdateDraftLayout;
     procedure SaveClick(Sender: TObject);
+    procedure DeleteClick(Sender: TObject);
     procedure CopyClick(Sender: TObject);
     procedure ReloadClick(Sender: TObject);
     procedure ConfirmClose(Sender: TObject; var CanClose: Boolean);
@@ -4772,7 +4919,7 @@ type
   end;
 
 constructor TReaderNoteEditor.CreateFor(Reader: TCustomForm; Store: TReaderAnnotations; const Note: TReaderAnnotation);
-var Header, Footer, Body: TPanel; Button: TButton; LabelText: TLabel;
+var Header, Footer, Body: TPanel; Button: TButton; LabelText: TLabel; ReaderForm: TfrmBuiltinReader;
 begin
   inherited CreateNew(Reader); FStore:=Store; FNote:=Note; FOriginal:=Note; Name:='ReaderNoteEditor';
   OnCloseQuery:=ConfirmClose;
@@ -4787,7 +4934,10 @@ begin
   FTitle:=TEdit.Create(Self); FTitle.Name:='NoteEditorTitle'; FTitle.Parent:=Header; FTitle.SetBounds(12,72,626,26);
   FTitle.Anchors:=[akLeft,akTop,akRight]; FTitle.TextHint:='Название заметки'; FTitle.MaxLength:=256; FTitle.Text:=Note.Title;
   Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom; Footer.Height:=48; Footer.BevelOuter:=bvNone;
-  FSave:=TReaderPaletteButton.Create(Self); FSave.Name:='NoteEditorSave'; FSave.Parent:=Footer; FSave.SetBounds(280,8,240,30);
+  FDelete:=TReaderPaletteButton.Create(Self); FDelete.Name:='NoteEditorDelete'; FDelete.Parent:=Footer;
+  FDelete.SetBounds(12,8,110,30); FDelete.Anchors:=[akLeft,akBottom];
+  FDelete.Caption:='Удалить…'; FDelete.OnClick:=DeleteClick; FDelete.Visible:=Note.ID<>'';
+  FSave:=TReaderPaletteButton.Create(Self); FSave.Name:='NoteEditorSave'; FSave.Parent:=Footer; FSave.SetBounds(320,8,200,30);
   FSave.Anchors:=[akRight,akBottom]; FSave.Caption:='Сохранить'; FSave.OnClick:=SaveClick; FSave.Default:=True;
   Button:=TReaderPaletteButton.Create(Self); Button.Name:='NoteEditorCancel'; Button.Parent:=Footer; Button.SetBounds(528,8,110,30);
   Button.Anchors:=[akRight,akBottom]; Button.Caption:='Отмена'; Button.ModalResult:=mrCancel; Button.Cancel:=True;
@@ -4805,14 +4955,16 @@ begin
   FDraftLabel.AutoSize:=False; FDraftLabel.Align:=alTop; FDraftLabel.AlignWithMargins:=True;
   FDraftLabel.Margins.SetBounds(12,4,12,4); FDraftLabel.ShowAccelChar:=False;
   FDraftLabel.Height:=24; FDraftLabel.Caption:='Ваши мысли — черновик остаётся здесь';
-  FLatest:=TMemo.Create(Self); FLatest.Name:='NoteLatest'; FLatest.Parent:=Body; FLatest.Align:=alBottom;
+  FLatest:=TReaderPaletteMemo.Create(Self); FLatest.Name:='NoteLatest'; FLatest.Parent:=Body; FLatest.Align:=alBottom;
   FLatest.Height:=120; FLatest.ReadOnly:=True; FLatest.ScrollBars:=ssVertical; FLatest.Visible:=False;
-  FQuote:=TMemo.Create(Self); FQuote.Parent:=Body; FQuote.Align:=alBottom; FQuote.Height:=80;
+  FQuote:=TReaderPaletteMemo.Create(Self); FQuote.Name:='NoteEditorQuote'; FQuote.Parent:=Body;
+  FQuote.Align:=alBottom; FQuote.Height:=80;
   FQuote.Text:='Цитата: '+Note.Quote; FQuote.ReadOnly:=True; FQuote.ScrollBars:=ssVertical; FQuote.Visible:=Note.Quote<>'';
-  FText:=TMemo.Create(Self); FText.Name:='NoteEditorText'; FText.Parent:=Body; FText.Align:=alClient; FText.ScrollBars:=ssVertical;
+  FText:=TReaderPaletteMemo.Create(Self); FText.Name:='NoteEditorText'; FText.Parent:=Body; FText.Align:=alClient; FText.ScrollBars:=ssVertical;
   FText.TextHint:='Ваши мысли об этом месте книги…'; FText.MaxLength:=16384; FText.Text:=Note.Text;
   ApplyMHLControlTheme(Self);
-  if Reader is TfrmBuiltinReader then TfrmBuiltinReader(Reader).ApplyWindowPalette(Self);
+  ReaderForm:=ReaderForDialog(Reader);
+  if Assigned(ReaderForm) then ReaderForm.ApplyWindowPalette(Self);
   UpdateDraftLayout; ActiveControl:=FText;
 end;
 
@@ -4907,6 +5059,23 @@ begin
   begin SaveClick(nil); CanClose:=FSaved; if not CanClose then ModalResult:=mrNone; end;
 end;
 
+procedure TReaderNoteEditor.DeleteClick(Sender: TObject);
+var Current: TReaderAnnotation;
+begin
+  if (FOriginal.ID='') or not ConfirmReaderNoteRemoval(Self,FOriginal) then Exit;
+  try
+    if not FStore.Find(FOriginal.ID,Current) or not ReaderAnnotationsEqual(Current,FOriginal) then
+      raise EReaderAnnotationConflict.Create('Заметка изменилась в другом окне.');
+    FStore.Remove(FOriginal.ID);
+    ModalResult:=mrAbort;
+  except on E: Exception do
+    begin
+      FDelete.Enabled:=False;
+      ShowRecovery('Не удалось удалить заметку. Перечитайте записи.'+sLineBreak+E.Message);
+    end;
+  end;
+end;
+
 procedure TReaderNoteEditor.CopyClick(Sender: TObject);
 var Dialog: TFileSaveDialog;
 begin
@@ -4943,7 +5112,7 @@ begin
       ShowRecovery('Записи перечитаны. Черновик остаётся выше, сохранённая версия — ниже. Кнопка «Сохранить новой заметкой» создаст отдельную запись; прежняя не изменится.');
     end
     else ShowRecovery('Записи перечитаны. Эта заметка не менялась в другом окне; ваш черновик можно сохранить.');
-    FSave.Enabled:=True;
+    FSave.Enabled:=True; FDelete.Enabled:=not FCopyAfterConflict;
   except on E: Exception do ShowRecovery('Не удалось перечитать записи. Черновик и прежний список сохранены.'+sLineBreak+E.Message); end;
 end;
 
@@ -5048,11 +5217,15 @@ begin
   FCurrentIdentity:=Reader.FIdentity; FCurrentTitle:=Reader.FBookTitle; BuildUI;
 end;
 
-constructor TReaderSavedDialog.CreateProfile(AOwner: TComponent; const SettingsFile: string);
-begin inherited CreateNew(AOwner); FSettingsFile:=SettingsFile; BuildUI; end;
+constructor TReaderSavedDialog.CreateProfile(AOwner: TComponent; const SettingsFile: string;
+  const OpenNote: TReaderSavedOpenNote; const FindMissing: TReaderFindMissingNotes);
+begin
+  inherited CreateNew(AOwner);
+  FSettingsFile:=SettingsFile; FOpenNote:=OpenNote; FFindMissingNotes:=FindMissing; BuildUI;
+end;
 
 procedure TReaderSavedDialog.BuildUI;
-var Row, Footer, Body, Scope, SearchRow: TPanel; Button: TButton; Item: TMenuItem;
+var Row, Footer, Body, Scope, SearchRow: TPanel; Button: TButton; Item: TMenuItem; ActionTop: Integer;
   procedure AddButton(const Name, Text: string; Width: Integer; Handler: TNotifyEvent);
   begin
     Button:=TReaderPaletteButton.Create(Self); Button.Name:=Name; Button.Parent:=Row; Button.Align:=alLeft; Button.Left:=MaxInt;
@@ -5081,7 +5254,7 @@ begin
   Item.Caption:='Экспорт закладок и заметок всех книг…'; Item.Tag:=1; Item.OnClick:=ExportSelected; FExports.Items.Add(Item);
   Scope:=TPanel.Create(Self); Scope.Parent:=Self; Scope.Align:=alTop; Scope.Top:=Row.Height; Scope.Height:=36; Scope.BevelOuter:=bvNone;
   FBooks:=TReaderPaletteCombo.Create(Self); FBooks.Name:='NotesBooks'; FBooks.Parent:=Scope; FBooks.SetBounds(8,4,ClientWidth-310,26);
-  FBooks.Anchors:=[akLeft,akTop,akRight]; FBooks.Style:=csDropDownList; FBooks.OnChange:=BooksChanged;
+  FBooks.Anchors:=[akLeft,akTop,akRight]; FBooks.OnChange:=BooksChanged;
   FBooks.ShowHint:=True; FBooks.Hint:='Выберите книгу или «Все книги».';
   FShowNotes:=TReaderPaletteCheckBox.Create(Self); FShowNotes.Name:='NotesShowNotes'; FShowNotes.Parent:=Scope;
   FShowNotes.SetBounds(ClientWidth-290,4,112,26); FShowNotes.Anchors:=[akTop,akRight];
@@ -5110,14 +5283,26 @@ begin
   FResultStatus:=TLabel.Create(Self); FResultStatus.Name:='NotesResultStatus'; FResultStatus.Parent:=Footer;
   FResultStatus.SetBounds(8,4,ClientWidth-272,54); FResultStatus.AutoSize:=False; FResultStatus.WordWrap:=True;
   FResultStatus.Anchors:=[akLeft,akTop,akRight];
-  Button:=TReaderPaletteButton.Create(Self); Button.Parent:=Footer; Button.SetBounds(ClientWidth-248,6,132,30);
+  ActionTop:=6;
+  if Assigned(FFindMissingNotes) then
+  begin
+    Footer.Height:=88; ActionTop:=50;
+    FResultStatus.SetBounds(8,4,ClientWidth-16,44);
+    Button:=TReaderPaletteButton.Create(Self); Button.Name:='NotesDeleteMissing';
+    Button.Parent:=Footer; Button.SetBounds(8,ActionTop,218,30); Button.Anchors:=[akLeft,akBottom];
+    Button.Caption:='Удалить заметки без книг…'; Button.OnClick:=DeleteMissingNotes;
+    Button.ShowHint:=True; Button.Hint:='Проверить заметки во всех подключённых коллекциях';
+  end;
+  Button:=TReaderPaletteButton.Create(Self); Button.Parent:=Footer; Button.SetBounds(ClientWidth-248,ActionTop,132,30);
   Button.Anchors:=[akRight,akBottom]; Button.Caption:='К месту в книге'; Button.OnClick:=OpenSelected;
-  Button:=TReaderPaletteButton.Create(Self); Button.Parent:=Footer; Button.SetBounds(ClientWidth-108,6,100,30);
+  Button:=TReaderPaletteButton.Create(Self); Button.Parent:=Footer; Button.SetBounds(ClientWidth-108,ActionTop,100,30);
   Button.Anchors:=[akRight,akBottom]; Button.Caption:='Закрыть'; Button.ModalResult:=mrCancel; Button.Cancel:=True;
   Body:=TPanel.Create(Self); Body.Parent:=Self; Body.Align:=alClient; Body.BevelOuter:=bvNone;
-  FContext:=TMemo.Create(Self); FContext.Parent:=Body; FContext.Align:=alBottom; FContext.Height:=155;
+  if Assigned(FReader) then FContext:=TReaderPaletteMemo.Create(Self) else FContext:=TMemo.Create(Self);
+  FContext.Name:='NotesPreview'; FContext.Parent:=Body; FContext.Align:=alBottom; FContext.Height:=155;
   FContext.ReadOnly:=True; FContext.ScrollBars:=ssVertical;
-  FList:=TListView.Create(Self); FList.Name:='NotesList'; FList.Parent:=Body; FList.Align:=alClient; FList.ViewStyle:=vsReport;
+  if Assigned(FReader) then FList:=TReaderPaletteListView.Create(Self) else FList:=TListView.Create(Self);
+  FList.Name:='NotesList'; FList.Parent:=Body; FList.Align:=alClient; FList.ViewStyle:=vsReport;
   FList.ReadOnly:=True; FList.RowSelect:=True; FList.HideSelection:=False; FList.OwnerData:=True; FList.OnData:=ItemData;
   with FList.Columns.Add do begin Caption:='Вид'; Width:=80; end;
   with FList.Columns.Add do begin Caption:='Название'; Width:=235; end;
@@ -5317,23 +5502,35 @@ begin
   end;
 end;
 
+procedure TReaderSavedDialog.ShowNotice(const Text: string);
+begin FResultStatus.Caption:=Text; end;
+
 procedure TReaderSavedDialog.OpenSelected(Sender: TObject);
-var Index: Integer;
+var Index: Integer; Note: TReaderAnnotation; Error: string;
 begin
   if FSearchTimer.Enabled then begin FlushSearch; Exit; end;
   if not Assigned(FList.Selected) then Exit; Index:=RowValue(FList.Selected); if Index=0 then Exit;
-  if Index>0 then
+  if Index>0 then Note:=FNotes[Index-1]
+  else
   begin
-    if Assigned(FReader) and (FNotes[Index-1].BookID=FCurrentIdentity) then FReader.GoToPosition(FNotes[Index-1].Position)
-    else FRequestedNote:=FNotes[Index-1];
+    Note:=FBookmarkRows[-Index-1]; Note.ID:='bookmark-'+Note.BookID+'-'+Note.ID;
+  end;
+  if Assigned(FReader) and (Note.BookID=FCurrentIdentity) then
+  begin
+    FReader.GoToPosition(Note.Position);
+    ShowNotice('Место открыто. Закройте список, чтобы вернуться к книге.');
+  end
+  else if Assigned(FOpenNote) then
+  begin
+    Error:=FOpenNote(Note);
+    if Error<>'' then ShowNotice(Error)
+    else ShowNotice('Книга открывается в читалке.');
   end
   else
   begin
-    var Note:=FBookmarkRows[-Index-1];
-    if Assigned(FReader) and (Note.BookID=FCurrentIdentity) then FReader.GoToPosition(Note.Position)
-    else begin FRequestedNote:=Note; FRequestedNote.ID:='bookmark-'+Note.BookID+'-'+Note.ID; end;
+    FRequestedNote:=Note;
+    ModalResult:=mrOk;
   end;
-  ModalResult:=mrOk;
 end;
 
 procedure TReaderSavedDialog.EditSelected(Sender: TObject);
@@ -5353,7 +5550,8 @@ begin
     // modal editor, then validate it against the same fresh INI we will save.
     Note:=FBookmarkRows[-Index-1]; Title:=Note.Title; BookmarkCount:=0;
     for var Saved in FBookmarkRows do if Saved.BookID=Note.BookID then Inc(BookmarkCount);
-    if not InputQuery('Название закладки','Название:',Title) or (Title.Trim='') then Exit;
+    if not ReaderPrompt(Self,'ReaderBookmarkTitlePrompt','Название закладки','Название','Сохранить',@Title) or
+      (Title.Trim='') then Exit;
     try
       Ini:=TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
       try
@@ -5429,6 +5627,136 @@ begin
     if Assigned(FReader) then FReader.ReloadAnnotations;
     RebuildBooks; Reload;
   finally Ini.Free; Bookmarks.Free; IDs.Free; end;
+end;
+
+type
+  TReaderNoteCleanupDialog = class(TForm)
+  private
+    FList: TListView;
+    FDelete: TButton;
+    FEntries: TArray<TReaderNoteCleanupEntry>;
+    procedure CheckItem(Sender: TObject; Item: TListItem);
+    procedure DeleteAllClick(Sender: TObject);
+  public
+    constructor CreateReview(Owner: TCustomForm; const Entries: TArray<TReaderNoteCleanupEntry>);
+    function EntriesToDelete: TArray<TReaderNoteCleanupEntry>;
+  end;
+
+constructor TReaderNoteCleanupDialog.CreateReview(Owner: TCustomForm; const Entries: TArray<TReaderNoteCleanupEntry>);
+var Hint: TLabel; Footer: TPanel; DeleteAllButton, CancelButton: TButton; Row: TListItem;
+begin
+  inherited CreateNew(Owner);
+  FEntries:=Entries;
+  Name:='ReaderDeleteMissingNotesPrompt'; Caption:='Заметки без книг';
+  Position:=poOwnerFormCenter; PopupMode:=pmExplicit; PopupParent:=Owner;
+  Font.Name:='Segoe UI'; Font.Size:=10;
+  ClientWidth:=780; ClientHeight:=330; Constraints.MinWidth:=645; Constraints.MinHeight:=245;
+  Hint:=TLabel.Create(Self); Hint.Parent:=Self; Hint.Align:=alTop;
+  Hint.AlignWithMargins:=True; Hint.Margins.SetBounds(12,10,12,6);
+  Hint.AutoSize:=False; Hint.WordWrap:=True; Hint.Height:=42;
+  Hint.Caption:='Отметьте заметки, которые хотите удалить. У старых заметок без привязки к каталогу галочки сняты.';
+  Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
+  Footer.Height:=48; Footer.BevelOuter:=bvNone;
+  DeleteAllButton:=TReaderPaletteButton.Create(Self); DeleteAllButton.Name:='ConfirmAllNotesCleanup';
+  DeleteAllButton.Parent:=Footer; DeleteAllButton.SetBounds(ClientWidth-510,8,200,30);
+  DeleteAllButton.Anchors:=[akTop,akRight]; DeleteAllButton.Caption:='Удалить все в списке…';
+  DeleteAllButton.Enabled:=Length(FEntries)>0; DeleteAllButton.OnClick:=DeleteAllClick;
+  FDelete:=TReaderPaletteButton.Create(Self); FDelete.Name:='ConfirmNotesCleanup'; FDelete.Parent:=Footer;
+  FDelete.SetBounds(ClientWidth-302,8,182,30); FDelete.Anchors:=[akTop,akRight];
+  FDelete.Caption:='Удалить выбранные'; FDelete.ModalResult:=mrOk;
+  CancelButton:=TReaderPaletteButton.Create(Self); CancelButton.Parent:=Footer;
+  CancelButton.SetBounds(ClientWidth-112,8,100,30); CancelButton.Anchors:=[akTop,akRight];
+  CancelButton.Caption:='Отмена'; CancelButton.ModalResult:=mrCancel; CancelButton.Cancel:=True;
+  FList:=TReaderPaletteListView.Create(Self); FList.Name:='NotesCleanupList';
+  FList.Parent:=Self; FList.Align:=alClient; FList.ViewStyle:=vsReport;
+  FList.RowSelect:=True; FList.ReadOnly:=True; FList.Checkboxes:=True; FList.HideSelection:=False;
+  with FList.Columns.Add do begin Caption:='Заметка'; Width:=178; end;
+  with FList.Columns.Add do begin Caption:='Книга'; Width:=325; end;
+  with FList.Columns.Add do begin Caption:='Результат проверки'; Width:=245; end;
+  FList.Items.BeginUpdate;
+  try
+    for var Entry in FEntries do
+    begin
+      Row:=FList.Items.Add; Row.Caption:=ReaderAnnotationDisplayTitle(Entry.Note);
+      Row.SubItems.Add(Entry.Note.BookTitle);
+      if Entry.ConfirmedMissing then Row.SubItems.Add('Книга отсутствует в каталогах')
+      else Row.SubItems.Add('Старая заметка без привязки');
+      Row.Checked:=Entry.ConfirmedMissing;
+    end;
+  finally FList.Items.EndUpdate; end;
+  FList.OnItemChecked:=CheckItem;
+  CheckItem(nil,nil);
+  ApplyMHLControlTheme(Self);
+  ActiveControl:=FList;
+end;
+
+procedure TReaderNoteCleanupDialog.CheckItem(Sender: TObject; Item: TListItem);
+begin
+  for var Row in FList.Items do
+    if Row.Checked then begin FDelete.Enabled:=True; Exit; end;
+  FDelete.Enabled:=False;
+end;
+
+procedure TReaderNoteCleanupDialog.DeleteAllClick(Sender: TObject);
+begin
+  if Length(FEntries)=0 then Exit;
+  if ReaderPrompt(Self,'ReaderDeleteAllListedNotesPrompt','Удаление заметок',
+    Format('Удалить все заметки из этого списка (%d)? Закладки сохранятся.',[Length(FEntries)]),'Удалить все') then
+    ModalResult:=mrYes;
+end;
+
+function TReaderNoteCleanupDialog.EntriesToDelete: TArray<TReaderNoteCleanupEntry>;
+var Count: Integer;
+begin
+  if ModalResult=mrYes then Exit(FEntries);
+  SetLength(Result,FList.Items.Count); Count:=0;
+  for var I:=0 to FList.Items.Count-1 do
+    if FList.Items[I].Checked then
+    begin Result[Count]:=FEntries[I]; Inc(Count); end;
+  SetLength(Result,Count);
+end;
+
+procedure TReaderSavedDialog.DeleteMissingNotes(Sender: TObject);
+var Notes: TArray<TReaderAnnotation>; Entries, Checked: TArray<TReaderNoteCleanupEntry>;
+  Dialog: TReaderNoteCleanupDialog; Confirmed: TList<string>;
+  Selected: TDictionary<string,Boolean>; Unchecked: Integer; WasConfirmed: Boolean;
+begin
+  FlushSearch;
+  try
+    FStore.Reload; RebuildBooks; Reload;
+    Notes:=FStore.Items;
+    Entries:=FFindMissingNotes(Notes,Unchecked);
+    if Length(Entries)=0 then
+    begin
+      if Unchecked>0 then ShowNotice(Format('Заметок с подтверждённым отсутствием книги нет. Записей, которые не удалось проверить: %d.',[Unchecked]))
+      else ShowNotice('Заметок без книг в подключённых коллекциях нет.');
+      Exit;
+    end;
+    Dialog:=TReaderNoteCleanupDialog.CreateReview(Self,Entries);
+    try
+      if not (Dialog.ShowModal in [mrOk,mrYes]) then Exit;
+      Checked:=Dialog.EntriesToDelete;
+    finally Dialog.Free; end;
+    if Length(Checked)=0 then Exit;
+    Selected:=nil; Confirmed:=nil;
+    try
+      Selected:=TDictionary<string,Boolean>.Create;
+      Confirmed:=TList<string>.Create;
+      for var Entry in Checked do Selected.Add(Entry.Note.ID,Entry.ConfirmedMissing);
+      for var Entry in FFindMissingNotes(Notes,Unchecked) do
+        if Selected.TryGetValue(Entry.Note.ID,WasConfirmed) and (WasConfirmed=Entry.ConfirmedMissing) then
+          Confirmed.Add(Entry.Note.ID);
+      if Confirmed.Count<>Length(Checked) then
+      begin ShowNotice('За время подтверждения результаты изменились. Запустите проверку ещё раз.'); Exit; end;
+      FStore.RemoveMany(Confirmed.ToArray);
+      RebuildBooks; Reload; ShowNotice(Format('Удалено заметок: %d.',[Confirmed.Count]));
+    finally Confirmed.Free; Selected.Free; end;
+  except on E: Exception do
+    begin
+      LogDiagnosticError('reader-delete-missing-notes',E);
+      ShowNotice('Не удалось завершить очистку. Перечитайте список перед повтором.');
+    end;
+  end;
 end;
 
 procedure TReaderSavedDialog.ExportMenu(Sender: TObject);
@@ -5635,24 +5963,56 @@ begin
   if FSurface.Hint<>Hint then begin Application.CancelHint; FSurface.Hint:=Hint; end;
 end;
 
-procedure TfrmBuiltinReader.AnnotationClick(X,Y: Integer);
-var Item: TMenuItem; Caption: string; P: TPoint;
+function TfrmBuiltinReader.AnnotationsAtPoint(X,Y: Integer): TArray<TReaderAnnotation>;
 begin
-  FAnnotationMenu.Items.Clear; FAnnotationMenuNotes:=nil;
-  for var I:=0 to High(FVisibleAnnotations) do
-    for var Box in FVisibleAnnotations[I].Rectangles do
+  Result:=nil;
+  if AnnotationAtPoint(X,Y)<0 then Exit;
+  for var Mark in FVisibleAnnotations do
+    for var Box in Mark.Rectangles do
       if PtInRect(AnnotationRectangle(Box),Point(X,Y)) then
       begin
-        Caption:=ReaderAnnotationDisplayTitle(FVisibleAnnotations[I].Note);
-        if Caption='—' then Caption:=Copy(FVisibleAnnotations[I].Note.Text.Replace(#13,' ').Replace(#10,' '),1,72);
-        if Caption='' then Caption:='Заметка к странице';
-        Item:=TMenuItem.Create(FAnnotationMenu); Item.Caption:=Caption.Replace('&','&&');
-        Item.Tag:=Length(FAnnotationMenuNotes); SetLength(FAnnotationMenuNotes,Item.Tag+1);
-        FAnnotationMenuNotes[Item.Tag]:=FVisibleAnnotations[I].Note;
-        Item.OnClick:=AnnotationMenuClick; FAnnotationMenu.Items.Add(Item); Break;
+        Result:=Result+[Mark.Note];
+        Break;
       end;
-  if FAnnotationMenu.Items.Count=0 then Exit;
+end;
+
+procedure TfrmBuiltinReader.AnnotationClick(X,Y: Integer);
+var Item: TMenuItem; P: TPoint;
+begin
+  FAnnotationMenu.Items.Clear;
+  FAnnotationMenuNotes:=AnnotationsAtPoint(X,Y);
+  if Length(FAnnotationMenuNotes)=0 then Exit;
+  for var I:=0 to High(FAnnotationMenuNotes) do
+  begin
+    Item:=TMenuItem.Create(FAnnotationMenu);
+    Item.Caption:=ReaderAnnotationMenuTitle(FAnnotationMenuNotes[I]); Item.Tag:=I;
+    Item.OnClick:=AnnotationMenuClick; FAnnotationMenu.Items.Add(Item);
+  end;
   P:=FSurface.ClientToScreen(Point(X,Y)); FAnnotationMenu.Popup(P.X,P.Y);
+end;
+
+procedure TfrmBuiltinReader.DeleteAnnotationMenuClick(Sender: TObject);
+var Index: Integer; Store: TReaderAnnotations; Note: TReaderAnnotation;
+begin
+  Index:=TMenuItem(Sender).Tag;
+  if (Index<0) or (Index>=Length(FAnnotationMenuNotes)) then Exit;
+  try
+    Store:=TReaderAnnotations.Create(FSettingsFile);
+    try
+      if not Store.Find(FAnnotationMenuNotes[Index].ID,Note) or (Note.BookID<>FIdentity) then
+      begin
+        ReloadAnnotations;
+        FStatus.Caption:='Эта заметка уже удалена.';
+        Exit;
+      end;
+      if not ConfirmReaderNoteRemoval(Self,Note) then Exit;
+      Store.Remove(Note.ID);
+    finally Store.Free; end;
+    ReloadAnnotations;
+    FStatus.Caption:='Заметка удалена.';
+  except on E: Exception do
+    begin MessageDlg('Не удалось удалить заметку.'+sLineBreak+E.Message,mtError,[mbOK],0); end;
+  end;
 end;
 
 procedure TfrmBuiltinReader.AnnotationMenuClick(Sender: TObject);
@@ -5830,10 +6190,10 @@ begin
     Tip:=TLabel.Create(StyleDialog); Tip.Parent:=StyleDialog; Tip.AutoSize:=False; Tip.SetBounds(12,12,386,74); Tip.WordWrap:=True;
     Tip.Caption:=Scope+'. Оформление для HTML и DOCX сохраняет закладки, цитаты и ваши мысли.';
     Formats:=TReaderPaletteCombo.Create(StyleDialog); Formats.Parent:=StyleDialog; Formats.SetBounds(12,92,386,26);
-    Formats.Style:=csDropDownList; Formats.Items.Add('Документ Word (DOCX)'); Formats.Items.Add('Документ HTML');
+    Formats.Items.Add('Документ Word (DOCX)'); Formats.Items.Add('Документ HTML');
     Formats.Items.Add('Обычный текст (UTF-8)'); Formats.ItemIndex:=0;
     Styles:=TReaderPaletteCombo.Create(StyleDialog); Styles.Name:='ExportStyle'; Styles.Parent:=StyleDialog; Styles.SetBounds(12,130,386,26);
-    Styles.Style:=csDropDownList; Styles.Items.Add('Строгий — компактный отчёт с разделителями');
+    Styles.Items.Add('Строгий — компактный отчёт с разделителями');
     Styles.Items.Add('Классический — книжные заголовки и цитаты'); Styles.Items.Add('Современный — карточки с полями');
     Styles.Items.Add('Бумага — дневник с полями для размышлений'); Styles.ItemIndex:=1; Formats.OnChange:=TReaderExportOptionsDialog(StyleDialog).FormatChanged;
     Button:=TReaderPaletteButton.Create(StyleDialog); Button.Parent:=StyleDialog; Button.SetBounds(166,198,112,30);
@@ -5907,7 +6267,8 @@ var Title: string;
 begin
   if not FReady then Exit;
   Title:=CurrentChapterPath;
-  if InputQuery('Добавить закладку','Название (необязательно):',Title) then AddBookmark(Title);
+  if ReaderPrompt(Self,'ReaderBookmarkTitlePrompt','Добавить закладку','Название (необязательно)',
+    'Добавить',@Title) then AddBookmark(Title);
 end;
 procedure TfrmBuiltinReader.BookmarkOpenClick(Sender: TObject); begin GoToBookmark(TMenuItem(Sender).Tag); end;
 
@@ -6981,10 +7342,14 @@ begin
     FRequestedTextPage:=0;
     GoToTextPage(Requested);
     UpdatePageJump(True);
-    if FPageJumpPanel.Visible then RequestGlobalPages;
+    if FPageJumpPanel.Visible or (FBottom.Visible and FPercentLabel.Visible) then RequestGlobalPages;
     Exit;
   end;
-  if FGlobalPagesDone or FGlobalPagesFailed then UpdatePageJump(True);
+  if FGlobalPagesDone or FGlobalPagesFailed then
+  begin
+    UpdatePageJump(True);
+    UpdateReadingPercent;
+  end;
   FPaginationTimer.Enabled:=not (FGlobalPagesDone or FGlobalPagesFailed);
 end;
 
@@ -7070,9 +7435,19 @@ begin
 end;
 
 procedure TfrmBuiltinReader.UpdateReadingPercent;
+var Details: string; Total, Page: Integer;
 begin
-  if FReady then FPercentLabel.Caption:=IntToStr(EnsureRange(Round(ReadingProgress*100),0,100))+'%';
   FPercentLabel.Visible:=FReady and FStatus.Visible;
+  if not FPercentLabel.Visible then Exit;
+  Details:=IntToStr(EnsureRange(Round(ReadingProgress*100),0,100))+'%';
+  Total:=PageJumpCount;
+  if Total>0 then
+  begin
+    Page:=GlobalPageAt(VisibleReadingPosition);
+    if Page>0 then Details:=Details+Format('  ·  %d/%d',[Page,Total]);
+  end
+  else if FBottom.Visible and not FPaginationTimer.Enabled then RequestGlobalPages;
+  FPercentLabel.Caption:=Details;
 end;
 
 procedure TfrmBuiltinReader.UpdateProgressVisibility;
@@ -7114,7 +7489,7 @@ begin
     end;
   finally EnableAlign; end;
   FEdgeTimer.Enabled:=EdgeMode;
-  if EdgeMode then RevealScreenEdges(nil);
+  if EdgeMode then RevealScreenEdges(nil) else UpdateReadingPercent;
 end;
 
 procedure TfrmBuiltinReader.RevealScreenEdges(Sender: TObject);

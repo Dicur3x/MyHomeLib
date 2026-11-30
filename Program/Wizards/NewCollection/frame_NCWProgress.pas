@@ -29,6 +29,7 @@ type
     pnButtons: TPanel;
     btnSaveLog: TButton;
     Bar: TProgressBar;
+    procedure SaveLogClick(Sender: TObject);
   private
     FErrors: TStringList;
 
@@ -57,7 +58,7 @@ var
 implementation
 
 uses
-  CommCtrl;
+  CommCtrl, unit_Diagnostics;
 
 {$R *.dfm}
 
@@ -136,6 +137,35 @@ end;
 procedure TframeNCWProgress.ShowSaveLogPanel(AShow: Boolean = True);
 begin
   pnButtons.Visible := AShow;
+end;
+
+procedure TframeNCWProgress.SaveLogClick(Sender: TObject);
+var Dialog: TSaveDialog; Lines: TStringList; Item: TListItem;
+begin
+  Dialog:=TSaveDialog.Create(Self);
+  try
+    Dialog.Title:='Сохранить отчёт о создании коллекции';
+    Dialog.Filter:='Текстовый файл (*.txt)|*.txt';
+    Dialog.DefaultExt:='txt';
+    Dialog.FileName:='Отчёт о создании коллекции.txt';
+    Dialog.Options:=[ofOverwritePrompt,ofPathMustExist,ofEnableSizing];
+    if not Dialog.Execute then Exit;
+    Lines:=TStringList.Create;
+    try
+      Lines.Add(txtComment.Caption);
+      for Item in errorLog.Items do
+        if Item.SubItems.Count>0 then Lines.Add(Item.SubItems[0]);
+      try
+        Lines.SaveToFile(Dialog.FileName,TEncoding.UTF8);
+      except
+        on E: Exception do
+        begin
+          LogDiagnosticError('save-collection-wizard-report',E);
+          MessageDlg('Не удалось сохранить отчёт. '+E.Message,mtError,[mbOK],0);
+        end;
+      end;
+    finally Lines.Free; end;
+  finally Dialog.Free; end;
 end;
 
 function TframeNCWProgress.HasErrors: Boolean;

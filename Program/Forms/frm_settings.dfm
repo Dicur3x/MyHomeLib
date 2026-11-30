@@ -943,7 +943,7 @@ object frmSettings: TfrmSettings
         object lblProgramInterval: TLabel
           Left = 12
           Top = 163
-          Caption = #1054#1073#1085#1086#1074#1083#1077#1085#1080#1103#32#72#111#109#101#76#105#98#32#82#117#58
+          Caption = #1054#1073#1085#1086#1074#1083#1077#1085#1080#1103#32'HomeLibre:'
           FocusControl = cbProgramInterval
         end
         object cbProgramInterval: TComboBox
@@ -1005,7 +1005,7 @@ object frmSettings: TfrmSettings
         object cbBookWebSearch: TComboBox
           Left = 175
           Top = 229
-          Width = 260
+          Width = 106
           Height = 21
           Anchors = [akLeft, akTop, akRight]
           Style = csDropDownList
@@ -1013,6 +1013,16 @@ object frmSettings: TfrmSettings
           Items.Strings = (
             'Google'
             #1071#1085#1076#1077#1082#1089)
+        end
+        object btnWebSearchSites: TButton
+          Left = 289
+          Top = 227
+          Width = 146
+          Height = 25
+          Anchors = [akTop, akRight]
+          Caption = #1057#1072#1081#1090#1099#32#1087#1086#1080#1089#1082#1072#8230
+          TabOrder = 12
+          OnClick = WebSearchSitesClick
         end
       end
       object Panel6: TPanel

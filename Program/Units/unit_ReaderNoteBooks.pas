@@ -9,6 +9,8 @@ procedure RegisterReaderNoteBook(const SettingsFile: string; const Book: TBookRe
   const LibraryNamespace: string);
 function FindReaderNoteBook(const User: ISystemData; const SettingsFile: string;
   const Note: TReaderAnnotation; PreferredCollection: Integer; out Book: TBookRecord): Boolean;
+function ReviewMissingCatalogueNotes(const User: ISystemData; const SettingsFile: string;
+  const Notes: TArray<TReaderAnnotation>; out Unchecked: Integer): TArray<TReaderNoteCleanupEntry>;
 function ReaderNoteBookIDs(const User: ISystemData; const SettingsFile: string;
   CollectionID: Integer): TArray<Integer>;
 
@@ -52,72 +54,136 @@ begin
     (ReaderNoteIdentity(ReaderHistoryName(Book,Namespace))=Identity);
 end;
 
-function FindReaderNoteBook(const User: ISystemData; const SettingsFile: string;
-  const Note: TReaderAnnotation; PreferredCollection: Integer; out Book: TBookRecord): Boolean;
-var Ini: TMemIniFile; BoundCID, BoundID: Integer; Section: string;
-  Collections: ICollectionInfoIterator; Info: TCollectionInfo;
-  function InCollection(CID: Integer; UseBinding: Boolean): Boolean;
+type TReaderNoteBookState = (rnbMissing, rnbLegacyMissing, rnbUnverified, rnbFound);
+
+function LocateReaderNoteBook(const User: ISystemData; Ini: TMemIniFile;
+  const Note: TReaderAnnotation; PreferredCollection: Integer; VerifyMissing: Boolean;
+  out Book: TBookRecord): TReaderNoteBookState;
+var BoundCID, BoundID: Integer; Section, LibID, Physical: string;
+  Collections: ICollectionInfoIterator; Info: TCollectionInfo; BoundChecked, Uncertain, LegacyNote: Boolean;
+  function InCollection(const Info: TCollectionInfo): Boolean;
   var Collection: IBookCollection; Candidate: TBookRecord; Criteria: TBookSearchCriteria;
-    Iterator: IBookIterator; Namespace: string; ResolvedID: Integer;
+    Iterator: IBookIterator; Namespace, OriginalHistory: string; ResolvedID: Integer;
+    function Search: Boolean;
+    begin
+      Result:=False;
+      Iterator:=Collection.Search(Criteria,False);
+      try
+        while Iterator.Next(Candidate) do
+        begin
+          if Matches(Candidate,Note.BookID,Namespace) then begin Book:=Candidate; Exit(True); end;
+          if VerifyMissing and (Physical<>'') and (ReaderBookPhysicalIdentity(Candidate)=Physical) then
+            Uncertain:=True;
+        end;
+      finally Iterator:=nil; end;
+    end;
+    procedure ResetCriteria;
+    begin
+      Criteria:=Default(TBookSearchCriteria); Criteria.DateIdx:=-1;
+      Criteria.CollapseMultiSeriesResults:=True;
+    end;
   begin
     Result:=False;
     try
-      if not FileExists(User.GetCollectionInfo(CID).DBFileName) then Exit;
-      Collection:=User.GetCollection(CID); Namespace:=NamespaceFor(Collection);
-      if UseBinding and (CID=BoundCID) and (BoundID>0) then
+      if not FileExists(Info.DBFileName) then begin Uncertain:=True; Exit; end;
+      Collection:=User.GetCollection(Info.ID); Namespace:=NamespaceFor(Collection);
+      if (Info.ID=BoundCID) and (BoundID>0) then
       begin
-        try
-          ResolvedID:=Collection.ResolveBookID(Ini.ReadString(Section,'LibID',''),BoundID);
-          if ResolvedID>0 then
-          begin
-            Collection.GetBookRecord(CreateBookKey(ResolvedID,CID),Candidate,False);
-            var OriginalHistory:string;
-            var Moved:=(Ini.ReadString(Section,'LibID','')=Candidate.LibID) and
-              TryReaderHistoryAlias(Candidate,Namespace,OriginalHistory) and
-              (ReaderNoteIdentity(OriginalHistory)=Note.BookID);
-            if Matches(Candidate,Note.BookID,Namespace) and
-              (ReaderBookMatchesExpectedIdentity(Ini.ReadString(Section,'LibID',''),
-                Ini.ReadString(Section,'PhysicalIdentity',''),Candidate,Namespace) or Moved) then
-            begin Book:=Candidate; Exit(True); end;
-          end;
-        except
-          on E: EOutOfMemory do raise;
-          on E: EAccessViolation do raise;
-          on E: Exception do ; // Continue with indexed legacy lookup.
+        ResolvedID:=Collection.ResolveBookID(LibID,BoundID);
+        if (ResolvedID>0) or VerifyMissing then
+        begin
+          ResetCriteria; Criteria.RestrictBookIDs:=True;
+          if (ResolvedID>0) and (ResolvedID<>BoundID) then Criteria.BookIDs:=[ResolvedID,BoundID]
+          else Criteria.BookIDs:=[BoundID];
+          Iterator:=Collection.Search(Criteria,False);
+          try
+            while Iterator.Next(Candidate) do
+            begin
+              // An occupied row can be the same book edited or re-linked. Leave
+              // an uncertain binding in the profile even when the hash changed.
+              Uncertain:=True;
+              if Matches(Candidate,Note.BookID,Namespace) and
+                (ReaderBookMatchesExpectedIdentity(LibID,Physical,Candidate,Namespace) or
+                 ((LibID=Candidate.LibID) and TryReaderHistoryAlias(Candidate,Namespace,OriginalHistory) and
+                  (ReaderNoteIdentity(OriginalHistory)=Note.BookID))) then
+              begin Book:=Candidate; Exit(True); end;
+            end;
+          finally Iterator:=nil; end;
         end;
+        BoundChecked:=True;
       end;
-      // Old notes have only their original title and reader identity. The
-      // title narrows candidates via the existing index; the identity decides.
-      // Never open an arbitrary book just because its title is the same.
-      if Note.BookTitle='' then Exit;
-      Criteria:=Default(TBookSearchCriteria); Criteria.DateIdx:=-1;
-      Criteria.ExactTitle:=Note.BookTitle; Criteria.CollapseMultiSeriesResults:=True;
-      Iterator:=Collection.Search(Criteria,False);
-      while Iterator.Next(Candidate) do
-        if Matches(Candidate,Note.BookID,Namespace) then begin Book:=Candidate; Exit(True); end;
+      if (LibID<>'') and (LibID<>'0') then
+      begin ResetCriteria; Criteria.LibraryIDs:=[LibID]; if Search then Exit(True); end;
+      if Note.BookTitle<>'' then
+      begin ResetCriteria; Criteria.ExactTitle:=Note.BookTitle; if Search then Exit(True); end;
     except
-      // A disconnected collection must not hide notes or prevent trying others.
       on E: EOutOfMemory do raise;
       on E: EAccessViolation do raise;
-      on E: Exception do Result:=False;
+      on E: Exception do Uncertain:=True;
     end;
   end;
 begin
-  Result:=False; Book:=Default(TBookRecord);
+  Result:=rnbUnverified; Book:=Default(TBookRecord);
   if not Assigned(User) or (Note.BookID='') then Exit;
+  Section:='Book.'+Note.BookID;
+  BoundCID:=Ini.ReadInteger(Section,'CollectionID',-1);
+  BoundID:=Ini.ReadInteger(Section,'CatalogBookID',-1);
+  LibID:=Ini.ReadString(Section,'LibID',''); Physical:=Ini.ReadString(Section,'PhysicalIdentity','');
+  LegacyNote:=(BoundCID<0) and (BoundID<=0) and (LibID='') and (Physical='') and (Note.BookTitle<>'');
+  if VerifyMissing and (Ini.ValueExists(Section,'StandaloneFile') or
+    (not LegacyNote and ((BoundCID<0) or (BoundID<=0) or (Physical='')))) then Exit;
+  Uncertain:=False; BoundChecked:=False;
+  if PreferredCollection>=0 then
+    if InCollection(User.GetCollectionInfo(PreferredCollection)) then Exit(rnbFound);
+  Collections:=User.GetCollectionInfoIterator;
+  while Collections.Next(Info) do
+    if (Info.ID<>PreferredCollection) and InCollection(Info) then Exit(rnbFound);
+  if not VerifyMissing or (BoundChecked and not Uncertain) then Result:=rnbMissing
+  else if LegacyNote then Result:=rnbLegacyMissing;
+end;
+
+function FindReaderNoteBook(const User: ISystemData; const SettingsFile: string;
+  const Note: TReaderAnnotation; PreferredCollection: Integer; out Book: TBookRecord): Boolean;
+var Ini: TMemIniFile;
+begin
   Ini:=TMemIniFile.Create(SettingsFile,TEncoding.UTF8);
   try
-    Section:='Book.'+Note.BookID;
-    BoundCID:=Ini.ReadInteger(Section,'CollectionID',-1);
-    BoundID:=Ini.ReadInteger(Section,'CatalogBookID',-1);
-    if PreferredCollection>=0 then
-      if InCollection(PreferredCollection,True) then Exit(True);
-    if (BoundCID>=0) and (BoundCID<>PreferredCollection) then
-      if InCollection(BoundCID,True) then Exit(True);
-    Collections:=User.GetCollectionInfoIterator;
-    while Collections.Next(Info) do
-      if (Info.ID<>PreferredCollection) and (Info.ID<>BoundCID) and InCollection(Info.ID,False) then Exit(True);
+    Result:=LocateReaderNoteBook(User,Ini,Note,PreferredCollection,False,Book)=rnbFound;
   finally Ini.Free; end;
+end;
+
+function ReviewMissingCatalogueNotes(const User: ISystemData; const SettingsFile: string;
+  const Notes: TArray<TReaderAnnotation>; out Unchecked: Integer): TArray<TReaderNoteCleanupEntry>;
+var Ini: TMemIniFile; States: TDictionary<string,TReaderNoteBookState>;
+  CheckedTitles: TDictionary<string,Boolean>; Entries: TList<TReaderNoteCleanupEntry>;
+  State, Previous: TReaderNoteBookState; Book: TBookRecord; Entry: TReaderNoteCleanupEntry;
+  Seen: Boolean;
+begin
+  Result:=nil; Unchecked:=0;
+  if Length(Notes)=0 then Exit;
+  Ini:=nil; States:=nil; CheckedTitles:=nil; Entries:=nil;
+  try
+    Ini:=TMemIniFile.Create(SettingsFile,TEncoding.UTF8);
+    States:=TDictionary<string,TReaderNoteBookState>.Create;
+    CheckedTitles:=TDictionary<string,Boolean>.Create;
+    Entries:=TList<TReaderNoteCleanupEntry>.Create;
+    for var Note in Notes do
+    begin
+      Seen:=States.TryGetValue(Note.BookID,Previous);
+      if Seen and (Previous=rnbFound) then Continue;
+      if not CheckedTitles.TryAdd(Note.BookID+#0+Note.BookTitle,True) then Continue;
+      State:=LocateReaderNoteBook(User,Ini,Note,-1,True,Book);
+      if not Seen or (Ord(State)>Ord(Previous)) then States.AddOrSetValue(Note.BookID,State);
+    end;
+    for var Note in Notes do
+    begin
+      State:=States[Note.BookID];
+      if State in [rnbMissing,rnbLegacyMissing] then
+      begin Entry.Note:=Note; Entry.ConfirmedMissing:=State=rnbMissing; Entries.Add(Entry); end
+      else if State=rnbUnverified then Inc(Unchecked);
+    end;
+    Result:=Entries.ToArray;
+  finally Entries.Free; CheckedTitles.Free; States.Free; Ini.Free; end;
 end;
 
 function ReaderNoteBookIDs(const User: ISystemData; const SettingsFile: string;

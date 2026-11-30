@@ -4062,7 +4062,7 @@
       Caption = '-'
     end
     object miAddToSearch: TMenuItem
-      Caption = #1044#1086#1073#1072#1074#1080#1090#1100' '#1074' '#171#1055#1086#1080#1089#1082#187
+      Caption = #1044#1086#1073#1072#1074#1080#1090#1100#32#1072#1074#1090#1086#1088#1086#1074#32#1074#32#1092#1080#1083#1100#1090#1088#32#1087#1086#1080#1089#1082#1072
       OnClick = miAddToSearchClick
     end
   end
@@ -4077,15 +4077,6 @@
     OwnerDraw = True
     Left = 40
     Top = 240
-    object MenuItem1: TMenuItem
-      Caption = '324'
-    end
-    object MenuItem2: TMenuItem
-      Caption = '34'
-    end
-    object MenuItem3: TMenuItem
-      Caption = '35'
-    end
   end
   object ilFileTypes: TImageList
     ColorDepth = cd32Bit

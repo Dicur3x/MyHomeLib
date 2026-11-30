@@ -1045,8 +1045,18 @@ begin
       if EpubWarnings.IndexOf(Warning)<0 then EpubWarnings.Add(Warning);
       Exit;
     end;
+    if Assigned(MissingEpubBody) then
+    begin
+      var TitleText:=TRegEx.Match(Repaired,'<(?i:title)\b[^<>]*>([^<]*(?:<[A-Z][A-Za-z0-9_.]*>[^<]*)+)</(?i:title)\s*>');
+      if TitleText.Success then
+      begin
+        var Content:=TitleText.Groups[1];
+        Repaired:=Repaired.Remove(Content.Index-1,Content.Length).Insert(Content.Index-1,
+          Content.Value.Replace('<','&lt;').Replace('>','&gt;'));
+      end;
+    end;
     var RepairedText:=RepairEpubTextMarkup(Repaired);
-    if (RepairedText<>Repaired) and Result.loadXML(RepairedText) then
+    if (RepairedText<>S) and Result.loadXML(RepairedText) then
     begin
       if EpubWarnings.IndexOf(EpubTextWarning)<0 then EpubWarnings.Add(EpubTextWarning);
       Exit;
@@ -6742,6 +6752,49 @@ begin
         EpubOpeningTitles:=TDictionary<string,string>.Create;
       end;
       EpubAnchorEnds:=TDictionary<string,Integer>.Create;
+      var OpeningSpinePaths: TArray<string>;
+      var FirstSpineItem:=FindNode(Spine,'itemref');
+      var Guide:=FindNode(Root,'guide');
+      if Assigned(FirstSpineItem) and Assigned(Guide) then
+      begin
+        var OpeningID:=Attribute(FirstSpineItem,'idref');
+        var Hrefs: TArray<string>;
+        for var Index:=0 to Manifest.childNodes.length-1 do
+        begin
+          var Resource:=Manifest.childNodes.item[Index];
+          if (LocalName(Resource)<>'item') or (Attribute(Resource,'id')<>OpeningID) then Continue;
+          var Href:=Attribute(Resource,'href');
+          if (OpeningID='') or not MatchText(Attribute(Resource,'media-type'),
+            ['application/xhtml+xml','text/html']) or Href.Contains('#') or Href.Contains('?') or
+            MatchStr(Href,Hrefs) then
+          begin Hrefs:=nil; Break; end;
+          try
+            if Zip.IndexOf(ZipPath(PackagePath,Href))<0 then begin Hrefs:=nil; Break; end;
+          except
+            Hrefs:=nil; Break;
+          end;
+          Hrefs:=Hrefs+[Href];
+        end;
+        if Length(Hrefs)>1 then
+          for var ReferenceIndex:=0 to Guide.childNodes.length-1 do
+          begin
+            var Reference:=Guide.childNodes.item[ReferenceIndex];
+            if (LocalName(Reference)<>'reference') or (Attribute(Reference,'href')<>Hrefs[0]) then Continue;
+            var Occurrence:=0;
+            SetLength(OpeningSpinePaths,Spine.childNodes.length);
+            for var Index:=0 to Spine.childNodes.length-1 do
+            begin
+              var Entry:=Spine.childNodes.item[Index];
+              if (LocalName(Entry)<>'itemref') or (Attribute(Entry,'idref')<>OpeningID) then Continue;
+              if Occurrence=Length(Hrefs) then begin Inc(Occurrence); Break; end;
+              OpeningSpinePaths[Index]:=Hrefs[Occurrence];
+              Inc(Occurrence);
+            end;
+            if Occurrence<>Length(Hrefs) then OpeningSpinePaths:=nil
+            else Warnings.Add('Восстановлен порядок разделов EPUB с повторяющимся идентификатором.');
+            Break;
+          end;
+      end;
       var MissingSpineEntries:=0;
       var MissingSpineBodies:=0;
       var SpineHasContent:=False;
@@ -6752,7 +6805,8 @@ begin
         Item:=Spine.childNodes.item[I]; if LocalName(Item)<>'itemref' then Continue;
         if SameText(Attribute(Item,'linear'),'no') then Continue;
         ID:=Attribute(Item,'idref');
-        if not Paths.TryGetValue(ID,CurrentPath) then raise Exception.Create('Не найден раздел EPUB: '+ID);
+        if (Length(OpeningSpinePaths)>0) and (OpeningSpinePaths[I]<>'') then CurrentPath:=OpeningSpinePaths[I]
+        else if not Paths.TryGetValue(ID,CurrentPath) then raise Exception.Create('Не найден раздел EPUB: '+ID);
         EpubNavigationDocument:=Assigned(NavigationIDs) and NavigationIDs.ContainsKey(ID);
         EpubFixedLayout:=FixedLayoutPackage or
           MatchText('rendition:layout-pre-paginated',Attribute(Item,'properties').Split([' ',#9,#13,#10]));

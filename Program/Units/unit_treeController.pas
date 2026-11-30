@@ -37,6 +37,7 @@ type
     FCancelCheck: TFunc<Boolean>;
     FLastOpened: TFunc<PBookRecord, TDateTime>;
     FCollectionTypes: TDictionary<Integer, COLLECTION_TYPE>;
+    FOpenBooks: TDictionary<TBookKey, Integer>;
 
     FStarImage: TPngImage;
     FEmptyStarImage: TPngImage;
@@ -85,6 +86,7 @@ type
     property LastOpened: TFunc<PBookRecord, TDateTime> read FLastOpened write FLastOpened;
     constructor Create(SystemData: ISystemData);
     destructor Destroy; override;
+    procedure SetBookOpen(const Key: TBookKey; Opened: Boolean);
 
     procedure ConnectAuthorsTree(tree: TVirtualStringTree);
     procedure ConnectSeriesTree(tree: TVirtualStringTree);
@@ -135,6 +137,7 @@ begin
 
   FSystemData := SystemData;
   FCollectionTypes := TDictionary<Integer, COLLECTION_TYPE>.Create;
+  FOpenBooks := TDictionary<TBookKey, Integer>.Create;
 
   FStarImage := CreateImageFromResource(TPngImage, 'smallStar') as TPngImage;
   FEmptyStarImage := CreateImageFromResource(TPngImage, 'smallStarEmpty') as TPngImage;
@@ -161,6 +164,7 @@ end;
 
 destructor TTreeController.Destroy;
 begin
+  FOpenBooks.Free;
   FreeAndNil(FCollectionTypes);
 
   FreeAndNil(FRemoteReviewImage);
@@ -478,6 +482,16 @@ begin
   end;
 end;
 
+procedure TTreeController.SetBookOpen(const Key: TBookKey; Opened: Boolean);
+var Count: Integer;
+begin
+  if Key.BookID<=0 then Exit;
+  FOpenBooks.TryGetValue(Key,Count);
+  if Opened then FOpenBooks.AddOrSetValue(Key,Count+1)
+  else if Count>1 then FOpenBooks[Key]:=Count-1
+  else FOpenBooks.Remove(Key);
+end;
+
 procedure TTreeController.BooksAfterCellPaint(Sender: TBaseVirtualTree; TargetCanvas: TCanvas; Node: PVirtualNode; Column: TColumnIndex; CellRect: TRect);
 var
   Data: PBookRecord;
@@ -505,6 +519,28 @@ var
     end;
   end;
 
+  procedure DrawReadingBook(X, Y, Size: Integer);
+  var Middle, Bottom, Right, Fold, SavedWidth: Integer;
+    SavedColor: TColor; SavedStyle: TPenStyle;
+  begin
+    Middle:=X+Size div 2; Fold:=Max(1,Size div 6);
+    Bottom:=Y+Size-2; Right:=X+Size-1;
+    SavedColor:=TargetCanvas.Pen.Color; SavedWidth:=TargetCanvas.Pen.Width;
+    SavedStyle:=TargetCanvas.Pen.Style;
+    try
+      if Sender.Selected[Node] then TargetCanvas.Pen.Color:=MHLThemeSelectionText
+      else TargetCanvas.Pen.Color:=MHLThemeLink;
+      TargetCanvas.Pen.Style:=psSolid;
+      TargetCanvas.Pen.Width:=Max(1,DPIScale(1));
+      TargetCanvas.Polyline([Point(X,Y),Point(Middle,Y+Fold),Point(Right,Y),
+        Point(Right,Bottom-Fold),Point(Middle,Bottom),Point(X,Bottom-Fold),Point(X,Y)]);
+      TargetCanvas.Polyline([Point(Middle,Y+Fold),Point(Middle,Bottom)]);
+    finally
+      TargetCanvas.Pen.Style:=SavedStyle; TargetCanvas.Pen.Width:=SavedWidth;
+      TargetCanvas.Pen.Color:=SavedColor;
+    end;
+  end;
+
   procedure DrawState;
   var
     CollectionInfo: TCollectionInfo;
@@ -512,7 +548,8 @@ var
     BookState: Integer;
     StateImage: TPngImage;
     X, Y: Integer;
-    w, h: Integer;
+    w, h, Gap, ReadingSize: Integer;
+    Reading: Boolean;
   begin
     if not FCollectionTypes.TryGetValue(Data^.BookKey.DatabaseID, CollectionType) then
     begin
@@ -532,21 +569,37 @@ var
     if (bpHasReview in Data^.BookProps) then
       BookState := BookState or STATE_REVIEW;
 
-    if isLocalCollection(CollectionType) and (BookState = (STATE_LOCAL or STATE_UNREAD or STATE_NOREVIEW)) then
-    begin
-      Exit;
-    end;
-
     StateImage := FBookStateImages[BookState];
-
+    if isLocalCollection(CollectionType) and (BookState=(STATE_LOCAL or STATE_UNREAD or STATE_NOREVIEW)) then
+      StateImage:=nil;
+    Reading:=(Data^.Progress<100) and ((Data^.Progress>0) or FOpenBooks.ContainsKey(Data^.BookKey));
+    Gap:=Max(1,DPIScale(2)); ReadingSize:=0;
+    if Reading then ReadingSize:=Min(DPIScale(11),Min(CellRect.Width,CellRect.Height)-2);
+    w:=0; h:=0;
     if Assigned(StateImage) then
     begin
       w := DPIScale(StateImage.Width);
       h := DPIScale(StateImage.Height);
-      X := CellRect.Left + (CellRect.Right - CellRect.Left - w) div 2;
+      if Reading then
+      begin
+        ReadingSize:=Min(ReadingSize,(CellRect.Width-Gap) div 2);
+        if ReadingSize>=6 then
+        begin
+          w:=Min(w,CellRect.Width-ReadingSize-Gap);
+          h:=MulDiv(w,StateImage.Height,StateImage.Width);
+        end;
+      end;
+    end;
+    if ReadingSize<6 then ReadingSize:=0;
+    if (ReadingSize=0) or (w=0) then Gap:=0;
+    X:=CellRect.Left+(CellRect.Width-w-Gap-ReadingSize) div 2;
+    if w>0 then
+    begin
       Y := CellRect.Top + (CellRect.Bottom - CellRect.Top - h) div 2;
       TargetCanvas.StretchDraw(Rect(X, Y, X + w, Y + h), StateImage);
     end;
+    if ReadingSize>0 then
+      DrawReadingBook(X+w+Gap,CellRect.Top+(CellRect.Height-ReadingSize) div 2,ReadingSize);
   end;
 
 begin

@@ -48,6 +48,7 @@ type
     tsInternet: TTabSheet;
     lblBookWebSearch: TLabel;
     cbBookWebSearch: TComboBox;
+    btnWebSearchSites: TButton;
     lvReaders: TListView;
     btnDeleteExt: TButton;
     btnChangeExt: TButton;
@@ -350,7 +351,7 @@ resourcestring
 {$R *.dfm}
 
 procedure TfrmSettings.DoCreate;
-var CaptionLabel: TLabel; ClearButton: TButton; ReaderPanel: TPanel; FolderItem: TMenuItem; CacheControl: TControl; I, CachePPI: Integer; InterfaceScroll: TScrollBox; ColorsButton, WebSitesButton: TButton; Guide: TFirstUseGuide;
+var CaptionLabel: TLabel; ClearButton: TButton; ReaderPanel: TPanel; FolderItem: TMenuItem; CacheControl: TControl; I, CachePPI: Integer; InterfaceScroll: TScrollBox; ColorsButton: TButton; Guide: TFirstUseGuide;
 begin
   inherited;
 
@@ -361,13 +362,6 @@ begin
   ColorsButton:=TButton.Create(Self); ColorsButton.Parent:=Panel8;
   ColorsButton.Name:='btnInterfaceColors'; ColorsButton.Caption:='Цвета оформления…';
   ColorsButton.SetBounds(9,202,289,28); ColorsButton.OnClick:=InterfaceColorsClick;
-  WebSitesButton := TButton.Create(Self);
-  WebSitesButton.Parent := cbBookWebSearch.Parent;
-  WebSitesButton.Name := 'btnWebSearchSites';
-  WebSitesButton.Caption := 'Сайты поиска…';
-  WebSitesButton.SetBounds(cbBookWebSearch.Left,cbBookWebSearch.Top+cbBookWebSearch.Height+5,152,27);
-  WebSitesButton.OnClick := WebSearchSitesClick;
-
   with lvScripts.Columns.Add do begin Caption := 'Режим'; Width := 130; end;
   Label12.Visible := False;
   lvScripts.GridLines := False;
