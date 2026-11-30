@@ -16,7 +16,6 @@ type
     procedure RemoveClick(Sender: TObject);
     procedure SelectClick(Sender: TObject);
     procedure CheckClick(Sender: TObject);
-    procedure HelpClick(Sender: TObject);
   public
     constructor CreateForProfile(Owner: TComponent; const Config: TWebSearchSites);
     function Configuration: TWebSearchSites;
@@ -25,7 +24,7 @@ type
 implementation
 
 uses
-  System.SysUtils, Vcl.Dialogs, unit_MHLTheme, unit_HelpTopics;
+  System.SysUtils, Vcl.Dialogs, unit_MHLTheme, unit_ContextToolGuide;
 
 function EditWebSite(Owner: TWinControl; var Site: TWebSearchSite): Boolean;
 var Dialog: TForm; Name, Address, Example: TEdit; Note: TLabel; Button: TButton; Template: string;
@@ -97,7 +96,7 @@ begin
 end;
 
 constructor TfrmWebSearchSites.CreateForProfile(Owner: TComponent; const Config: TWebSearchSites);
-var Button: TButton; Note: TLabel;
+var Button: TButton; Note: TLabel; Guide: TContextToolGuide;
 
   function Action(const Name, Caption: string; X,Y,Width: Integer; Click: TNotifyEvent): TButton;
   begin
@@ -142,7 +141,14 @@ begin
   Action('AddWebSearchSite','Добавить…',404,89,120,AddClick);
   FEdit := Action('EditWebSearchSite','Изменить…',404,124,120,EditClick);
   FRemove := Action('RemoveWebSearchSite','Удалить',404,159,120,RemoveClick);
-  Button := Action('WebSearchSitesHelp','?',12,285,29,HelpClick);
+  Guide := TContextToolGuide.CreateForTool(Self,Self,'web-search-sites','Как добавить сайт для поиска',
+    'Найдите на сайте любое слово. Скопируйте адрес страницы с результатами и замените в адресе это слово на {query}.',
+    'Нажмите «Добавить…» и впишите название сайта и получившийся адрес. Отметьте сайт галочкой и нажмите «Сохранить».'+
+    sLineBreak+sLineBreak+'В каталоге щёлкните правой кнопкой по книге и выберите «Найти в интернете». Результаты с каждого отмеченного сайта откроются в браузере.',
+    133,'site-search');
+  Guide.HelpButton.Name := 'WebSearchSitesHelp';
+  Guide.HelpButton.Anchors := [akLeft,akTop];
+  Guide.HelpButton.SetBounds(12,285,29,28);
   Button := Action('SaveWebSearchSites','Сохранить',320,285,101,nil);
   Button.Default := True;
   Button.ModalResult := mrOk;
@@ -205,11 +211,6 @@ end;
 procedure TfrmWebSearchSites.CheckClick(Sender: TObject);
 begin
   for var I := 0 to FList.Count-1 do FConfig.Sites[I].Enabled := FList.Checked[I];
-end;
-
-procedure TfrmWebSearchSites.HelpClick(Sender: TObject);
-begin
-  ShowHelpTopic(133,'site-search');
 end;
 
 end.

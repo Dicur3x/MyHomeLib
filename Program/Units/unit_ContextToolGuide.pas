@@ -18,7 +18,7 @@ type
     FTimer:TTimer;
     FTopic,FTitle,FSummary,FDetails,FAnchor,FReaderSettingsFile:string;
     FContextID:Integer;
-    FLayout,FDestroying,FShownThisSession:Boolean;
+    FLayout,FDestroying,FShownThisSession,FFirstUseEnabled:Boolean;
     procedure EnsurePopup;
     procedure LayoutPopup;
     procedure PopupResized(Sender:TObject);
@@ -84,7 +84,7 @@ begin
   FButton.Parent:=Header; FButton.Name:='ToolContextHelp';
   FButton.Caption:='?'; FButton.Font.Style:=[fsBold];
   FButton.SetBounds(Header.ClientWidth-40,8,28,28); FButton.Anchors:=[akTop,akRight];
-  FButton.Hint:='Как пользоваться этим инструментом'; FButton.ShowHint:=True;
+  FButton.Hint:=FTitle; FButton.ShowHint:=True;
   FButton.OnClick:=Click;
   FTimer:=TTimer.Create(Self); FTimer.Enabled:=False; FTimer.Interval:=1; FTimer.OnTimer:=Tick;
 end;
@@ -106,7 +106,7 @@ begin
   FPopup.Caption:=FTitle; FPopup.BorderStyle:=bsSizeToolWin; FPopup.Position:=poDesigned;
   FPopup.PopupMode:=pmExplicit; FPopup.PopupParent:=FHost;
   FPopup.PixelsPerInch:=96; FPopup.Font.PixelsPerInch:=96;
-  FPopup.Font.Name:='Segoe UI'; FPopup.Font.Size:=9;
+  FPopup.Font.Name:='Segoe UI'; FPopup.Font.Size:=10;
   FPopup.ClientWidth:=520; FPopup.ClientHeight:=260;
   FBody:=TScrollBox.Create(FPopup); FBody.Parent:=FPopup; FBody.Align:=alClient;
   FBody.Name:='ToolGuideBody'; FBody.BorderStyle:=bsNone;
@@ -114,7 +114,7 @@ begin
   Preferences:=FReaderSettingsFile;
   if Preferences='' then Preferences:=Settings.SettingsFileName;
   FGuide:=TFirstUseGuide.CreateGuide(FPopup,FBody,FTopic,PROGRAM_RELEASE_VERSION,
-    Preferences,FSummary,FDetails,False,FReaderSettingsFile<>'');
+    Preferences,FSummary,FDetails,False,FReaderSettingsFile<>'',FFirstUseEnabled);
   FGuide.Name:='ToolFirstUseGuide';
   if (FContextID>0) and HelpTopicAvailable(FContextID,FAnchor) then FGuide.OnMore:=More;
   FGuide.OnResize:=GuideResized;
@@ -142,7 +142,7 @@ begin
     FPopup.ClientWidth:=Min(MulDiv(520,PPI,96),Max(200,Work.Width-2*Margin));
     FGuide.Width:=FBody.ClientWidth;
     var Frame:=FPopup.Height-FPopup.ClientHeight;
-    FPopup.Height:=Min(FGuide.Height+Frame,Max(100,Work.Height-2*Margin));
+    FPopup.ClientHeight:=Min(FGuide.Height,Max(100-Frame,Work.Height-2*Margin-Frame));
     FPopup.Left:=EnsureRange(FHost.Left+FHost.Width-FPopup.Width,Work.Left,Max(Work.Left,Work.Right-FPopup.Width));
     FPopup.Top:=EnsureRange(FHost.Top+Margin,Work.Top,Max(Work.Top,Work.Bottom-FPopup.Height));
   finally FLayout:=False; end;
@@ -175,7 +175,10 @@ procedure TContextToolGuide.More(Sender:TObject);
 begin ShowHelpTopic(FContextID,FAnchor); end;
 
 procedure TContextToolGuide.FirstUse;
-begin FTimer.Enabled:=True; end;
+begin
+  FFirstUseEnabled:=True;
+  FTimer.Enabled:=True;
+end;
 
 procedure TContextToolGuide.Hide;
 begin

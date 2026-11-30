@@ -1120,7 +1120,7 @@ type
   end;
 
 constructor TReaderContentsDialog.CreateFor(Reader: TfrmBuiltinReader);
-var Row, Footer: TPanel; Close: TButton;
+var Row, Footer: TPanel; Close: TButton; Guide: TContextToolGuide;
 begin
   inherited CreateNew(Reader); FReader:=Reader;
   Caption:='Оглавление'; Position:=poOwnerFormCenter; BorderStyle:=bsSizeable;
@@ -1140,6 +1140,12 @@ begin
   FGo.Anchors:=[akRight,akBottom]; FGo.Caption:='Перейти'; FGo.Default:=True; FGo.ModalResult:=mrOk;
   Close:=TReaderPaletteButton.Create(Self); Close.Parent:=Footer; Close.SetBounds(500,8,112,28);
   Close.Anchors:=[akRight,akBottom]; Close.Caption:='Закрыть'; Close.Cancel:=True; Close.ModalResult:=mrCancel;
+  Guide:=TContextToolGuide.CreateForTool(Self,Footer,'reader-contents','Как пользоваться оглавлением',
+    'Введите часть названия, чтобы найти главу. Раскройте стрелку рядом с главой, чтобы увидеть её подразделы.',
+    'Выберите строку и нажмите «Перейти» или дважды щёлкните по заголовку. Флажок над списком добавляет номера главам, у которых нет номера в книге.',
+    0,'',Reader.FSettingsFile);
+  Guide.HelpButton.Anchors:=[akLeft,akTop];
+  Guide.HelpButton.SetBounds(12,8,28,28);
   FTree:=TReaderPaletteTree.Create(Self); FTree.Parent:=Self; FTree.Align:=alClient;
   FTree.ReadOnly:=True; FTree.RowSelect:=True; FTree.HideSelection:=False;
   FTree.ShowLines:=False; FTree.ShowRoot:=True; FTree.ShowButtons:=True; FTree.BorderStyle:=bsNone;

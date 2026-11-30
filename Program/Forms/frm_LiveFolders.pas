@@ -27,11 +27,12 @@ type
 implementation
 
 uses
-  System.SysUtils, Vcl.Controls, Vcl.Dialogs;
+  System.SysUtils, Vcl.Controls, Vcl.Dialogs, unit_ContextToolGuide, unit_HelpTopics;
 
 constructor TfrmLiveFolders.CreateForCollection(Owner: TComponent;
   const Collection: TCollectionInfo; Monitor: TLiveFolderMonitor);
 var Intro: TLabel; Actions: TPanel; Button: TButton; Column: TListColumn; Timer: TTimer;
+  Guide: TContextToolGuide;
 begin
   inherited CreateNew(Owner);
   FCollection := Collection;
@@ -79,6 +80,13 @@ begin
   Button.Anchors := [akTop,akRight];
   Button.Cancel := True;
   Button.ModalResult := mrClose;
+  Guide := TContextToolGuide.CreateForTool(Self,Actions,'live-folders','Как работают живые папки',
+    'Нажмите «Добавить папку…» и укажите, где лежат книги. Пока HomeLibre открыт, он проверяет папку и её подпапки.',
+    'Книги добавляются в каталог, а сами файлы остаются в исходной папке. Если отключить диск, HomeLibre продолжит проверку, когда диск снова появится.'+
+    sLineBreak+sLineBreak+'«Прекратить наблюдение» отключает проверку выбранной папки. Уже добавленные книги остаются в каталоге.',
+    HELP_ADD_BOOKS,'live-folders');
+  Guide.HelpButton.Anchors := [akLeft,akTop];
+  Guide.HelpButton.SetBounds(311,9,28,28);
 
   FFolders := TListView.Create(Self);
   FFolders.Parent := Self;

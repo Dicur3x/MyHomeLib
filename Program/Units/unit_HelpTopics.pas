@@ -24,6 +24,8 @@ const
   HELP_MODULE_MAINTENANCE = 153;
   HELP_MISSING_BOOKS = 154;
   HELP_IMPORT_USER_DATA = 155;
+  HELP_ADD_BOOKS = 156;
+  HELP_MCP_SETUP = 157;
 
 function HelpTopicFile(ContextID: Integer): string;
 function HelpTopicAnchor(ContextID: Integer): string;
@@ -60,7 +62,7 @@ type
 const
   // Каждый ID взят из свойства HelpContext соответствующей формы, вкладки
   // или пункта меню. 5001 и любой неизвестный ID открывают содержание.
-  HelpTopics: array [0 .. 28] of THelpTopic = (
+  HelpTopics: array [0 .. 30] of THelpTopic = (
     (ContextID: 1;   FileName: 'index.html'),              // pgControl
     (ContextID: 2;   FileName: 'main_window.html'),        // frmMain
     (ContextID: 105; FileName: 'menu_book.html'),          // меню "Книга"
@@ -89,7 +91,9 @@ const
     (ContextID: HELP_OPDS; FileName: 'menu_tools.html'),
     (ContextID: HELP_MODULE_MAINTENANCE; FileName: 'upgrade.html'),
     (ContextID: HELP_MISSING_BOOKS; FileName: 'delete.html'),
-    (ContextID: HELP_IMPORT_USER_DATA; FileName: 'user_data.html')
+    (ContextID: HELP_IMPORT_USER_DATA; FileName: 'user_data.html'),
+    (ContextID: HELP_ADD_BOOKS; FileName: 'add_books.html'),
+    (ContextID: HELP_MCP_SETUP; FileName: 'mcp_server.html')
   );
 
 function HelpTopicFile(ContextID: Integer): string;

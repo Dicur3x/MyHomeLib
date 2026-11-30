@@ -39,7 +39,7 @@ implementation
 uses
   System.SysUtils, System.IOUtils, System.Variants, System.Types, System.Math, Winapi.Windows,
   Vcl.Controls, Vcl.Dialogs, Vcl.FileCtrl, SQLiteWrap, unit_Settings, unit_Consts,
-  dm_user, frm_ImportProgressFormEx;
+  dm_user, frm_ImportProgressFormEx, unit_ContextToolGuide;
 
 const
   BooksPerPage = 100;
@@ -52,6 +52,7 @@ constructor TfrmCatalogNameMerge.CreateFor(AOwner: TCustomForm; const Collection
   Kind: TCatalogNameKind; const IDs: TArray<Integer>);
 var Header, Footer: TPanel; DB: TSQLiteDatabase; Q: TSQLiteQuery;
   Query, Display: string; Row: Integer;
+  Guide: TContextToolGuide;
 
   procedure AddLabel(Parent: TWinControl; const Text: string; X, Y: Integer; Field: TWinControl);
   var LabelControl: TLabel;
@@ -124,6 +125,13 @@ begin
   FApply:=AddButton('Объединить…',466,43,129,Apply); FApply.Anchors:=[akTop,akRight];
   FClose:=AddButton('Отмена',606,43,98,nil); FClose.Anchors:=[akTop,akRight];
   FClose.Cancel:=True; FClose.ModalResult:=mrCancel;
+  Guide:=TContextToolGuide.CreateForTool(Self,Footer,'catalog-name-merge','Как объединить записи в каталоге',
+    'Через список слева посмотрите, какие книги относятся к каждой записи. Справа выберите запись, которую хотите оставить.',
+    'При необходимости поправьте итоговое имя автора или название серии. Книги всех выбранных записей будут связаны с итоговой записью, а файлы останутся на месте.'+
+    sLineBreak+sLineBreak+'Нажмите «Объединить…», проверьте итоговое имя и подтвердите. Если нужна отдельная копия каталога, заранее отметьте «Сохранить резервную копию и отчёт».',
+    117,'catalog-name-merge');
+  Guide.HelpButton.Anchors:=[akRight,akTop];
+  Guide.HelpButton.SetBounds(426,43,28,28);
   FBooks:=TMemo.Create(Self); FBooks.Parent:=Self; FBooks.Align:=alClient;
   FBooks.AlignWithMargins:=True; FBooks.Margins.SetBounds(12,0,12,0);
   FBooks.ReadOnly:=True; FBooks.ScrollBars:=ssVertical;

@@ -124,7 +124,8 @@ uses
   unit_TreeUtils,
   VirtualTrees,
   unit_Consts,
-  unit_Localization;
+  unit_Localization,
+  unit_ContextToolGuide;
 
 resourcestring
    rstrProvideAtLeastOneAuthor = 'Укажите минимум одного автора!';
@@ -136,6 +137,7 @@ resourcestring
 {$R *.dfm}
 
 procedure TfrmEditBookInfo.DoCreate;
+var Guide: TContextToolGuide;
 begin
   inherited;
   for var Grid in TArray<TStringGrid>.Create(sgCycles,sgPublisherSeries) do
@@ -146,6 +148,14 @@ begin
     Grid.ColWidths[1]:=MulDiv(72,CurrentPPI,96);
   end;
   Localize(Self);
+  Guide:=TContextToolGuide.CreateForTool(Self,pnButtons,'catalog-book-edit','Как изменить сведения о книге',
+    'Название и авторов можно править вверху. На вкладке «Книга» указаны жанры и язык, на вкладке «Издание» — издательство, год и ISBN.',
+    'Номер тома укажите рядом с названием на вкладке «Серии» или «Издательские серии». Чтобы убрать книгу из серии, очистите название серии в нужной строке.'+
+    sLineBreak+sLineBreak+'«Сохранить» обновляет только каталог. Кнопки со стрелками тоже сохраняют правки и переходят к соседней книге.',
+    117,'catalog-book-edit');
+  Guide.HelpButton.Anchors:=[akLeft,akTop];
+  Guide.HelpButton.SetBounds(btnNextBook.Left+btnNextBook.Width+MulDiv(10,CurrentPPI,96),
+    btnNextBook.Top,MulDiv(28,CurrentPPI,96),btnNextBook.Height);
 end;
 
 procedure TfrmEditBookInfo.FormShow(Sender: TObject);

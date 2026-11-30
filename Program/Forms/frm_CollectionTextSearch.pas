@@ -5,7 +5,7 @@ interface
 
 uses
   System.Classes, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls,
-  unit_Globals, unit_CollectionTextIndex, unit_CollectionTextWorker;
+  unit_Globals, unit_CollectionTextIndex, unit_CollectionTextWorker, unit_ContextToolGuide;
 
 type
   TOpenCollectionTextHit = procedure(const Collection: TCollectionInfo;
@@ -82,6 +82,7 @@ type
     FSetupFastPhrases: TCheckBox;
     FMatches: TListView;
     FTimer: TTimer;
+    FSearchGuide: TContextToolGuide;
     FPageIndex, FNextOffset: Integer;
     FPageStarts: TArray<Integer>;
     FPaused, FPausing, FPageAfter, FCancellingSearch: Boolean;
@@ -98,7 +99,6 @@ type
     procedure ShowStorage(Bytes, FreeBytes: Int64);
     procedure MoveIndexClick(Sender: TObject);
     procedure CheckMove;
-    procedure HelpClick(Sender: TObject);
     procedure LoadIndexFolder;
     procedure SaveIndexFolder(const Folder: string);
     procedure ResetIndex;
@@ -115,6 +115,7 @@ type
     procedure RefreshButtons;
   protected
     procedure DoShow; override;
+    procedure DoHide; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
   public
     constructor CreateForCollection(AOwner: TComponent; const Collection: TCollectionInfo;
@@ -127,12 +128,66 @@ implementation
 
 uses
   System.SysUtils, System.IOUtils, System.Math, System.IniFiles, System.RegularExpressions, System.SyncObjs,
-  Winapi.Windows, Vcl.Dialogs, SQLiteWrap, unit_AtomicIniFile, unit_CollectionSpace,
+  Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Vcl.Dialogs, Vcl.Graphics, SQLiteWrap,
+  unit_AtomicIniFile, unit_CollectionSpace,
   unit_CollectionTextSource, unit_ReaderTextPhrase, unit_HelpTopics, unit_MHLTheme;
 
 const
   PageSize = 24;
   CandidateLimit = 48;
+  BookTextHelpAnchor = 'book-text';
+
+type
+  TCollectionTextPhraseEdit = class(TEdit)
+  protected
+    procedure DoSetTextHint(const Value: string); override;
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
+procedure TCollectionTextPhraseEdit.DoSetTextHint(const Value: string);
+begin
+  if HandleAllocated then
+    SendMessage(Handle,EM_SETCUEBANNER,WPARAM(1),LPARAM(PChar(Value)));
+end;
+
+procedure TCollectionTextPhraseEdit.WndProc(var Message: TMessage);
+var DC: HDC; Paint: TPaintStruct; OwnDC: Boolean; Canvas: TCanvas; Bounds: TRect;
+begin
+  if ((Message.Msg<>WM_PAINT) and (Message.Msg<>WM_PRINTCLIENT)) or not MHLThemeDark or
+    (TextHint='') or (GetTextLen<>0) then
+  begin
+    inherited;
+    Exit;
+  end;
+  // The native cue is too dim on dark fields. Keep the native edit and cue
+  // for input and accessibility, and draw only the empty client's caption.
+  DC:=HDC(Message.WParam);
+  OwnDC:=(Message.Msg=WM_PAINT) and (DC=0);
+  if OwnDC then DC:=BeginPaint(Handle,Paint);
+  if DC=0 then Exit;
+  Canvas:=TCanvas.Create;
+  try
+    Canvas.Handle:=DC;
+    Canvas.Brush.Color:=Color;
+    Canvas.FillRect(ClientRect);
+    Canvas.Font.Assign(Font);
+    var Paper:=ColorToRGB(Color);
+    var Ink:=ColorToRGB(Font.Color);
+    Canvas.Font.Color:=RGB((GetRValue(Paper)+3*GetRValue(Ink)) div 4,
+      (GetGValue(Paper)+3*GetGValue(Ink)) div 4,(GetBValue(Paper)+3*GetBValue(Ink)) div 4);
+    Canvas.Brush.Style:=bsClear;
+    Bounds:=ClientRect;
+    SendMessage(Handle,EM_GETRECT,0,LPARAM(@Bounds));
+    Bounds.Top:=0;
+    Bounds.Bottom:=ClientHeight;
+    DrawText(Canvas.Handle,PChar(TextHint),Length(TextHint),Bounds,DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
+    Message.Result:=0;
+  finally
+    Canvas.Handle:=0;
+    Canvas.Free;
+    if OwnDC then EndPaint(Handle,Paint);
+  end;
+end;
 
 function IndexSizeText(Bytes: Int64): string;
 begin
@@ -390,7 +445,7 @@ end;
 
 constructor TfrmCollectionTextSearch.CreateForCollection(AOwner: TComponent;
   const Collection: TCollectionInfo; const ProfileDir: string; const OpenHit: TOpenCollectionTextHit);
-var TopPanel, BottomPanel: TPanel; Column: TListColumn; CloseButton, HelpButton: TButton; FolderLabel: TLabel;
+var TopPanel, BottomPanel: TPanel; Column: TListColumn; CloseButton: TButton; FolderLabel: TLabel;
 
   function Button(Parent: TWinControl; const Name, Text: string; X,Y,W: Integer;
     Click: TNotifyEvent): TButton;
@@ -427,20 +482,25 @@ begin
   TopPanel.Align := alTop;
   TopPanel.Height := 168;
   TopPanel.BevelOuter := bvNone;
-  FPhrase := TEdit.Create(Self);
+  FPhrase := TCollectionTextPhraseEdit.Create(Self);
   FPhrase.Parent := TopPanel;
   FPhrase.Name := 'CollectionTextPhrase';
-  FPhrase.TextHint := 'Слово или фраза внутри книги';
+  FPhrase.Text := '';
+  FPhrase.TextHint := 'Введите слово или фразу';
   FPhrase.MaxLength := 256;
   FPhrase.SetBounds(12,12,620,27);
   FPhrase.Anchors := [akLeft,akTop,akRight];
   FPhrase.OnKeyDown := PhraseKeyDown;
   FSearch := Button(TopPanel,'CollectionTextFind','Найти',638,11,94,SearchClick);
   FSearch.Anchors := [akTop,akRight];
-  HelpButton := Button(TopPanel,'CollectionTextHelp','?',738,11,29,HelpClick);
-  HelpButton.Anchors := [akTop,akRight];
-  HelpButton.Hint := 'Справка о поиске по книгам (F1)';
-  HelpButton.ShowHint := True;
+  FSearchGuide := TContextToolGuide.CreateForTool(Self,TopPanel,'collection-text-search',
+    'Как искать по текстам книг',
+    'Введите слово или фразу и нажмите «Найти».',
+    'При первом поиске HomeLibre предложит создать индекс для FB2, EPUB и TXT.'+sLineBreak+sLineBreak+
+    'Выберите результат и нажмите «Открыть найденное», чтобы перейти к совпадению в читалке.',
+    HelpContext,BookTextHelpAnchor);
+  FSearchGuide.HelpButton.Name := 'CollectionTextHelp';
+  FSearchGuide.HelpButton.SetBounds(738,11,29,29);
   FIndex := Button(TopPanel,'CollectionTextIndex','Создать индекс',12,48,161,IndexClick);
   FRebuild := Button(TopPanel,'CollectionTextRebuild','Перестроить…',179,48,125,RebuildClick);
   FDelete := Button(TopPanel,'CollectionTextDelete','Удалить индекс…',310,48,139,DeleteClick);
@@ -540,9 +600,10 @@ begin
   RefreshButtons;
 end;
 
-procedure TfrmCollectionTextSearch.HelpClick(Sender: TObject);
+procedure TfrmCollectionTextSearch.DoHide;
 begin
-  ShowHelpTopic(HelpContext,'book-text');
+  if Assigned(FSearchGuide) then FSearchGuide.Hide;
+  inherited;
 end;
 
 procedure TfrmCollectionTextSearch.KeyDown(var Key: Word; Shift: TShiftState);
@@ -550,7 +611,7 @@ begin
   if Key=VK_F1 then
   begin
     Key := 0;
-    HelpClick(Self);
+    ShowHelpTopic(HelpContext,BookTextHelpAnchor);
   end;
   inherited;
 end;
@@ -605,6 +666,7 @@ var
   FolderPath: TEdit;
   FreeSpace: TLabel;
   CreateButton: TButton;
+  SetupGuide: TContextToolGuide;
   Choice: TModalResult;
   FooterTop: Integer;
 
@@ -668,7 +730,15 @@ begin
     FSetupFastPhrases.OnClick := EstimateModeChanged;
     if Rebuild then LabelAt('IndexRebuildNote',190,21).Caption := 'Книги и каталог сохранятся.';
 
-    DialogButton('CollectionTextSetupHelp','?',12,FooterTop,29,mrNone).OnClick := HelpClick;
+    SetupGuide := TContextToolGuide.CreateForTool(Dialog,Dialog,'collection-text-index-setup',
+      'Как настроить индекс',
+      'Сравните примерный размер индекса со свободным местом на диске.',
+      'При создании индекса можно выбрать папку на другом диске.'+sLineBreak+sLineBreak+
+      'Параметр «Ускорить поиск фраз» ускоряет поиск точных фраз и увеличивает размер индекса.',
+      HelpContext,BookTextHelpAnchor);
+    SetupGuide.HelpButton.Name := 'CollectionTextSetupHelp';
+    SetupGuide.HelpButton.Anchors := [akLeft,akBottom];
+    SetupGuide.HelpButton.SetBounds(12,FooterTop,29,28);
     CreateButton := DialogButton('CollectionTextConfirmCreate','Создать индекс',348,FooterTop,130,mrOk);
     if Rebuild then CreateButton.Caption := 'Перестроить';
     CreateButton.Default := True;
@@ -685,6 +755,7 @@ begin
       CreateButton.Enabled := IndexHasSpace(FEstimateFree);
       EstimateModeChanged(FSetupFastPhrases);
       Choice := Dialog.ShowModal;
+      SetupGuide.Hide;
       case Choice of
         mrOk:
           begin

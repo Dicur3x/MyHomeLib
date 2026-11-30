@@ -12,7 +12,7 @@ type
     FToggle, FMore, FHelp: TButton;
     FNever: TCheckBox;
     FTopic, FVersion, FPreferences: string;
-    FExpanded, FLayout: Boolean;
+    FExpanded, FLayout, FOfferAutomaticPreference: Boolean;
     FLayoutPPI: Integer;
     FOnMore: TNotifyEvent;
     procedure Toggle(Sender: TObject);
@@ -28,7 +28,8 @@ type
   public
     constructor CreateGuide(AOwner: TComponent; AParent: TWinControl;
       const Topic, Version, Preferences, Summary, Details: string;
-      ShowHelpButton:Boolean=True; UseReaderPalette:Boolean=False);
+      ShowHelpButton:Boolean=True; UseReaderPalette:Boolean=False;
+      OfferAutomaticPreference:Boolean=True);
     procedure Expand;
     procedure Dismiss;
     property Expanded: Boolean read FExpanded;
@@ -38,16 +39,17 @@ type
 implementation
 
 uses Winapi.Windows, System.SysUtils, System.IniFiles, System.Math,
-  System.Types, unit_AtomicIniFile, unit_ReaderPalette;
+  System.Types, Vcl.Graphics, unit_AtomicIniFile, unit_ReaderPalette;
 
 constructor TFirstUseGuide.CreateGuide(AOwner: TComponent; AParent: TWinControl;
   const Topic, Version, Preferences, Summary, Details: string;
-  ShowHelpButton,UseReaderPalette:Boolean);
+  ShowHelpButton,UseReaderPalette,OfferAutomaticPreference:Boolean);
 var Ini: TMemIniFile; Suppressed: Boolean;
 begin
   inherited Create(AOwner);
   BevelOuter := bvNone; ShowCaption := False;
   FTopic := Topic; FVersion := Version; FPreferences := Preferences;
+  FOfferAutomaticPreference := OfferAutomaticPreference;
   FExpanded := True;
   Ini := nil; Suppressed := False;
   try
@@ -63,10 +65,10 @@ begin
   finally Ini.Free; end;
   FSummary := TLabel.Create(Self); FSummary.Parent := Self;
   FSummary.Name := 'GuideSummary'; FSummary.Caption := Summary;
-  FSummary.AutoSize := False; FSummary.WordWrap := True;
+  FSummary.AutoSize := False; FSummary.WordWrap := True; FSummary.ShowAccelChar := False;
   FDetails := TLabel.Create(Self); FDetails.Parent := Self;
   FDetails.Name := 'GuideDetails'; FDetails.Caption := Details;
-  FDetails.AutoSize := False; FDetails.WordWrap := True;
+  FDetails.AutoSize := False; FDetails.WordWrap := True; FDetails.ShowAccelChar := False;
   if UseReaderPalette then
   begin
     FToggle:=TReaderPaletteButton.Create(Self);
@@ -92,6 +94,7 @@ begin
     FHelp.Hint := 'Об этом разделе'; FHelp.ShowHint := True; FHelp.OnClick := ShowGuide;
   end;
   Parent := AParent; Align := alTop; Top := 0;
+  if not ShowHelpButton then FSummary.Font.Style := [fsBold];
   Layout;
 end;
 
@@ -116,7 +119,12 @@ begin
   WidthBefore:=ClientWidth;
   FLayout := True;
   try
-    Margin := S(6); Gap := S(6); WidthAvailable := Max(S(100),ClientWidth-2*Margin);
+    Margin := S(6); Gap := S(6);
+    if not Assigned(FHelp) then
+    begin
+      Margin := S(12); Gap := S(8);
+    end;
+    WidthAvailable := Max(S(100),ClientWidth-2*Margin);
     Y := Margin;
     if Assigned(FHelp) then
     begin
@@ -129,12 +137,15 @@ begin
     end;
     FSummary.SetBounds(Margin,Y,WidthAvailable,Max(S(28),Fit(FSummary)));
     WidthAvailable:=Max(S(100),ClientWidth-2*Margin); Inc(Y,FSummary.Height+Gap);
-    FDetails.Visible := FExpanded; FNever.Visible := FExpanded;
+    FDetails.Visible := FExpanded; FNever.Visible := FExpanded and FOfferAutomaticPreference;
     FToggle.Visible := FExpanded; FMore.Visible := FExpanded and Assigned(FOnMore);
     if FExpanded then
     begin
       FDetails.SetBounds(Margin,Y,WidthAvailable,Fit(FDetails)); Inc(Y,FDetails.Height+Gap);
-      FNever.SetBounds(Margin,Y,WidthAvailable,S(24)); Inc(Y,FNever.Height+Gap);
+      if FNever.Visible then
+      begin
+        FNever.SetBounds(Margin,Y,WidthAvailable,S(24)); Inc(Y,FNever.Height+Gap);
+      end;
       FToggle.Caption := 'Понятно';
     end
     else begin Height := Y; Exit; end;
@@ -165,7 +176,7 @@ procedure TFirstUseGuide.Toggle(Sender: TObject);
 var ReturnFocus: Boolean;
 begin
   ReturnFocus := Assigned(FHelp) and FToggle.Focused;
-  if FExpanded then
+  if FExpanded and FOfferAutomaticPreference then
     try
       Remember;
       FToggle.ShowHint := False;

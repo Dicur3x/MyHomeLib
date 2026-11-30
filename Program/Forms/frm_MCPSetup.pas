@@ -18,7 +18,7 @@ type
 implementation
 
 uses System.SysUtils, System.JSON, Vcl.Controls, Vcl.ExtCtrls, Vcl.Clipbrd,
-  unit_MHLTheme, unit_Consts;
+  unit_MHLTheme, unit_Consts, unit_ContextToolGuide, unit_HelpTopics;
 
 function MCPClientConfiguration(const Executable, ProfileDatabase: string): string;
 var Root, Servers, Server: TJSONObject; Arguments: TJSONArray;
@@ -39,6 +39,7 @@ end;
 
 constructor TfrmMCPSetup.CreateForProfile(AOwner: TComponent; const Executable, ProfileDatabase: string);
 var Body, Buttons: TPanel; Hint: TLabel; CopyButton, CloseButton: TButton;
+  Guide: TContextToolGuide;
 begin
   inherited CreateNew(AOwner);
   Name:='frmMCPSetup'; Caption:='Подключение AI-ассистента';
@@ -66,6 +67,12 @@ begin
   CloseButton.SetBounds(ClientWidth-122,10,106,28); CloseButton.Anchors:=[akTop,akRight];
   CloseButton.Caption:='Закрыть'; CloseButton.ModalResult:=mrCancel;
   CloseButton.Default:=True; CloseButton.Cancel:=True;
+  Guide:=TContextToolGuide.CreateForTool(Self,Buttons,'mcp-setup','Как подключить AI-ассистента',
+    'Нажмите «Копировать настройки». Добавьте их в AI-приложение, которое поддерживает локальные MCP-серверы.',
+    'Точный способ добавления зависит от AI-приложения. При подключении ассистент сам запустит модуль HomeLibre. Модуль позволяет искать в коллекциях и читать поддерживаемые книги.',
+    HELP_MCP_SETUP,'');
+  Guide.HelpButton.Anchors:=[akLeft,akTop];
+  Guide.HelpButton.SetBounds(16,10,28,28);
   ApplyMHLControlTheme(Self);
 end;
 
