@@ -3785,6 +3785,12 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       if Index.TryGetValue(ID,Target) then Target.Duplicate:=True
       else begin Target.Node:=N; Target.Duplicate:=False; end;
       Index.AddOrSetValue(ID,Target);
+    end
+    else if not Index.ContainsKey('') then
+    begin
+      // An empty fragment can refer to an entire auxiliary note document.
+      Target.Node:=N; Target.Duplicate:=False;
+      Index.Add('',Target);
     end;
     Child:=N.firstChild;
     while Assigned(Child) do

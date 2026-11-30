@@ -765,14 +765,19 @@ begin
     Package.Open(InlineEPUB,zmWrite);
     AddPart('META-INF/container.xml','<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>');
     AddPart('OPS/book.opf','<package><manifest><item id="body" href="main.xhtml"/><item id="notes" href="notes.xhtml"/>'+
+      '<item id="whole" href="whole-note.xhtml"/><item id="whole-with-id" href="whole-note-with-id.xhtml"/>'+
       '</manifest><spine><itemref idref="body"/><itemref idref="notes" linear="no"/></spine></package>');
     AddPart('OPS/main.xhtml','<html xmlns:epub="http://www.idpf.org/2007/ops"><body><p>References '+
       '<a epub:type="noteref" href="#printed">[1]</a>, <a epub:type="noteref" href="notes.xhtml#aux">[2]</a> '+
-      'and <a role="doc-noteref" href="#generic">[3]</a>.</p>'+
+      'and <a role="doc-noteref" href="#generic">[3]</a>. Whole note pages '+
+      '<a role="doc-noteref" href="whole-note.xhtml#">[4]</a> and '+
+      '<a role="doc-noteref" href="whole-note-with-id.xhtml#">[5]</a>.</p>'+
       '<aside id="printed" epub:type="footnote"><p>PRINTED_NOTE_ONCE</p></aside>'+
       '<div id="generic"><p>UNTYPED_NOTE_ONCE</p></div></body></html>');
     AddPart('OPS/notes.xhtml','<html xmlns:epub="http://www.idpf.org/2007/ops"><body>'+
       '<aside id="aux" epub:type="footnote"><p>AUXILIARY_NOTE_ONCE</p></aside></body></html>');
+    AddPart('OPS/whole-note.xhtml','<html><body><p>WHOLE_PAGE_NOTE_ONCE</p></body></html>');
+    AddPart('OPS/whole-note-with-id.xhtml','<html id="root"><body><p>IDENTIFIED_PAGE_NOTE_ONCE</p></body></html>');
   finally Package.Free; end;
   Reader:=TfrmBuiltinReader.Create(nil);
   try
@@ -784,6 +789,8 @@ begin
     Require((TRegEx.Matches(Copied,'PRINTED_NOTE_ONCE').Count=1) and
       (TRegEx.Matches(Copied,'UNTYPED_NOTE_ONCE').Count=1) and
       (TRegEx.Matches(Copied,'AUXILIARY_NOTE_ONCE').Count=1),'Full EPUB copy lost or duplicated a note');
+    Require((TRegEx.Matches(Copied,'WHOLE_PAGE_NOTE_ONCE').Count=1) and
+      (TRegEx.Matches(Copied,'IDENTIFIED_PAGE_NOTE_ONCE').Count=1),'Empty EPUB fragments lost a whole-page note');
     Reader.Close;
   finally Reader.Free; end;
   Writeln('PASS full book copying retains long footnotes while the page display stays bounded');
