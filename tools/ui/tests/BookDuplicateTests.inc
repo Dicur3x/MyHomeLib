@@ -8,15 +8,22 @@ var C: IBookCollection; CID, A, B, D, GroupID, Calls: Integer; Book, Other: TBoo
   begin DB.ExecSQL('UPDATE Books SET LibID=? WHERE BookID=?',[Value,ID]); end;
 
   procedure CheckManualCollection;
-  var Catalog: IBookCollection; Owner, First, Second: Integer;
-    Path: string; Local: TBookDuplicatePlan; Group: TDuplicateGroup;
+  const OwnSource='Локальные файлы';
+    IndexedSource='Local duplicate suggestions'; OtherArchive='Other INPX source';
+    AlternativeSource='Attached INPX copy';
+  var Catalog: IBookCollection; Owner, First, Second, Indexed, ExactOriginal, ExactCopy,
+    UnrelatedCopy, LinkedSelected: Integer;
+    Path, ReaderPath: string; Local, Linked: TBookDuplicatePlan;
+    Group: TDuplicateGroup; ArchivedBook: TBookRecord; View: TUnifiedDuplicateView;
 
-    function AddLocal(const Author, Language, Format: string): Integer;
+    function AddLocal(const Author, Language, Format: string; const Folder: string = '';
+      const UpstreamID: string = ''): Integer;
     var Row: TBookRecord;
     begin
       Row.Clear;
       Row.Title:='Одинаковое название';
-      Row.LibID:=NewLocalBookID(False);
+      if UpstreamID='' then Row.LibID:=NewLocalBookID(Folder<>'') else Row.LibID:=UpstreamID;
+      Row.Folder:=Folder;
       Row.FileName:=TGUID.NewGuid.ToString;
       Row.FileExt:=Format;
       Row.Lang:=Language;
@@ -28,29 +35,70 @@ var C: IBookCollection; CID, A, B, D, GroupID, Calls: Integer; Book, Other: TBoo
     end;
 
   begin
-    Owner:=SystemDB.CreateCollection('Local duplicate suggestions',Settings.AppPath,'duplicate-local.hlc2',
+    Owner:=SystemDB.CreateCollection(IndexedSource,Settings.AppPath,'duplicate-local.hlc2',
       CT_PRIVATE_NONFB,Settings.SystemFileName[sfGenresNonFB2]);
     Catalog:=SystemDB.GetCollection(Owner);
     First:=AddLocal('Один автор','ru','.fb2');
-    Second:=AddLocal('Один автор','ru','.epub');
+    Second:=AddLocal('Один автор','ru','.epub',TPath.Combine(Settings.AppPath,'duplicate-watch'));
+    AddLocal('Один автор','ru','.txt',TPath.Combine(Settings.AppPath,'other-local-directory'));
     AddLocal('Другой автор','ru','.fb2');
     AddLocal('Один автор','en','.fb2');
+    Indexed:=AddLocal('Один автор','ru','.fb2','','flibusta:451');
+    ExactOriginal:=AddLocal('Один автор','ru','.fb2','','flibusta:452');
+    ExactCopy:=AddLocal('Один автор','ru','.fb2','','flibusta:453');
+    AddLocal('Один автор','ru','.fb2','','flibusta:454');
+    UnrelatedCopy:=AddLocal('Другой автор','ru','.fb2','','flibusta:455');
     Path:=Settings.ExpandCollectionFileName(VarToStr(Catalog.GetProperty(PROP_DATAFILE)));
-    Local:=TBookDuplicatePlan.Create(Path,Settings.AppPath,'',Settings.SystemFileName[sfSystemDB],
-      TPath.Combine(Settings.AppPath,'local-duplicate-reader.ini'),Owner,Settings.WorkPath);
+    DB:=TSQLiteDatabase.Create(Path);
+    try
+      Identity(ExactCopy,'flibusta:452');
+      Identity(UnrelatedCopy,'flibusta:454');
+      DB.ExecSQL('INSERT INTO CatalogPreferredSource(BookID,SourceName) VALUES(?,?),(?,?)',
+        [ExactOriginal,OtherArchive,ExactCopy,OtherArchive]);
+    finally DB.Free; end;
+    Catalog.GetBookRecord(CreateBookKey(Indexed,Owner),ArchivedBook,False);
+    Catalog.SetCatalogBookCopy('metadata-original',IndexedSource,ArchivedBook);
+    ArchivedBook.FileName:='metadata-alternative';
+    Catalog.SetCatalogBookCopy('metadata-alternative',AlternativeSource,ArchivedBook);
+    ReaderPath:=TPath.Combine(Settings.AppPath,'local-duplicate-reader.ini');
+    Local:=TBookDuplicatePlan.Create(Path,Settings.AppPath,'flibusta',Settings.SystemFileName[sfSystemDB],
+      ReaderPath,Owner,Settings.WorkPath);
+    Linked:=nil; View:=nil;
     try
       Local.Preview;
-      Require((Local.GroupCount=1) and (Local.Scanned=4),'Local book matching grouped different authors or languages');
+      Require((Local.GroupCount=2) and (Local.Scanned=10),
+        Format('Local matching split an exact-ID group or mixed authors or languages (groups=%d scanned=%d)',
+          [Local.GroupCount,Local.Scanned]));
       Group:=Local.Groups(0,1)[0];
-      Require(Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) and (Group.Count=2) and
+      Require(Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) and (Group.Count=6) and
         (Group.KeepID=First) and (Local.Books(Group.ID)[1].Book.FileExt='.epub'),
-        'Local FB2 and EPUB with the same title and author were omitted');
-      Require((Local.SelectSourcePriority(['Local duplicate suggestions','Other source'])=0) and
+        'Local and indexed books with the same title and author were omitted');
+      Require((Length(Local.PrioritySources)=3) and MatchStr(OwnSource,Local.PrioritySources) and
+        MatchStr(IndexedSource,Local.PrioritySources) and MatchStr(OtherArchive,Local.PrioritySources) and
+        (Local.Books(Group.ID)[1].SourceName=OwnSource) and (Local.Books(Group.ID)[2].SourceName=OwnSource),
+        'Imported files and folder links did not share one priority');
+      Linked:=TBookDuplicatePlan.Create(Path,Settings.AppPath,'flibusta',Settings.SystemFileName[sfSystemDB],
+        ReaderPath,Owner,Settings.WorkPath);
+      Linked.PreviewLinked;
+      Require((Local.SelectCombinedSourcePriority(Linked,[IndexedSource,OwnSource,OtherArchive,AlternativeSource],
+        nil,LinkedSelected)=0) and (LinkedSelected=0) and (Local.Groups(0,1)[0].KeepID=Indexed),
+        'Combined priority did not recommend an INPX copy or marked metadata candidates');
+      View:=TUnifiedDuplicateView.Create(Local,Linked);
+      View.Build;
+      Require((View.Groups(0,1)[0].Count=7) and (View.SelectedCount=0),
+        'The unified view lost an attached file or marked it separately in a metadata family');
+      Require((Local.SelectSourcePriority([OwnSource,IndexedSource,OtherArchive])=0) and
+        (Local.Groups(0,1)[0].KeepID=First) and (Local.SelectedCount=0),
+        'Ranking failed to recommend a local copy or marked metadata candidates');
+      Require((Local.SelectSourcePriority([IndexedSource,OwnSource])=0) and
+        (Local.Groups(0,1)[0].KeepID=First) and
         (Local.SelectedCount=0),'Metadata candidates were marked without review');
       Local.Choose(Group.ID,Second,True);
-      Require(Local.SelectedCount=1,'Local suggestions were not available for manual review');
-    finally Local.Free; end;
-    Writeln('PASS local duplicate candidates compare title authors and language across FB2 and EPUB without marking them automatically');
+      Require((Local.SelectSourcePriority([OwnSource,IndexedSource,OtherArchive])=0) and
+        (Local.Groups(0,1)[0].KeepID=Second) and (Local.SelectedCount=1),
+        'The source ranking replaced a manual choice');
+    finally View.Free; Linked.Free; Local.Free; end;
+    Writeln('PASS local, linked, watched and INPX duplicate priorities preserve exact groups and manual selection');
   end;
 
 begin
@@ -1273,7 +1321,7 @@ var Root: string;
       end
       else
       begin
-        if Kind='shared' then Require(State.Error.Contains('Файл ещё нужен другой записи'),'Unselected alias was not protected: '+State.Error);
+        if Kind='shared' then Require(State.Error.Contains('Файл используется другой записью'),'Unselected alias was not protected: '+State.Error);
         if Kind='missing-primary' then Require(State.Error.Contains('точный путь книги'),'Missing primary was not protected: '+State.Error);
         if Kind='cancel' then Require(State.Stopping and (State.Error=''),'Cancellation did not stop linked deletion');
         Require((State.CompletedCopies=0) and not State.CatalogueChanged and (State.PendingJournal='') and

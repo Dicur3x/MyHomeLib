@@ -887,7 +887,10 @@ function run(executable, mode, subcase = "") {
         if(staged.status!==0)throw Error('Image use fixture failed: '+staged.stdout+staged.stderr);
       } else if(mode==='flibrary-quality') for(const name of ['kindle','bookconvert','xps']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true,filter:item=>!item.split(path.sep).includes('__pycache__')&&!/\.pyc$/i.test(item)});
     }
-    if ((/update/.test(mode) && mode !== 'library-update-sources') || mode === 'optional-components' || mode === 'minimal-first-install' || mode === 'post530') {
+    if (mode === 'library-update-apply') {
+      fs.cpSync(path.join(runtime,'tools','7zip'),path.join(folder,'tools','7zip'),{recursive:true});
+    }
+    if ((/update/.test(mode) && !['library-update-sources','library-update-apply'].includes(mode)) || mode === 'optional-components' || mode === 'minimal-first-install' || mode === 'post530') {
       // Complete distribution-only component inventory; no reader profiles.
       for (const name of ['7zip','djvu']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true});
       for (const name of ['AlReader','SumatraPDF']) {

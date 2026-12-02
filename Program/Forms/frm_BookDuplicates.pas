@@ -154,7 +154,7 @@ begin
   HintLabel.AutoSize:=False;
   HintLabel.WordWrap:=True;
   HintLabel.SetBounds(12,10,516,42);
-  HintLabel.Caption:='Поставьте нужный источник первым. Если в первом подходящем источнике несколько копий, выберите нужную вручную.';
+  HintLabel.Caption:='Поставьте нужный источник первым. «Локальные файлы» включают свои файлы и живые папки.';
   FList:=TListBox.Create(Self);
   FList.Name:='lbDuplicateSourcePriority';
   FList.Parent:=Self;
@@ -169,7 +169,7 @@ begin
   Button:=AddButton('Ниже',418,91,110);
   Button.Tag:=1;
   Button.OnClick:=MoveSource;
-  Button:=AddButton('Отметить лишние копии',223,255,189);
+  Button:=AddButton('Применить порядок',223,255,189);
   Button.Default:=True;
   Button.ModalResult:=mrOk;
   Button:=AddButton('Отмена',418,255,110);
@@ -303,7 +303,7 @@ begin
   LabelText:=TLabel.Create(Self); LabelText.Parent:=Top; LabelText.AutoSize:=False;
   LabelText.Name:='DuplicateIntro';
   LabelText.SetBounds(12,10,1016,24); LabelText.Anchors:=[akLeft,akTop,akRight]; LabelText.WordWrap:=True;
-  LabelText.Caption:='Найдите дубли и выберите, из каких источников оставить книги. HomeLibre отметит лишние копии.';
+  LabelText.Caption:='Найдите дубли и выберите, из каких источников оставить книги. Проверьте копии перед удалением.';
   FSearch:=TButton.Create(Self); FSearch.Parent:=Top; FSearch.Name:='btnFindBookDuplicates';
   FSearch.SetBounds(12,36,148,30); FSearch.Caption:='Найти дубли'; FSearch.OnClick:=Scan;
   FShowDetails:=TButton.Create(Self); FShowDetails.Parent:=Top; FShowDetails.Name:='btnDuplicateDetails';
@@ -372,7 +372,7 @@ begin
   LabelText.Width:=974;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Top,'book-duplicates','Как выбрать и убрать дубли',
     'Нажмите «Найти дубли». Выберите книгу слева, чтобы увидеть её копии и пути справа.',
-    'Для выбора по порядку источников нажмите «Выбрать, что оставить…». Вручную выберите нужную копию справа, нажмите «Оставить выбранную копию» и поставьте галочку «Убрать остальные копии этой книги».'+sLineBreak+sLineBreak+
+    'В «Выбрать, что оставить…» можно поднять выше «Локальные файлы». Сюда входят свои файлы и живые папки. При совпадении только по сведениям о книге проверьте предложенную копию и вручную отметьте лишние.'+sLineBreak+sLineBreak+
     'Сверьте отметки «Основная» и «К удалению». «Объединить в каталоге…» убирает повторные записи и сохраняет файлы. «Удалить копии с диска…» удаляет отмеченные копии.',
     110,'duplicates');
   FToolGuide.Name:='DuplicatesContextGuide';
@@ -901,10 +901,8 @@ begin
       if Marked>0 then
         FDetails.Lines.Text:=Format('К удалению отмечено копий: %d. Проверьте список перед удалением.',[Marked])
       else
-        FDetails.Lines.Text:='По этому порядку источников отметок нет. Например, в первом подходящем '+
-          'источнике может быть несколько копий одной книги или в другой копии могут быть личные данные.'+sLineBreak+
-          'Чтобы оставить другую копию, выберите её справа и нажмите «Оставить выбранную копию». '+
-          'Затем отметьте остальные копии этой книги.';
+        FDetails.Lines.Text:='Порядок применён. Отметок к удалению нет.'+sLineBreak+
+          'Если совпали только сведения о книге, проверьте предложенную основную копию и отметьте лишние вручную.';
     end
     else FDetails.Lines.Text:=Format('Отмечено файлов к удалению: %d.',[FPlan.SelectedRemovedCount]);
   finally Progress.Free; Worker.Free; UpdateStatus; end;
@@ -1041,7 +1039,7 @@ begin
   if (Group.ID < 0) or ((Group.Identity = '') and FPlan.LinkedMode) then
     Exit('Копии связаны с одной карточкой книги в каталоге.');
   if Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) then
-    Exit('Совпали название, авторы и язык. Сверьте издания и форматы, затем выберите копии вручную.');
+    Exit('Совпали название, авторы и язык. Порядок источников предлагает основную копию. Сверьте издания и форматы перед отметкой.');
   Key := Group.Identity.Split([#1]);
   if Length(Key) <> 3 then Exit('');
   if Key[1] <> '' then Language := Key[1] else Language := 'не указан';

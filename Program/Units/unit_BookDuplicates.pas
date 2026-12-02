@@ -145,12 +145,12 @@ uses System.IniFiles, System.IOUtils, System.StrUtils, System.Hash, System.JSON,
   unit_ReaderCache, unit_ReaderNoteBooks, unit_ReaderAnnotations, unit_Consts, unit_CollectionBackup,
   unit_ZipMemberDeletion, unit_BookDeletionInventory, unit_BookDeletionMembers, SQLite3;
 
-function DuplicateCandidateKey(const Book: TBookRecord; const LibraryNamespace: string): string;
-var ID, Namespace, Original: string; Depth, P: Integer; Nonzero: Boolean;
+function UnwrapDuplicateSourceID(ID: string): string;
+var Depth, P: Integer;
 begin
   Result:='';
-  if (bpIsDeleted in Book.BookProps) or (Book.Size<=0) or (Trim(Book.Title)='') or (Book.FileExt='') then Exit;
-  ID:=Trim(Book.LibID); if (Length(ID)>4096) or (Pos(#0,ID)>0) then Exit;
+  ID:=Trim(ID);
+  if (Length(ID)>4096) or (Pos(#0,ID)>0) then Exit;
   Depth:=0;
   while ID.StartsWith('merged:',True) do
   begin
@@ -158,6 +158,16 @@ begin
     Delete(ID,1,7); P:=Pos(':',ID); if P<=1 then Exit;
     Delete(ID,1,P);
   end;
+  Result:=ID;
+end;
+
+function DuplicateCandidateKey(const Book: TBookRecord; const LibraryNamespace: string): string;
+var ID, Namespace, Original: string; Nonzero: Boolean;
+begin
+  Result:='';
+  if (bpIsDeleted in Book.BookProps) or (Book.Size<=0) or (Trim(Book.Title)='') or (Book.FileExt='') then Exit;
+  ID:=UnwrapDuplicateSourceID(Book.LibID);
+  if ID='' then Exit;
   if not TryParseLibrarySourceID(ID,Namespace,Original) then
     if not TryParseLibrarySourceID(ScopedLibraryID(Book.Folder,ID),Namespace,Original) then
       if not TryParseLibrarySourceID(LowerCase(Trim(LibraryNamespace))+':'+ID,Namespace,Original) then Exit;
@@ -297,14 +307,17 @@ begin
 end;
 
 procedure TBookDuplicatePlan.Preview(const Canceled: TMergeCanceled; const Progress: TMergeProgress);
-var Q, Insert, Protected, ReaderKey, AuthorKey: TSQLiteQuery; Book: TBookRecord;
-  Key, SourceName, SourceID: string; Previous: TSQLiteCancelCallback;
+const CandidateSQL='SELECT b.BookID,b.LibID,b.Title,b.Lang,b.Ext,b.BookSize,b.IsDeleted,b.Folder,'+
+    'b.FileName,b.InsideNo,b.Rate,b.Progress,length(CAST(b.Review AS BLOB)),p.SourceName,b.IsLocal,b.SearchTitle '+
+    'FROM Books b LEFT JOIN CatalogPreferredSource p ON p.BookID=b.BookID ';
+var Q, Insert, Protected, ReaderKey, AuthorKey, AddTitle: TSQLiteQuery; Book: TBookRecord;
+  Key, SourceName, SourceID, FoldedTitle: string; Previous: TSQLiteCancelCallback;
   SourceNames: TDictionary<string,string>; JSON: TJSONValue;
   RootsByName: TDictionary<string,TArray<string>>;
   SourceIDs: TDictionary<string,Integer>;
   LastSource, LastFolder: string;
   LastSourceID: Integer;
-  ProtectedBook, HasReaderKeys: Boolean; Separator: Integer;
+  ProtectedBook, HasReaderKeys, HasCatalogueCandidates: Boolean; Separator: Integer;
   procedure Check;
   begin if Assigned(Canceled) and Canceled() then Abort; end;
 
@@ -366,6 +379,112 @@ var Q, Insert, Protected, ReaderKey, AuthorKey: TSQLiteQuery; Book: TBookRecord;
     LastSourceID:=Result;
   end;
 
+  procedure ReadBook;
+  begin
+    Book:=Default(TBookRecord);
+    Book.BookKey:=CreateBookKey(Q.FieldAsInt(0),FCID);
+    Book.LibID:=Q.FieldAsString(1);
+    Book.Title:=Q.FieldAsString(2);
+    Book.Lang:=Q.FieldAsString(3);
+    Book.FileExt:=Q.FieldAsString(4);
+    Book.Size:=Q.FieldAsInt(5);
+    Book.Folder:=Q.FieldAsString(7);
+    if Q.FieldAsInt(6)<>0 then Include(Book.BookProps,bpIsDeleted);
+  end;
+
+  procedure InsertCandidate(const Local: Boolean);
+  begin
+    if Local then SourceName:='Локальные файлы'
+    else
+    begin
+      SourceName:=Q.FieldAsString(13);
+      if SourceName='' then
+        if Book.LibID.StartsWith('merged:') then
+        begin
+          Separator:=PosEx(':',Book.LibID,8);
+          SourceID:=Copy(Book.LibID,8,Separator-8);
+          if (Separator<=8) or not SourceNames.TryGetValue(SourceID,SourceName) then SourceName:='';
+        end
+        else SourceName:=FTitle;
+    end;
+    while not Protected.Eof and (Protected.FieldAsInt(0)<Book.BookKey.BookID) do Protected.Next;
+    ProtectedBook:=(not Protected.Eof and (Protected.FieldAsInt(0)=Book.BookKey.BookID)) or
+      (Q.FieldAsInt(10)<>0) or (Q.FieldAsInt(11)<>0) or (Q.FieldAsInt(12)>0);
+    if HasReaderKeys and not ProtectedBook then
+    begin
+      Book.CollectionRoot:=FRoot;
+      Book.FileName:=Q.FieldAsString(8);
+      Book.InsideNo:=Q.FieldAsInt(9);
+      ReaderKey.SetParam(0,ReaderNoteIdentity(ReaderHistoryName(Book,FNamespace)));
+      ReaderKey.Open;
+      ProtectedBook:=ReaderKey.FieldAsInt(0)<>0;
+      ReaderKey.Reset;
+    end;
+    Insert.SetParam(0,Book.BookKey.BookID);
+    Insert.SetParam(1,Key);
+    Insert.SetParam(2,SourceName);
+    Insert.SetParam(3,ProtectedBook);
+    Insert.SetParam(4,CandidateSource(SourceName,Book.Folder));
+    Insert.ExecSQL;
+    Insert.Reset;
+  end;
+
+  procedure IncludeCatalogueMatches;
+  var Titles, AddMatch: TSQLiteQuery;
+  begin
+    if not HasCatalogueCandidates or
+      (FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM LocalTitles)')=0) then Exit;
+    FStage.ExecSQL('CREATE TABLE MetadataMatches(BookID INTEGER PRIMARY KEY,Identity TEXT NOT NULL)');
+    Titles:=FStage.NewQuery('SELECT Title FROM LocalTitles');
+    AddMatch:=nil;
+    try
+      // Start from the titles of imported books. The catalogue's title index
+      // avoids repeating the author lookup for the rest of a large INPX.
+      Q:=FSource.NewQuery(CandidateSQL+'WHERE b.SearchTitle=? AND b.IsDeleted=0');
+      try
+        AddMatch:=FStage.NewQuery('INSERT INTO MetadataMatches SELECT ?,? '+
+          'WHERE EXISTS(SELECT 1 FROM Candidates WHERE Identity=?)');
+        Titles.Open;
+        while not Titles.Eof do
+        begin
+          Check;
+          FoldedTitle:=Titles.FieldAsString(0);
+          Q.SetParam(0,FoldedTitle);
+          Q.Open;
+          while not Q.Eof do
+          begin
+            ReadBook;
+            if DuplicateCandidateKey(Book,FNamespace)<>'' then
+            begin
+              Key:=LocalKey(Book,FoldedTitle);
+              if Key<>'' then
+              begin
+                AddMatch.SetParam(0,Book.BookKey.BookID);
+                AddMatch.SetParam(1,Key);
+                AddMatch.SetParam(2,Key);
+                AddMatch.ExecSQL;
+                AddMatch.Reset;
+              end;
+            end;
+            Q.Next;
+          end;
+          Q.Reset;
+          Titles.Next;
+        end;
+      finally Q.Free; end;
+    finally AddMatch.Free; Titles.Free; end;
+    // Keep an exact-ID family together. It can join a metadata group only
+    // when every card agrees on the same metadata key.
+    FStage.ExecSQL('WITH Touched AS MATERIALIZED ('+
+      'SELECT DISTINCT c.Identity FROM MetadataMatches m JOIN Candidates c USING(BookID)'+
+      '), MatchingFamilies AS MATERIALIZED ('+
+      'SELECT c.Identity,min(m.Identity) AS MetadataIdentity FROM Touched t JOIN Candidates c USING(Identity) '+
+      'LEFT JOIN MetadataMatches m USING(BookID) GROUP BY c.Identity '+
+      'HAVING count(m.BookID)=count(*) AND min(m.Identity)=max(m.Identity)) '+
+      'UPDATE Candidates AS c SET Identity=f.MetadataIdentity FROM MatchingFamilies f WHERE c.Identity=f.Identity');
+    FStage.ExecSQL('DROP TABLE MetadataMatches');
+  end;
+
 begin
   RootsByName:=TDictionary<string,TArray<string>>.Create;
   SourceIDs:=TDictionary<string,Integer>.Create;
@@ -386,6 +505,7 @@ begin
       'SourceName TEXT NOT NULL,Protected INTEGER NOT NULL,SourceID INTEGER NOT NULL)');
     FStage.ExecSQL('CREATE TABLE RegularSourceChoices(SourceID INTEGER PRIMARY KEY,Name TEXT NOT NULL,'+
       'PriorityRoot TEXT NOT NULL,PriorityCaption TEXT)');
+    FStage.ExecSQL('CREATE TABLE LocalTitles(Title TEXT PRIMARY KEY) WITHOUT ROWID');
     // Reject changed paths and unreadable personal data before scanning a
     // large catalog. Apply rechecks the same data under writer reservations.
     LoadPersonalProtection; Check;
@@ -405,54 +525,43 @@ begin
           end;
     finally JSON.Free; end;
     HasReaderKeys:=FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM ReaderKeys)')<>0;
+    HasCatalogueCandidates:=False;
+    AuthorKey:=FSource.NewQuery('SELECT group_concat(id,'','') FROM (SELECT al.AuthorID AS id '+
+      'FROM Author_List al JOIN Authors a USING(AuthorID) WHERE al.BookID=? AND trim(a.LastName) NOT IN ('''',?) ORDER BY al.AuthorID)');
+    try
     Protected:=FStage.NewQuery('SELECT BookID FROM ProtectedBooks ORDER BY BookID');
-    ReaderKey:=nil; AuthorKey:=nil;
+    ReaderKey:=nil; AddTitle:=nil;
     try
     Protected.Open;
     ReaderKey:=FStage.NewQuery('SELECT EXISTS(SELECT 1 FROM ReaderKeys WHERE Identity=?)');
-    AuthorKey:=FSource.NewQuery('SELECT group_concat(id,'','') FROM (SELECT al.AuthorID AS id '+
-      'FROM Author_List al JOIN Authors a USING(AuthorID) WHERE al.BookID=? AND trim(a.LastName) NOT IN ('''',?) ORDER BY al.AuthorID)');
     FStage.Start; FStage.BeginQueryBatch;
-    Q:=FSource.NewQuery('SELECT b.BookID,b.LibID,b.Title,b.Lang,b.Ext,b.BookSize,b.IsDeleted,b.Folder,'+
-      'b.FileName,b.InsideNo,b.Rate,b.Progress,length(CAST(b.Review AS BLOB)),p.SourceName,b.IsLocal,b.SearchTitle '+
-      'FROM Books b LEFT JOIN CatalogPreferredSource p ON p.BookID=b.BookID ORDER BY b.BookID');
+    AddTitle:=FStage.NewQuery('INSERT OR IGNORE INTO LocalTitles VALUES(?)');
+    Q:=FSource.NewQuery(CandidateSQL+'ORDER BY b.BookID');
     try
       Insert:=FStage.NewQuery('INSERT INTO Candidates VALUES(?,?,?,?,?)');
       try
         Q.Open;
         while not Q.Eof do
         begin
-          Book:=Default(TBookRecord); Book.BookKey:=CreateBookKey(Q.FieldAsInt(0),FCID);
-          Book.LibID:=Q.FieldAsString(1); Book.Title:=Q.FieldAsString(2);
-          Book.Lang:=Q.FieldAsString(3); Book.FileExt:=Q.FieldAsString(4); Book.Size:=Q.FieldAsInt(5);
-          Book.Folder:=Q.FieldAsString(7); if Q.FieldAsInt(6)<>0 then Include(Book.BookProps,bpIsDeleted);
+          ReadBook;
           Key:=DuplicateCandidateKey(Book,FNamespace);
-          if (Key='') and (Q.FieldAsInt(14)<>0) and
-             ((FNamespace='') or IsLocalBookID(Book.LibID) or IsLinkedLocalBookID(Book.LibID)) then
-            Key:=LocalKey(Book,Q.FieldAsString(15));
           if Key<>'' then
           begin
-            SourceName:=Q.FieldAsString(13);
-            if SourceName='' then
-              if Book.LibID.StartsWith('merged:') then
-              begin
-                Separator:=PosEx(':',Book.LibID,8);
-                SourceID:=Copy(Book.LibID,8,Separator-8);
-                if (Separator<=8) or not SourceNames.TryGetValue(SourceID,SourceName) then SourceName:='';
-              end
-              else SourceName:=FTitle;
-            while not Protected.Eof and (Protected.FieldAsInt(0)<Q.FieldAsInt(0)) do Protected.Next;
-            ProtectedBook:=(not Protected.Eof and (Protected.FieldAsInt(0)=Q.FieldAsInt(0))) or
-              (Q.FieldAsInt(10)<>0) or (Q.FieldAsInt(11)<>0) or (Q.FieldAsInt(12)>0);
-            if HasReaderKeys and not ProtectedBook then
+            HasCatalogueCandidates:=True;
+            InsertCandidate(False);
+          end
+          else if (Q.FieldAsInt(14)<>0) and
+            ((FNamespace='') or IsLocalBookID(UnwrapDuplicateSourceID(Book.LibID))) then
+          begin
+            FoldedTitle:=Q.FieldAsString(15);
+            Key:=LocalKey(Book,FoldedTitle);
+            if Key<>'' then
             begin
-              Book.CollectionRoot:=FRoot; Book.FileName:=Q.FieldAsString(8); Book.InsideNo:=Q.FieldAsInt(9);
-              ReaderKey.Reset; ReaderKey.SetParam(0,ReaderNoteIdentity(ReaderHistoryName(Book,FNamespace)));
-              ReaderKey.Open; ProtectedBook:=ReaderKey.FieldAsInt(0)<>0; ReaderKey.Reset;
+              InsertCandidate(True);
+              AddTitle.SetParam(0,FoldedTitle);
+              AddTitle.ExecSQL;
+              AddTitle.Reset;
             end;
-            Insert.Reset; Insert.SetParam(0,Q.FieldAsInt(0)); Insert.SetParam(1,Key);
-            Insert.SetParam(2,SourceName); Insert.SetParam(3,ProtectedBook);
-            Insert.SetParam(4,CandidateSource(SourceName,Book.Folder)); Insert.ExecSQL; Insert.Reset;
           end;
           Inc(FScanned);
           if FScanned mod 4096=0 then
@@ -461,9 +570,13 @@ begin
         end;
       finally Insert.Free; end;
     finally Q.Free; FStage.EndQueryBatch; end;
-    finally AuthorKey.Free; ReaderKey.Free; Protected.Free; end;
-    Check; FStage.Commit;
+    finally AddTitle.Free; ReaderKey.Free; Protected.Free; end;
+    Check;
     FStage.ExecSQL('CREATE INDEX CandidateIdentity ON Candidates(Identity,BookID)'); Check;
+    IncludeCatalogueMatches;
+    finally AuthorKey.Free; end;
+    FStage.ExecSQL('DROP TABLE LocalTitles');
+    FStage.Commit;
     FStage.ExecSQL('CREATE TABLE DuplicateGroups(GroupID INTEGER PRIMARY KEY,Identity TEXT UNIQUE,Count INTEGER,KeepID INTEGER,'+
       'Selected INTEGER DEFAULT 0,Manual INTEGER NOT NULL DEFAULT 0)');
     FStage.ExecSQL('INSERT INTO DuplicateGroups(Identity,Count,KeepID) SELECT Identity,count(*),min(BookID) FROM Candidates GROUP BY Identity HAVING count(*)>1 ORDER BY min(BookID)');
@@ -888,18 +1001,21 @@ function TBookDuplicatePlan.RankRegularSources: Integer;
 begin
   // Automatic selection never removes a card with personal data.
   FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID='+
-    '(SELECT min(BookID) FROM Candidates c WHERE c.Identity=g.Identity) WHERE Manual=0 AND Selected=1');
+    '(SELECT min(BookID) FROM Candidates c WHERE c.Identity=g.Identity) WHERE Manual=0 AND '+
+    '(Selected=1 OR Identity LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'')');
   FStage.ExecSQL('WITH RankedCards AS MATERIALIZED ('+
-    'SELECT g.GroupID,c.BookID,c.Protected,p.Position,min(p.Position) OVER(PARTITION BY g.GroupID) AS Best '+
+    'SELECT g.GroupID,c.BookID,c.Protected,p.Position,min(p.Position) OVER(PARTITION BY g.GroupID) AS Best, '+
+    'g.Identity LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'' AS MetadataMatch '+
     'FROM DuplicateGroups g '+
     'JOIN Candidates c USING(Identity) LEFT JOIN RegularSourceChoices s USING(SourceID) '+
     'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption '+
-    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000 AND g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%''), Winners AS MATERIALIZED ('+
-    'SELECT GroupID,max(CASE WHEN Position=Best THEN BookID END) AS KeepID FROM RankedCards GROUP BY GroupID '+
-    'HAVING count(Position)=count(*) AND sum(Position=Best)=1 '+
+    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000), Winners AS MATERIALIZED ('+
+    'SELECT GroupID,min(CASE WHEN Position=Best THEN BookID END) AS KeepID FROM RankedCards GROUP BY GroupID '+
+    'HAVING count(Position)=count(*) AND (max(MetadataMatch)<>0 OR sum(Position=Best)=1) '+
     'AND sum(CASE WHEN Protected<>0 AND Position<>Best THEN 1 ELSE 0 END)=0) '+
-    'UPDATE DuplicateGroups AS g SET KeepID=w.KeepID,Selected=1 FROM Winners w WHERE g.GroupID=w.GroupID');
-  Result:=FStage.QuerySingleInt('SELECT changes()');
+    'UPDATE DuplicateGroups AS g SET KeepID=w.KeepID,Selected=(g.Identity NOT LIKE '''+
+    LOCAL_DUPLICATE_KEY_PREFIX+'%'') FROM Winners w WHERE g.GroupID=w.GroupID');
+  Result:=FStage.QuerySingleInt('SELECT count(*) FROM DuplicateGroups WHERE Manual=0 AND Selected=1');
 end;
 
 procedure TBookDuplicatePlan.RankLinkedSources(Combined: Boolean);
@@ -1054,11 +1170,13 @@ begin
     Transfer(LinkedStage,FStage,'SELECT BookID FROM LinkedGroups','INSERT INTO temp.LinkedOwners VALUES(?)',1);
     FStage.ExecSQL('CREATE TEMP TABLE MixedGroups(GroupID INTEGER PRIMARY KEY)');
     FStage.ExecSQL('INSERT OR IGNORE INTO temp.MixedGroups SELECT g.GroupID FROM temp.LinkedOwners o '+
-      'JOIN Candidates c USING(BookID) JOIN DuplicateGroups g USING(Identity) '+
-      'WHERE g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%''');
+      'JOIN Candidates c USING(BookID) JOIN DuplicateGroups g USING(Identity)');
     LinkedStage.ExecSQL('CREATE TEMP TABLE MixedCards(BookID INTEGER PRIMARY KEY,GroupID INTEGER NOT NULL,'+
       'SourceName TEXT NOT NULL,PriorityCaption TEXT NOT NULL,Protected INTEGER NOT NULL,Manual INTEGER NOT NULL)');
-    Transfer(FStage,LinkedStage,'SELECT c.BookID,g.GroupID,c.SourceName,coalesce(s.PriorityCaption,''''),c.Protected,g.Manual '+
+    // Keep references in metadata-only families out of automatic marking,
+    // including the independent linked-copy ranking below.
+    Transfer(FStage,LinkedStage,'SELECT c.BookID,g.GroupID,c.SourceName,coalesce(s.PriorityCaption,''''),c.Protected,'+
+      'max(g.Manual,g.Identity LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'') '+
       'FROM temp.MixedGroups m JOIN DuplicateGroups g USING(GroupID) JOIN Candidates c USING(Identity) '+
       'LEFT JOIN RegularSourceChoices s USING(SourceID)',
       'INSERT INTO temp.MixedCards VALUES(?,?,?,?,?,?)',6);
@@ -1093,7 +1211,8 @@ begin
     Dec(Result,FStage.QuerySingleInt('SELECT count(*) FROM DuplicateGroups g JOIN temp.MixedGroups m USING(GroupID) '+
       'WHERE g.Manual=0 AND g.Selected=1'));
     FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID=(SELECT min(BookID) FROM Candidates c '+
-      'WHERE c.Identity=g.Identity) WHERE Manual=0 AND GroupID IN (SELECT GroupID FROM temp.MixedGroups)');
+      'WHERE c.Identity=g.Identity) WHERE Manual=0 AND Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'' '+
+      'AND GroupID IN (SELECT GroupID FROM temp.MixedGroups)');
     FStage.ExecSQL('UPDATE DuplicateGroups AS g SET KeepID=w.BookID,Selected=1 FROM temp.MixedWinners w WHERE g.GroupID=w.GroupID');
     Inc(Result,FStage.QuerySingleInt('SELECT changes()'));
     LinkedSelected:=LinkedStage.QuerySingleInt('SELECT count(*) FROM LinkedCopies WHERE Selected=1 AND Manual=0');
@@ -2378,7 +2497,7 @@ end;
 
 function TUnifiedDuplicateView.Books(GroupID:Integer):TArray<TUnifiedDuplicateCopy>;
 var Values:TList<TUnifiedDuplicateCopy>; Physical:TDictionary<string,Integer>;
-  Selected:Boolean; KeepID:Integer;
+  Selected, MetadataMatch:Boolean; KeepID:Integer;
   procedure Add(const Entry:TDuplicateBook; Kept,Marked:Boolean);
   var Key:string; Index:Integer; Value:TUnifiedDuplicateCopy;
   begin
@@ -2411,12 +2530,18 @@ begin
     begin
       KeepID:=FRegular.FStage.QuerySingleInt('SELECT KeepID FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
       Selected:=FRegular.FStage.QuerySingleInt('SELECT Selected FROM DuplicateGroups WHERE GroupID=?',[GroupID])<>0;
+      MetadataMatch:=FRegular.FStage.QuerySingleInt('SELECT Identity LIKE ? FROM DuplicateGroups WHERE GroupID=?',
+        [LOCAL_DUPLICATE_KEY_PREFIX+'%',GroupID])<>0;
       for var Card in FRegular.Books(GroupID) do
       begin
         var Owner:=Card.Book.BookKey.BookID;
         if FRegular.FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+TableName+' WHERE BookID=?)',[Owner])<>0 then
           for var Entry in FLinked.Books(Owner) do
-            Add(Entry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or (Selected and (Owner<>KeepID)))
+          begin
+            var VisibleEntry:=Entry;
+            if MetadataMatch and (Entry.CopyKey='') then VisibleEntry.SourceName:=Card.SourceName;
+            Add(VisibleEntry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or (Selected and (Owner<>KeepID)));
+          end
         else Add(Card,Owner=KeepID,Selected and (Owner<>KeepID));
       end;
     end;
