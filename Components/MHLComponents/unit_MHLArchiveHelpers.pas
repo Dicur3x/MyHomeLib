@@ -101,6 +101,9 @@ type
       function OpenEntryStream(const Index: Integer): TStream;
       // Metadata callers can reject PPMd/7z without launching a helper.
       function EntryUsesExternalDecoder(const Index: Integer): Boolean;
+      // Slots that cannot be read in the verified batch are left empty.
+      function TryReadExternalEntries(const Indices: TArray<Integer>;
+        out Contents: TArray<TBytes>): Boolean;
       function TryReadExternalBooks(const Books: TArray<TArchiveBookEntry>;
         out Contents: TArray<TBytes>): Boolean;
 
@@ -727,6 +730,29 @@ end;
 
 function TMHLZip.TryReadExternalBooks(const Books: TArray<TArchiveBookEntry>;
   out Contents: TArray<TBytes>): Boolean;
+var Indices: TArray<Integer>; Name: string;
+begin
+  SetLength(Indices,Length(Books));
+  for var I:=0 to High(Books) do
+  begin
+    if Assigned(FIsCanceled) and FIsCanceled() then Abort;
+    Indices[I]:=-1;
+    var Index:Integer;
+    try
+      Index:=FindBookIndex(Books[I].Name,Books[I].LegacyIndex);
+    except
+      on E: EArchiveBookEntryNotFound do Continue;
+    end;
+    Name:=FFileNames[Index];
+    // Collection indexing batches only flat archive members.
+    if (Name<>ExtractFileName(Name)) or Name.Contains('/') then Continue;
+    Indices[I]:=Index;
+  end;
+  Result:=TryReadExternalEntries(Indices,Contents);
+end;
+
+function TMHLZip.TryReadExternalEntries(const Indices: TArray<Integer>;
+  out Contents: TArray<TBytes>): Boolean;
 const MaxBatchBytes = 24*1024*1024;
 type
   TEntry = record
@@ -741,28 +767,32 @@ var
   ByteCount, CommandLength, Offset: Integer;
   ExpectedSize: Int64;
   Name: string;
+
+  function LiteralMember(const Path: string): Boolean;
+  begin
+    if (Path='') or (Path[1]='@') then Exit(False);
+    for var Ch in Path do
+      if (Ord(Ch)<32) or CharInSet(Ch,['"',':']) then Exit(False);
+    for var Part in Path.Split(['/','\']) do
+      if (Part='') or (Part='.') or (Part='..') then Exit(False);
+    Result:=True;
+  end;
 begin
   Contents := nil;
   Result := False;
+  EnsureFileNames;
   Entries := TList<TEntry>.Create;
   try
     ByteCount := 0;
     CommandLength := Length(FArchiveFileName)+256;
-    for var I := 0 to High(Books) do
+    for var I := 0 to High(Indices) do
     begin
       if Assigned(FIsCanceled) and FIsCanceled() then Abort;
-      try
-        Entry.Index := FindBookIndex(Books[I].Name,Books[I].LegacyIndex);
-      except
-        on E: EArchiveBookEntryNotFound do Continue;
-      end;
+      Entry.Index:=Indices[I];
+      if (Entry.Index<0) or (Entry.Index>=Length(FFileNames)) then Continue;
       if not EntryNeedsExternalDecoder(Entry.Index) then Continue;
       Name := FFileNames[Entry.Index];
-      // A single literal name is used as a command argument. Avoid switches,
-      // list-file notation, path aliases and control characters.
-      if (Name='') or (Name[1]='@') or (Name<>ExtractFileName(Name)) or
-        Name.Contains('/') or Name.Contains('\') or Name.Contains('"') or
-        Name.Contains(#13) or Name.Contains(#10) then Continue;
+      if not LiteralMember(Name) then Continue;
       if FIsSevenZip then
       begin
         ExpectedSize := FSevenZipSizes[Entry.Index];
@@ -802,7 +832,7 @@ begin
         if crc32(0,PByte(Output.Memory)+Offset,Entry.Size)<>Entry.CRC then Exit;
         Inc(Offset,Entry.Size);
       end;
-      SetLength(Contents,Length(Books));
+      SetLength(Contents,Length(Indices));
       Offset := 0;
       for Entry in Entries do
       begin

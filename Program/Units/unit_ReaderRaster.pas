@@ -15,13 +15,14 @@ type
     Width, Height, SourceWidth, SourceHeight, RenderEdge, TargetWidth: Integer;
     Used: Int64;
   end;
-  // A bounded three-page LRU retains the current page and nearby turns.
-  // Compressed entries and the persistent DjVu decoder remain untouched.
+  // Bounded pixel and comic image caches retain nearby pages while reading.
   TReaderRaster = class(TReaderPDF)
   private
     FArchive: TMHLZip;
     FOutline: TArray<TPDFChapter>;
     FArchiveEntries: TArray<Integer>;
+    FComicSources: TDictionary<Integer,TBytes>;
+    FComicSourceBytes, FComicDirection: Integer;
     FFileName, FFirstPageError: string;
     FPageCache: TDictionary<Integer,TReaderRasterPage>;
     FCacheLock: TObject;
@@ -31,6 +32,9 @@ type
     FSourceStream: TStream;
     FNativeDjvu: TReaderDjvuNative;
     function GetNativeDjvu: Boolean;
+    procedure CacheComicSource(Index, Anchor: Integer; const Data: TBytes);
+    procedure PrepareComicSources(Index, Direction: Integer);
+    function OpenComicPage(Index: Integer): TStream;
     function DecodePage(Index, RenderEdge, TargetWidth: Integer): TReaderRasterPage;
     function PreparedFor(const Page: TReaderRasterPage; MinEdge, MinWidth: Integer): Boolean;
     function CachedPage(Index: Integer; out Page: TReaderRasterPage; Visible: Boolean = False): Boolean;
@@ -66,6 +70,10 @@ uses Winapi.Windows, Winapi.ActiveX, Winapi.Wincodec, System.Math, System.IOUtil
   System.Generics.Defaults, System.RegularExpressions, System.Win.ComObj,
   unit_WebPCompat, unit_ReaderDjvu, unit_BookCache, unit_MHLExternalTools;
 
+const ComicPageLimit = 32*1024*1024;
+  ComicSourceBudget = 24*1024*1024;
+  ComicSourcePageLimit = 12;
+
 type TBitmap = Vcl.Graphics.TBitmap;
   TComicPageStream = class(TMemoryStream)
   public
@@ -74,7 +82,7 @@ type TBitmap = Vcl.Graphics.TBitmap;
 
 function TComicPageStream.Write(const Buffer; Count: Longint): Longint;
 begin
-  if (Count<0) or (Position>32*1024*1024-Int64(Count)) then
+  if (Count<0) or (Position>ComicPageLimit-Int64(Count)) then
     raise EReadError.Create('Распакованное изображение комикса превышает 32 МБ.');
   Result:=inherited Write(Buffer,Count);
 end;
@@ -237,6 +245,11 @@ begin
     finally Names.Free; end;
     FPageCount:=Length(FArchiveEntries);
     if FPageCount=0 then raise Exception.Create('В комиксе не найдены изображения страниц.');
+    if RecoverFirstPage and (FPageCount>1) then
+    begin
+      FComicSources:=TDictionary<Integer,TBytes>.Create;
+      FComicDirection:=1;
+    end;
   end;
   if RecoverFirstPage and FDjvu and (FPageCount>1) then Exit;
   try
@@ -255,7 +268,7 @@ begin
 end;
 
 destructor TReaderRaster.Destroy;
-begin FNativeDjvu.Free; FArchive.Free; FSourceStream.Free; FPageCache.Free; FCacheLock.Free; inherited; end;
+begin FNativeDjvu.Free; FArchive.Free; FSourceStream.Free; FComicSources.Free; FPageCache.Free; FCacheLock.Free; inherited; end;
 
 function TReaderRaster.CachedPage(Index: Integer; out Page: TReaderRasterPage; Visible: Boolean): Boolean;
 begin
@@ -275,6 +288,8 @@ var Page: TReaderRasterPage;
 begin
   TMonitor.Enter(FCacheLock);
   try
+    if Assigned(FComicSources) and (FVisibleCount>0) and (First<>FVisibleFirst) then
+      FComicDirection:=Sign(First-FVisibleFirst);
     FVisibleFirst:=Max(0,First); FVisibleCount:=EnsureRange(Count,1,2);
     // Refit buffers retained from a magnified single-page view before loading
     // its neighbour. The displayed composite remains valid while reloading.
@@ -354,6 +369,87 @@ begin
   finally TMonitor.Exit(FCacheLock); end;
 end;
 
+procedure TReaderRaster.CacheComicSource(Index, Anchor: Integer; const Data: TBytes);
+var Farthest, Distance: Integer;
+begin
+  if (Length(Data)=0) or (Length(Data)>ComicSourceBudget) or FComicSources.ContainsKey(Index) then Exit;
+  while (FComicSources.Count>=ComicSourcePageLimit) or (FComicSourceBytes+Length(Data)>ComicSourceBudget) do
+  begin
+    Farthest:=-1;
+    Distance:=Abs(Index-Anchor)-1;
+    for var Page in FComicSources.Keys do
+      if Abs(Page-Anchor)>Distance then
+      begin
+        Farthest:=Page;
+        Distance:=Abs(Page-Anchor);
+      end;
+    if Farthest<0 then Exit;
+    Dec(FComicSourceBytes,Length(FComicSources[Farthest]));
+    FComicSources.Remove(Farthest);
+  end;
+  FComicSources.Add(Index,Data);
+  Inc(FComicSourceBytes,Length(Data));
+end;
+
+procedure TReaderRaster.PrepareComicSources(Index, Direction: Integer);
+const Neighbours: array[0..7] of Integer = (0,1,2,-1,3,4,-2,5);
+var Pages, Entries: TArray<Integer>; Images: TArray<TBytes>; Page: Integer;
+begin
+  for var Offset in Neighbours do
+  begin
+    Page:=Index+Offset*Direction;
+    if (Page<0) or (Page>=FPageCount) or FComicSources.ContainsKey(Page) then Continue;
+    Pages:=Pages+[Page];
+    Entries:=Entries+[FArchiveEntries[Page]];
+  end;
+  try
+    if not FArchive.TryReadExternalEntries(Entries,Images) then Exit;
+  except
+    // A bad neighbour must not prevent the requested page from opening by itself.
+    on E: EMHLExternalToolError do Exit;
+  end;
+  for var I:=0 to High(Images) do CacheComicSource(Pages[I],Index,Images[I]);
+end;
+
+function TReaderRaster.OpenComicPage(Index: Integer): TStream;
+var Entry, EntrySize, Direction: Integer; Image: TBytes; Stream: TComicPageStream;
+  CacheSource: Boolean;
+begin
+  // Use the enumerated entry index after natural page sorting. Names may contain brackets.
+  Entry:=FArchiveEntries[Index];
+  EntrySize:=FArchive.FileSizes[Entry];
+  if EntrySize=0 then raise EReadError.Create('Страница комикса пуста.');
+  if (EntrySize<0) or (EntrySize>ComicPageLimit) then raise EReadError.Create('Изображение комикса превышает 32 МБ.');
+  CacheSource:=Assigned(FComicSources) and (EntrySize<=ComicSourceBudget) and FArchive.EntryUsesExternalDecoder(Entry);
+  if CacheSource then
+  begin
+    if FComicSources.TryGetValue(Index,Image) then Exit(TBytesStream.Create(Image));
+    TMonitor.Enter(FCacheLock);
+    try
+      Direction:=0;
+      if (FVisibleCount>0) and ((Index<FVisibleFirst) or (Index>=FVisibleFirst+FVisibleCount)) then
+        Direction:=FComicDirection;
+    finally TMonitor.Exit(FCacheLock); end;
+    // Display and jumps take priority. Nearby prefetch fills one bounded batch.
+    if Direction<>0 then PrepareComicSources(Index,Direction);
+    if FComicSources.TryGetValue(Index,Image) then Exit(TBytesStream.Create(Image));
+  end;
+  Stream:=TComicPageStream.Create;
+  try
+    FArchive.ExtractToStream(Entry,Stream);
+    if CacheSource and (Stream.Size>0) and (Stream.Size<=ComicSourceBudget) then
+    begin
+      SetLength(Image,Integer(Stream.Size));
+      Move(Stream.Memory^,Image[0],Length(Image));
+      CacheComicSource(Index,Index,Image);
+    end;
+  except
+    Stream.Free;
+    raise;
+  end;
+  Result:=Stream;
+end;
+
 function TReaderRaster.DecodePage(Index, RenderEdge, TargetWidth: Integer): TReaderRasterPage;
 var Stream, Converted, PageStream: TStream; Adapter: IStream;
   Factory: IWICImagingFactory; Decoder: IWICBitmapDecoder;
@@ -386,17 +482,8 @@ begin
     end
     else
     begin
-      if Assigned(FArchive) then
-      begin
-        // A real member name may contain mask syntax such as [Fansub].
-        // Keep the enumerated entry index through natural page sorting rather
-        // than interpreting its literal filename as a wildcard search.
-        var Entry:=FArchiveEntries[Index];
-        var EntrySize:=FArchive.FileSizes[Entry];
-        if EntrySize=0 then raise EReadError.Create('Страница комикса пуста.');
-        if (EntrySize<0) or (EntrySize>32*1024*1024) then raise Exception.Create('Изображение комикса превышает 32 МБ.');
-        Stream:=TComicPageStream.Create; FArchive.ExtractToStream(Entry,Stream);
-      end else Stream:=TFileStream.Create(FFileName,fmOpenRead or fmShareDenyNone);
+      if Assigned(FArchive) then Stream:=OpenComicPage(Index)
+      else Stream:=TFileStream.Create(FFileName,fmOpenRead or fmShareDenyNone);
       Stream.Position:=0; Converted:=ConvertWebPStreamToPNG(Stream);
       if Assigned(Converted) then Adapter:=TStreamAdapter.Create(Converted,soReference)
       else begin Stream.Position:=0; Adapter:=TStreamAdapter.Create(Stream,soReference); end;
