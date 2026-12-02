@@ -4,6 +4,11 @@ interface
 
 uses System.Classes, System.SysUtils, unit_FB2PublisherMetadataReader;
 
+const
+  EpubCityMetadataName = 'homelibre:publication-city';
+  EpubKeywordsMetadataName = 'homelibre:keywords';
+  EpubPublisherSeriesMetadataName = 'homelibre:publisher-series';
+
 function IsMetadataContainer(const Extension: string): Boolean;
 function IsMetadataPackage(const Extension: string): Boolean;
 function ReadPackageMetadata(Stream: TStream; const Extension: string;
@@ -119,7 +124,22 @@ begin
       for I:=0 to Root.childNodes.length-1 do
       begin
         if Canceled then Exit(fmsCanceled);
-        Node:=Root.childNodes.item[I]; if Node.namespaceURI<>DC then Continue;
+        Node:=Root.childNodes.item[I];
+        if Node.namespaceURI<>DC then
+        begin
+          if Node.baseName='meta' then
+          begin
+            Name:=Attr(Node,'name');
+            Value:=Attr(Node,'content');
+            if Name=EpubCityMetadataName then Metadata.City:=Value
+            else if Name=EpubKeywordsMetadataName then Metadata.Keywords:=Value
+            else if Name=EpubPublisherSeriesMetadataName then Metadata.PublisherSeriesJSON:=Value
+            else if Name='calibre:series' then Metadata.SeriesTitle:=Value
+            else if Name='calibre:series_index' then
+              Metadata.SeriesNumber:=StrToIntDef(Value,0);
+          end;
+          Continue;
+        end;
         Name:=LowerCase(Node.baseName); Value:=Trim(Node.text);
         if (Name='title') and (Metadata.Title='') then Metadata.Title:=Value
         else if (Name='language') and (Metadata.Language='') then Metadata.Language:=Value

@@ -2996,6 +2996,62 @@ begin
   Collection.GetBookRecord(Key,After,True);
   Require((After.Progress=43) and (After.Folder=Before.Folder),'Metadata copy changed the catalog');
   Writeln('PASS FB2 metadata copy writes edited fields while preserving book content, original file and catalog');
+
+  SourceBook.FileExt := '.epub';
+  SourcePath := SourceBook.GetBookFileName;
+  CopyPath := Settings.AppPath+'file-metadata-copy.epub';
+  var Zip := TZipFile.Create;
+  try
+    Zip.Open(SourcePath,zmWrite);
+    Zip.Add(TEncoding.ASCII.GetBytes('application/epub+zip'),'mimetype',zcStored);
+    Zip.Add(TEncoding.UTF8.GetBytes('<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">'+
+      '<rootfiles><rootfile full-path="Book/main.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+      'META-INF/container.xml');
+    Zip.Add(TEncoding.UTF8.GetBytes('<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">'+
+      '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:uuid:stable-id</dc:identifier>'+
+      '<dc:title>Original EPUB title</dc:title><dc:language>ru</dc:language>'+
+      '<dc:creator id="author-1">Before</dc:creator><dc:creator id="author-2">Old second author</dc:creator>'+
+      '<meta property="file-as" refines="#author-2">Old second author</meta><meta property="custom-extra">original-extra</meta>'+
+      '</metadata><manifest><item id="text" href="page.xhtml" media-type="application/xhtml+xml"/></manifest>'+
+      '<spine><itemref idref="text"/></spine></package>'),'Book/main.opf');
+    Zip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body>Keep this original EPUB page</body></html>'),
+      'Book/page.xhtml');
+    Zip.Add(TEncoding.ASCII.GetBytes('picture-resource-unchanged'),'Book/image.bin');
+    Zip.Close;
+    SourceHash := THashSHA2.GetHashStringFromFile(SourcePath);
+    SaveBookMetadataCopy(SourceBook,After,nil,Cycles,CopyPath,False);
+    Zip.Open(CopyPath,zmRead);
+    Require((Zip.FileName[0]='mimetype') and (Zip.FileInfo[0].CompressionMethod=0),
+      'EPUB copy has invalid mimetype placement');
+    var Data: TBytes;
+    Zip.Read('Book/main.opf',Data);
+    Exported := TEncoding.UTF8.GetString(Data);
+    for var Expected in TArray<string>.Create('Corrected title','Исправленная фамилия','Исправленная аннотация',
+      'Исправленные ключевые слова','Corrected publisher','Corrected city','1899','978-0123456789',
+      'Один переводчик','A second cycle','A publisher series','Оптика / спектроскопия',
+      'urn:uuid:stable-id','original-extra','file-as','dcterms:modified') do
+      Require(Exported.Contains(Expected),'EPUB metadata copy lost '+Expected);
+    Require(not Exported.Contains('Old second author'),'EPUB metadata copy kept a removed author or its refinement');
+    Zip.Read('Book/page.xhtml',Data);
+    Require(TEncoding.UTF8.GetString(Data)='<html xmlns="http://www.w3.org/1999/xhtml"><body>Keep this original EPUB page</body></html>',
+      'EPUB metadata copy changed the reading page');
+    Zip.Read('Book/image.bin',Data);
+    Require(TEncoding.ASCII.GetString(Data)='picture-resource-unchanged','EPUB metadata copy changed an embedded resource');
+    Require(THashSHA2.GetHashStringFromFile(SourcePath)=SourceHash,'EPUB metadata copy changed the source');
+    Zip.Close;
+    var CopyStream := TFileStream.Create(CopyPath,fmOpenRead or fmShareDenyWrite);
+    try
+      var Metadata: TFB2CatalogMetadata;
+      var Details: string;
+      Require(ReadPackageMetadata(CopyStream,'.epub',Metadata,Details,True)=fmsComplete,
+        'The application could not reread the copied EPUB: '+Details);
+      Require((Metadata.Title='Corrected title') and (Metadata.City='Corrected city') and
+        (Metadata.Keywords='Исправленные ключевые слова') and (Metadata.SeriesNumber=12) and
+        (Metadata.SeriesTitle='Alpha series') and (Metadata.PubYear=1899) and
+        Metadata.PublisherSeriesJSON.Contains('A publisher series'),'The copied EPUB did not round-trip its metadata');
+    finally CopyStream.Free; end;
+    Writeln('PASS EPUB metadata copy preserves the identifier, spine, resources and original archive');
+  finally Zip.Free; end;
 end;
 
 {$I CollectionTransferReaderHistoryTests.inc}

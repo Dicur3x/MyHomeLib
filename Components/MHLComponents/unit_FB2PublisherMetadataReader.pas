@@ -19,7 +19,8 @@ type
     Title, Language: string;
     Authors, AuthorSortNames, Subjects: TArray<string>;
     Publisher, City, ISBN, Translators, Annotation: string;
-    PubYear: Integer;
+    Keywords, SeriesTitle, PublisherSeriesJSON: string;
+    PubYear, SeriesNumber: Integer;
   end;
 
   // Create, reuse and destroy on one COM-initialized thread. Streams are borrowed.

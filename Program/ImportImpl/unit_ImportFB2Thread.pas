@@ -72,6 +72,7 @@ uses
   Winapi.Windows,
   SysUtils,
   IOUtils,
+  System.JSON,
   unit_WorkerThread,
   FictionBook_21,
   unit_Helpers,
@@ -258,6 +259,27 @@ begin
     Book.Lang := Copy(Metadata.Language, 1, 2);
     if MetadataFormat = '.epub' then
     begin
+      Book.KeyWords := Metadata.Keywords;
+      Book.Series := Metadata.SeriesTitle;
+      Book.SeqNumber := Metadata.SeriesNumber;
+      if Metadata.PublisherSeriesJSON<>'' then
+      begin
+        var Values := TJSONObject.ParseJSONValue(Metadata.PublisherSeriesJSON);
+        try
+          if Values is TJSONArray then
+          begin
+            Book.PublisherSeriesKnown := True;
+            for var Entry in TJSONArray(Values) do
+              if Entry is TJSONObject then
+              begin
+                var Name := Trim(TJSONObject(Entry).GetValue<string>('title',''));
+                var Number := TJSONObject(Entry).GetValue<Integer>('number',0);
+                if (Name<>'') and (Number>=0) and (Number<=5000) then
+                  TSeriesHelper.Add(Book.PublisherSeries,0,Name,Number,False);
+              end;
+          end;
+        finally Values.Free; end;
+      end;
       for var I := 0 to High(Metadata.Authors) do
         AddEpubAuthor(Book.Authors, Metadata.Authors[I], Metadata.AuthorSortNames[I]);
       for var Subject in Metadata.Subjects do

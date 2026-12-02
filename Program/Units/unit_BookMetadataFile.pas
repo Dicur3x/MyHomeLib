@@ -11,11 +11,15 @@ procedure SaveBookMetadataCopy(const Original, Edited: TBookRecord;
 implementation
 
 uses
-  System.SysUtils, System.Variants, Winapi.ActiveX, Winapi.MSXML, System.Win.ComObj,
-  unit_BookOutput, unit_Consts, unit_Settings, dm_user;
+  System.SysUtils, System.Variants, System.Zip, System.JSON, System.DateUtils,
+  Winapi.ActiveX, Winapi.MSXML, System.Win.ComObj,
+  unit_BookOutput, unit_Consts, unit_Settings, dm_user, unit_PackageBookMetadata;
 
 const
   FB2Namespace = 'http://www.gribuser.ru/xml/fictionbook/2.0';
+  OpfNamespace = 'http://www.idpf.org/2007/opf';
+  DublinCore = 'http://purl.org/dc/elements/1.1/';
+  EpubMimetype = 'application/epub+zip';
   DescriptionOrder: array[0..5] of string = ('title-info', 'src-title-info',
     'document-info', 'publish-info', 'custom-info', 'output');
   TitleOrder: array[0..10] of string = ('genre', 'author', 'book-title', 'annotation',
@@ -26,7 +30,7 @@ const
 
 function SupportsBookMetadataCopy(const Book: TBookRecord): Boolean;
 begin
-  Result := SameText(Book.FileExt, '.fb2');
+  Result := SameText(Book.FileExt, '.fb2') or SameText(Book.FileExt, '.epub');
 end;
 
 function LoadMetadataDocument(Source: TStream): IXMLDOMDocument3;
@@ -310,34 +314,481 @@ begin
   end;
 end;
 
+procedure StoreDocument(const XML: IXMLDOMDocument3; Output: TStream);
+var Destination: OleVariant;
+begin
+  Destination := TStreamAdapter.Create(Output,soReference) as IStream;
+  try XML.save(Destination); finally Destination := Unassigned; end;
+end;
+
+function FindEpubEntry(Archive: TZipFile; const Name: string): Integer;
+begin
+  Result := -1;
+  for var I := 0 to Archive.FileCount - 1 do
+    if Archive.FileName[I] = Name then
+    begin
+      if Result >= 0 then raise EReadError.Create('В EPUB несколько файлов с одним именем: '+Name);
+      Result := I;
+    end;
+end;
+
+function ReadZipDocument(Archive: TZipFile; Index: Integer): IXMLDOMDocument3;
+var Data: TBytes; Source: TBytesStream;
+begin
+  Archive.Read(Index, Data);
+  Source := TBytesStream.Create(Data);
+  try Result := LoadMetadataDocument(Source); finally Source.Free; end;
+end;
+
+function EpubPackageEntry(Archive: TZipFile): Integer;
+var Index: Integer; Container: IXMLDOMDocument3; Entries: IXMLDOMNodeList; Name: string;
+begin
+  Index := FindEpubEntry(Archive,'META-INF/container.xml');
+  if Index < 0 then raise EReadError.Create('В EPUB отсутствует описание контейнера.');
+  if (FindEpubEntry(Archive,'META-INF/signatures.xml')>=0) then
+    raise EReadError.Create('В EPUB есть цифровая подпись. Любая правка описания нарушит подпись.');
+  Container := ReadZipDocument(Archive,Index);
+  Entries := Container.selectNodes('/*[local-name()="container"]/*[local-name()="rootfiles"]/*[local-name()="rootfile"]');
+  if Entries.length <> 1 then raise EReadError.Create('В EPUB нужен один однозначно заданный файл описания.');
+  Name := VarToStr((Entries.item[0] as IXMLDOMElement).getAttribute('full-path'));
+  Result := FindEpubEntry(Archive,Name);
+  if (Name='') or (Result<0) then raise EReadError.Create('Файл описания EPUB не найден.');
+end;
+
+function IsDublin(const Node: IXMLDOMNode; const Name: string): Boolean;
+begin
+  Result := (Node.nodeType=NODE_ELEMENT) and (VarToStr(Node.namespaceURI)=DublinCore) and (Node.baseName=Name);
+end;
+
+function NewDublin(const Parent: IXMLDOMNode; const Name, Value: string): IXMLDOMNode;
+begin
+  Result := Parent.ownerDocument.createNode(NODE_ELEMENT,'dc:'+Name,DublinCore);
+  Result.text := Value;
+  Parent.appendChild(Result);
+end;
+
+procedure SetEpubValue(const Parent: IXMLDOMNode; const Name, Value: string);
+var Node: IXMLDOMNode;
+begin
+  Node := Parent.firstChild;
+  while Assigned(Node) and not IsDublin(Node,Name) do Node := Node.nextSibling;
+  if not Assigned(Node) then
+  begin
+    if Value<>'' then NewDublin(Parent,Name,Value);
+  end
+  else if (Value='') and (VarToStr((Node as IXMLDOMElement).getAttribute('id'))='') then
+    Parent.removeChild(Node)
+  else Node.text := Value;
+end;
+
+function OpfAttribute(const Element: IXMLDOMNode; const Name: string): string;
+var Attr: IXMLDOMNode;
+begin
+  Attr := Element.attributes.getQualifiedItem(Name,OpfNamespace);
+  if Assigned(Attr) then Result := Attr.text
+  else Result := VarToStr((Element as IXMLDOMElement).getAttribute(Name));
+end;
+
+function EpubMeta(const Metadata: IXMLDOMNode; const PropertyName, Refines: string): IXMLDOMElement;
+var Node: IXMLDOMNode; Item: IXMLDOMElement;
+begin
+  Node := Metadata.firstChild;
+  while Assigned(Node) do
+  begin
+    if IsChild(Node,Metadata,'meta') then
+    begin
+      Item := Node as IXMLDOMElement;
+      if (VarToStr(Item.getAttribute('property'))=PropertyName) and
+        (VarToStr(Item.getAttribute('refines'))=Refines) then Exit(Item);
+    end;
+    Node := Node.nextSibling;
+  end;
+  Result := nil;
+end;
+
+procedure SetEpubMeta(const Metadata: IXMLDOMNode; const PropertyName, Refines, Value: string);
+var Node: IXMLDOMElement;
+begin
+  Node := EpubMeta(Metadata,PropertyName,Refines);
+  if not Assigned(Node) then
+  begin
+    Node := AddChild(Metadata,'meta',[]) as IXMLDOMElement;
+    Node.setAttribute('property',PropertyName);
+    if Refines<>'' then Node.setAttribute('refines',Refines);
+  end;
+  Node.text := Value;
+end;
+
+function EpubRole(const Metadata, Person: IXMLDOMNode): string;
+var ID: string; Meta: IXMLDOMElement;
+begin
+  Result := OpfAttribute(Person,'role');
+  ID := VarToStr((Person as IXMLDOMElement).getAttribute('id'));
+  if ID<>'' then
+  begin
+    Meta := EpubMeta(Metadata,'role','#'+ID);
+    if Assigned(Meta) then Result := Meta.text;
+  end;
+end;
+
+procedure RemoveEpubMetadataNode(const Metadata, Element: IXMLDOMNode);
+var Node, Next: IXMLDOMNode; ID: string;
+begin
+  ID := VarToStr((Element as IXMLDOMElement).getAttribute('id'));
+  if ID <> '' then
+  begin
+    Node := Metadata.firstChild;
+    while Assigned(Node) do
+    begin
+      Next := Node.nextSibling;
+      if IsChild(Node,Metadata,'meta') and
+        (VarToStr((Node as IXMLDOMElement).getAttribute('refines'))='#'+ID) then Metadata.removeChild(Node);
+      Node := Next;
+    end;
+  end;
+  Metadata.removeChild(Element);
+end;
+
+procedure SetOpfAttribute(const Node: IXMLDOMNode; const Name, Value: string);
+var Attr: IXMLDOMAttribute;
+begin
+  Attr := Node.ownerDocument.createNode(NODE_ATTRIBUTE,'opf:'+Name,OpfNamespace) as IXMLDOMAttribute;
+  Attr.value := Value;
+  (Node as IXMLDOMElement).setAttributeNode(Attr);
+end;
+
+function EnsureEpubID(const Node: IXMLDOMNode): string;
+begin
+  Result := VarToStr((Node as IXMLDOMElement).getAttribute('id'));
+  if Result='' then
+  begin
+    Result := 'hl-'+TGUID.NewGuid.ToString.Replace('{','').Replace('}','');
+    (Node as IXMLDOMElement).setAttribute('id',Result);
+  end;
+end;
+
+function DublinNodes(const Metadata: IXMLDOMNode; const Name: string): TArray<IXMLDOMNode>;
+var Node: IXMLDOMNode;
+begin
+  Result := nil;
+  Node := Metadata.firstChild;
+  while Assigned(Node) do
+  begin
+    if IsDublin(Node,Name) then Result := Result+[Node];
+    Node := Node.nextSibling;
+  end;
+end;
+
+procedure UpdateEpubAuthors(const Metadata: IXMLDOMNode; const Authors: TBookAuthors; Version3: Boolean);
+var Index: Integer; Role: string;
+
+  procedure SetAuthor(const AuthorNode: IXMLDOMNode; const Author: TAuthorData);
+  var Name, GivenNames, SortName: string;
+  begin
+    GivenNames := Trim(Author.FirstName+' '+Author.MiddleName);
+    Name := Trim(GivenNames+' '+Author.LastName);
+    SortName := Author.LastName;
+    if GivenNames<>'' then SortName := SortName+', '+GivenNames;
+    AuthorNode.text := Name;
+    if Version3 then SetEpubMeta(Metadata,'file-as','#'+EnsureEpubID(AuthorNode),SortName)
+    else SetOpfAttribute(AuthorNode,'file-as',SortName);
+  end;
+
+begin
+  Index := 0;
+  for var Node in DublinNodes(Metadata,'creator') do
+  begin
+    Role := EpubRole(Metadata,Node);
+    if (Role<>'') and not SameText(Role,'aut') then Continue;
+    if Index>=Length(Authors) then RemoveEpubMetadataNode(Metadata,Node)
+    else
+    begin
+      SetAuthor(Node,Authors[Index]);
+      Inc(Index);
+    end;
+  end;
+  for var I := Index to High(Authors) do SetAuthor(NewDublin(Metadata,'creator',''),Authors[I]);
+end;
+
+procedure SetEpubLegacyMeta(const Metadata: IXMLDOMNode; const Name, Value: string);
+var Node: IXMLDOMNode; Meta: IXMLDOMElement;
+begin
+  Node := Metadata.firstChild;
+  while Assigned(Node) do
+  begin
+    if IsChild(Node,Metadata,'meta') and
+      (VarToStr((Node as IXMLDOMElement).getAttribute('name'))=Name) then Break;
+    Node := Node.nextSibling;
+  end;
+  if Value='' then
+  begin
+    if Assigned(Node) then RemoveEpubMetadataNode(Metadata,Node);
+    Exit;
+  end;
+  if not Assigned(Node) then Node := AddChild(Metadata,'meta',[]);
+  Meta := Node as IXMLDOMElement;
+  Meta.setAttribute('name',Name);
+  Meta.setAttribute('content',Value);
+end;
+
+function SeriesMetadata(const Series: TBookSeries): string;
+var List: TJSONArray;
+begin
+  if Length(Series)=0 then Exit('');
+  List := TJSONArray.Create;
+  try
+    for var Item in Series do
+    begin
+      var Value := TJSONObject.Create;
+      List.AddElement(Value);
+      Value.AddPair('title',Item.SeriesTitle);
+      Value.AddPair('number',TJSONNumber.Create(Item.SeqNumber));
+    end;
+    Result := List.ToJSON;
+  finally List.Free; end;
+end;
+
+procedure UpdateEpubSeries(const Metadata: IXMLDOMNode; const Series: TBookSeries; Version3: Boolean);
+var Node: IXMLDOMNode; Meta: IXMLDOMElement; Old: TArray<IXMLDOMNode>; ID: string;
+begin
+  if Version3 then
+  begin
+    Node := Metadata.firstChild;
+    while Assigned(Node) do
+    begin
+      if IsChild(Node,Metadata,'meta') and
+        (VarToStr((Node as IXMLDOMElement).getAttribute('property'))='belongs-to-collection') then
+      begin
+        ID := VarToStr((Node as IXMLDOMElement).getAttribute('id'));
+        if ID<>'' then
+        begin
+          Meta := EpubMeta(Metadata,'collection-type','#'+ID);
+          if Assigned(Meta) and (Meta.text='series') then Old := Old+[Node];
+        end;
+      end;
+      Node := Node.nextSibling;
+    end;
+    for Node in Old do RemoveEpubMetadataNode(Metadata,Node);
+    for var Item in Series do
+    begin
+      Meta := AddChild(Metadata,'meta',[]) as IXMLDOMElement;
+      Meta.setAttribute('property','belongs-to-collection');
+      Meta.text := Item.SeriesTitle;
+      ID := '#'+EnsureEpubID(Meta);
+      SetEpubMeta(Metadata,'collection-type',ID,'series');
+      if Item.SeqNumber>0 then SetEpubMeta(Metadata,'group-position',ID,IntToStr(Item.SeqNumber));
+    end;
+  end;
+  if Length(Series)>0 then
+  begin
+    SetEpubLegacyMeta(Metadata,'calibre:series',Series[0].SeriesTitle);
+    if Series[0].SeqNumber>0 then SetEpubLegacyMeta(Metadata,'calibre:series_index',IntToStr(Series[0].SeqNumber))
+    else SetEpubLegacyMeta(Metadata,'calibre:series_index','');
+  end
+  else
+  begin
+    SetEpubLegacyMeta(Metadata,'calibre:series','');
+    SetEpubLegacyMeta(Metadata,'calibre:series_index','');
+  end;
+  SetEpubLegacyMeta(Metadata,'homelibre:series',SeriesMetadata(Series));
+end;
+
+procedure UpdateEpubTranslators(const Metadata: IXMLDOMNode; const Text: string; Version3: Boolean);
+var Node: IXMLDOMNode;
+begin
+  for var Contributor in DublinNodes(Metadata,'contributor') do
+    if SameText(EpubRole(Metadata,Contributor),'trl') then RemoveEpubMetadataNode(Metadata,Contributor);
+  for var Name in Text.Split([';'],TStringSplitOptions.ExcludeEmpty) do
+    if Trim(Name)<>'' then
+    begin
+      Node := NewDublin(Metadata,'contributor',Trim(Name));
+      if Version3 then SetEpubMeta(Metadata,'role','#'+EnsureEpubID(Node),'trl')
+      else SetOpfAttribute(Node,'role','trl');
+    end;
+end;
+
+procedure UpdateEpubISBN(const Package, Metadata: IXMLDOMNode; const Value: string);
+var Primary, ID: string;
+begin
+  Primary := VarToStr((Package as IXMLDOMElement).getAttribute('unique-identifier'));
+  for var Node in DublinNodes(Metadata,'identifier') do
+    if SameText(OpfAttribute(Node,'scheme'),'ISBN') or
+       string(Node.text).StartsWith('urn:isbn:',True) then
+    begin
+      ID := VarToStr((Node as IXMLDOMElement).getAttribute('id'));
+      if (ID='') or (ID<>Primary) then RemoveEpubMetadataNode(Metadata,Node)
+      else if Value='' then
+        raise EInOutError.Create('ISBN используется как основной идентификатор EPUB. Оставьте его или укажите новый ISBN для копии.');
+    end;
+  if Value<>'' then NewDublin(Metadata,'identifier','urn:isbn:'+Value);
+end;
+
+procedure EditEpubMetadata(const XML: IXMLDOMDocument3; const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries);
+var Package, Metadata: IXMLDOMNode; Version3: Boolean; Year: string;
+begin
+  Package := XML.documentElement;
+  if not Assigned(Package) or (Package.baseName<>'package') or
+    (VarToStr(Package.namespaceURI)<>OpfNamespace) then
+    raise EReadError.Create('В EPUB отсутствует описание книги OPF.');
+  Metadata := FindChild(Package,'metadata');
+  if not Assigned(Metadata) then raise EReadError.Create('В EPUB отсутствует раздел метаданных.');
+  Version3 := VarToStr((Package as IXMLDOMElement).getAttribute('version')).StartsWith('3.');
+  if Original.Title<>Edited.Title then SetEpubValue(Metadata,'title',Edited.Title);
+  if Original.Lang<>Edited.Lang then
+    if Edited.Lang='' then SetEpubValue(Metadata,'language','und')
+    else SetEpubValue(Metadata,'language',Edited.Lang);
+  if Original.Annotation<>Edited.Annotation then SetEpubValue(Metadata,'description',Edited.Annotation);
+  if Original.Publisher<>Edited.Publisher then SetEpubValue(Metadata,'publisher',Edited.Publisher);
+  if Original.City<>Edited.City then SetEpubLegacyMeta(Metadata,EpubCityMetadataName,Edited.City);
+  if Original.KeyWords<>Edited.KeyWords then SetEpubLegacyMeta(Metadata,EpubKeywordsMetadataName,Edited.KeyWords);
+  if Original.ISBN<>Edited.ISBN then UpdateEpubISBN(Package,Metadata,Edited.ISBN);
+  if Original.Translators<>Edited.Translators then UpdateEpubTranslators(Metadata,Edited.Translators,Version3);
+  if not SameSeries(OldSeries,NewSeries) then UpdateEpubSeries(Metadata,NewSeries,Version3);
+  if not SameSeries(Original.PublisherSeries,Edited.PublisherSeries) then
+    SetEpubLegacyMeta(Metadata,EpubPublisherSeriesMetadataName,SeriesMetadata(Edited.PublisherSeries));
+  if Original.PubYear<>Edited.PubYear then
+  begin
+    Year := '';
+    if Edited.PubYear>0 then Year := Format('%.4d',[Edited.PubYear]);
+    SetEpubValue(Metadata,'date',Year);
+  end;
+  if not SameAuthors(Original.Authors,Edited.Authors) then UpdateEpubAuthors(Metadata,Edited.Authors,Version3);
+  if not SameGenres(Original.Genres,Edited.Genres) then
+  begin
+    for var Node in DublinNodes(Metadata,'subject') do RemoveEpubMetadataNode(Metadata,Node);
+    for var Genre in Edited.Genres do
+      if Genre.GenreAlias<>'' then NewDublin(Metadata,'subject',Genre.GenreAlias);
+  end;
+  if Version3 then SetEpubMeta(Metadata,'dcterms:modified','',
+    FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"Z"',TTimeZone.Local.ToUniversalTime(Now)));
+end;
+
+type
+  TZipMemberReader = class(TStream)
+  private
+    FSource: TStream;
+    FCount, FPosition: Int64;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(Source: TStream; Count: Int64);
+    function Read(var Buffer; Count: Longint): Longint; override;
+    function Write(const Buffer; Count: Longint): Longint; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+constructor TZipMemberReader.Create(Source: TStream; Count: Int64);
+begin
+  inherited Create;
+  FSource := Source;
+  FCount := Count;
+end;
+
+function TZipMemberReader.GetSize: Int64;
+begin
+  Result := FCount;
+end;
+
+function TZipMemberReader.Read(var Buffer; Count: Longint): Longint;
+begin
+  Result := FSource.Read(Buffer,Count);
+  Inc(FPosition,Result);
+  if (Result=0) and (FPosition<>FCount) then raise EReadError.Create('Данные ресурса EPUB оборваны.');
+end;
+
+function TZipMemberReader.Write(const Buffer; Count: Longint): Longint;
+begin
+  raise EStreamError.Create('Ресурс EPUB открыт для чтения.');
+end;
+
+function TZipMemberReader.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  if (Offset<>0) or (Origin<>soCurrent) then
+    raise EStreamError.Create('Ресурс EPUB читается последовательно.');
+  Result := FPosition;
+end;
+
+procedure WriteEpubMetadataCopy(Source, Output: TStream; const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries);
+var
+  InputZip, OutputZip: TZipFile;
+  PackageIndex: Integer;
+  XML: IXMLDOMDocument3;
+  Package, Member: TStream;
+  CheckedMember: TZipMemberReader;
+  Name: string;
+  Header: TZipHeader;
+begin
+  InputZip := TZipFile.Create;
+  OutputZip := TZipFile.Create;
+  try
+    Source.Position := 0;
+    InputZip.Open(Source,zmRead);
+    PackageIndex := EpubPackageEntry(InputZip);
+    XML := ReadZipDocument(InputZip,PackageIndex);
+    EditEpubMetadata(XML,Original,Edited,OldSeries,NewSeries);
+    OutputZip.Open(Output,zmWrite);
+    OutputZip.Add(TEncoding.ASCII.GetBytes(EpubMimetype),'mimetype',zcStored);
+    for var I := 0 to InputZip.FileCount - 1 do
+    begin
+      Name := InputZip.FileName[I];
+      if Name='mimetype' then Continue;
+      if I=PackageIndex then
+      begin
+        Package := TMemoryStream.Create;
+        try
+          StoreDocument(XML,Package);
+          Package.Position := 0;
+          OutputZip.Add(Package,Name);
+        finally Package.Free; end;
+      end
+      else
+      begin
+        InputZip.Read(I,Member,Header,True);
+        try
+          var OriginalHeader := InputZip.FileInfo[I];
+          CheckedMember := TZipMemberReader.Create(Member,OriginalHeader.UncompressedSize64);
+          try OutputZip.Add(CheckedMember,Name,zcDeflate,OriginalHeader.FileAttributes);
+          finally CheckedMember.Free; end;
+        finally Member.Free; end;
+      end;
+    end;
+    OutputZip.Close;
+  finally OutputZip.Free; InputZip.Free; end;
+end;
+
 procedure SaveBookMetadataCopy(const Original, Edited: TBookRecord;
   const OldSeries, NewSeries: TBookSeries; const FileName: string; Overwrite: Boolean);
 var
   Source, Output: TStream;
   Stage, SourceName: string;
-  Destination: OleVariant;
   XML: IXMLDOMDocument3;
 begin
-  if not SupportsBookMetadataCopy(Original) or not SameText(ExtractFileExt(FileName),'.fb2') then
-    raise EInOutError.Create('Выберите имя копии с расширением .fb2.');
+  if not SupportsBookMetadataCopy(Original) or not SameText(ExtractFileExt(FileName),Original.FileExt) then
+    raise EInOutError.Create('Укажите для копии такое же расширение, как у книги.');
   SourceName := Original.GetBookFileName;
   if SameBookOutputFile(FileName,SourceName) then
     raise EInOutError.Create('Выберите другое имя для копии книги.');
   Source := Original.GetBookStream(True,False);
   if not Assigned(Source) then raise EReadError.Create('Исходный файл книги недоступен.');
   try
-    XML := LoadMetadataDocument(Source);
-    EditFb2Metadata(XML,Original,Edited,OldSeries,NewSeries);
-  finally Source.Free; end;
-  Stage := CreateBookOutputStage(FileName);
-  try
-    Output := TFileStream.Create(Stage,fmOpenReadWrite or fmShareExclusive);
+    Stage := CreateBookOutputStage(FileName);
     try
-      Destination := TStreamAdapter.Create(Output,soReference) as IStream;
-      try XML.save(Destination); finally Destination := Unassigned; end;
-    finally Output.Free; end;
-    PublishBookOutput(Stage,FileName,Overwrite,SourceName);
-  finally DeleteBookOutputStage(Stage); end;
+      Output := TFileStream.Create(Stage,fmOpenReadWrite or fmShareExclusive);
+      try
+        if SameText(Original.FileExt,'.epub') then
+          WriteEpubMetadataCopy(Source,Output,Original,Edited,OldSeries,NewSeries)
+        else
+        begin
+          XML := LoadMetadataDocument(Source);
+          EditFb2Metadata(XML,Original,Edited,OldSeries,NewSeries);
+          StoreDocument(XML,Output);
+        end;
+      finally Output.Free; end;
+      PublishBookOutput(Stage,FileName,Overwrite,SourceName);
+    finally DeleteBookOutputStage(Stage); end;
+  finally Source.Free; end;
 end;
 
 end.

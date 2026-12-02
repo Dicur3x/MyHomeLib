@@ -165,7 +165,8 @@ begin
   FToolGuide:=TContextToolGuide.CreateForTool(Self,pnButtons,'catalog-book-edit','Как изменить сведения о книге',
     'Название и авторов можно править вверху. На вкладке «Книга» указаны жанры и язык, на вкладке «Издание» — издательство, год и ISBN.',
     'Номер тома укажите рядом с названием на вкладке «Серии» или «Издательские серии». Чтобы убрать книгу из серии, очистите название серии в нужной строке.'+
-    sLineBreak+sLineBreak+'«Сохранить» обновляет только каталог. Кнопки со стрелками тоже сохраняют правки и переходят к соседней книге.',
+    sLineBreak+sLineBreak+'«Сохранить» обновляет карточку. «Сохранить копию…» записывает правки в новый FB2 или EPUB. '+
+    'Кнопки со стрелками сохраняют карточку и переходят к соседней книге.',
     117,'catalog-book-edit');
   FToolGuide.HelpButton.Anchors:=[akLeft,akTop];
   FToolGuide.HelpButton.SetBounds(btnNextBook.Left+btnNextBook.Width+MulDiv(10,CurrentPPI,96),
@@ -464,14 +465,17 @@ var
   Dialog: TSaveDialog;
   Cursor: TCursor;
   Overwrite: Boolean;
+  Extension: string;
 begin
   if not SupportsBookMetadataCopy(FOriginal) or not ReadBookEdits(Book,Cycles) then Exit;
   Dialog := TSaveDialog.Create(Self);
   try
     Dialog.Title := 'Сохранить копию книги с правками';
-    Dialog.DefaultExt := 'fb2';
-    Dialog.Filter := 'FictionBook (*.fb2)|*.fb2';
-    Dialog.FileName := BookOutputName(ExtractFileName(FOriginal.FileName)+' — копия','.fb2',FOriginal.BookKey.BookID)+'.fb2';
+    Extension := LowerCase(FOriginal.FileExt);
+    Dialog.DefaultExt := Extension.TrimLeft(['.']);
+    if Extension='.epub' then Dialog.Filter := 'EPUB (*.epub)|*.epub'
+    else Dialog.Filter := 'FictionBook (*.fb2)|*.fb2';
+    Dialog.FileName := BookOutputName(ExtractFileName(FOriginal.FileName)+' — копия',Extension,FOriginal.BookKey.BookID)+Extension;
     Dialog.Options := [ofPathMustExist,ofNoReadOnlyReturn,ofEnableSizing];
     if not Dialog.Execute then Exit;
     if SameBookOutputFile(Dialog.FileName,FOriginal.GetBookFileName) then
