@@ -131,7 +131,7 @@ modes.push('estimate-failure-visibility');
 modes.push('export-cache-lifecycle');
 modes.push('save-settings-sync');
 modes.push('script-export-paths');
-modes.push('catalog-metadata-editor','selector-counts');
+modes.push('catalog-metadata-editor','selector-counts','export-progress-colors');
 const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
@@ -368,6 +368,7 @@ function requiredPasses(executable, mode) {
     'PASS local INPX source without server selected download missing file and backwards navigation',
     'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
     'PASS local INPX wizard finds nested archives and imports version.inf'];
+  if (mode==='export-progress-colors') return ['PASS export progress draws readable theme text'];
   if (mode==='selector-counts') return ['PASS author and series book counts sort numerically'];
   if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data', 'PASS FB2 metadata copy writes edited fields', 'PASS EPUB metadata copy preserves the identifier'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];

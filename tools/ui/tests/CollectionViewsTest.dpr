@@ -34,7 +34,7 @@ uses
   unit_FB2PublisherMetadataReader, unit_PublisherSeriesSource, unit_SevenZipMetadata, unit_PackageBookMetadata, unit_ReaderAnnotations, unit_ReaderNoteBooks,
   unit_Downloader, unit_DownloadBooksThread, unit_DownloadManagerThread, unit_DownloadView, unit_treeController,
   IdHTTPServer, IdCustomHTTPServer, IdContext,
-  unit_FB2MetadataRecovery, unit_FB2Encoding, unit_LibrarySourceID, unit_WriteFb2Info, unit_BookMetadataFile,
+  unit_FB2MetadataRecovery, unit_FB2Encoding, unit_LibrarySourceID, unit_WriteFb2Info, unit_BookMetadataFile, unit_ProgressBarEx,
   unit_BookConversion in '..\..\..\Program\Units\unit_BookConversion.pas', unit_UserData, unit_Templater,
   unit_Diagnostics in '..\..\..\Program\Units\unit_Diagnostics.pas',
   unit_ExportImageQuality in '..\..\..\Program\Units\unit_ExportImageQuality.pas',
@@ -7311,6 +7311,7 @@ begin
       else if ParamStr(1) = 'component-monthly-lifecycle' then TestComponentMonthlyLifecycle
       else if ParamStr(1) = 'component-inventory-ui' then TestComponentInventoryUI
       else if ParamStr(1) = 'paged-export-progress' then TestPagedExportProgress
+      else if ParamStr(1) = 'export-progress-colors' then TestExportProgressColors
       else if ParamStr(1) = 'download-scenarios' then TestDownloadScenarios(SystemDB,StrToIntDef(ParamStr(2),0))
       else if ParamStr(1) = 'sql-catalogue-download' then TestSqlCatalogueDownloads(SystemDB)
       else if ParamStr(1) = 'reader-components' then TestReaderComponents

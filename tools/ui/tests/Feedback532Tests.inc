@@ -764,6 +764,67 @@ begin
   Result:=IDOK;
 end;
 
+type
+  TProgressColorProbe = class(unit_ProgressBarEx.TProgressBar)
+    procedure RenderPercent(DC: HDC; Filled: Integer);
+  end;
+
+procedure TProgressColorProbe.RenderPercent(DC: HDC; Filled: Integer);
+begin
+  PaintPercent(DC,Rect(0,0,180,36),Rect(0,0,Filled,36));
+end;
+
+procedure TestExportProgressColors;
+var
+  PreviousTheme: Boolean;
+  Bar: TProgressColorProbe;
+  Bitmap: TBitmap;
+  DarkText, LightText: TColor;
+
+  procedure ExpectColor(FillWidth: Integer; Expected: TColor);
+  var Matches: Integer;
+  begin
+    Bitmap.Canvas.Brush.Color := clLime;
+    Bitmap.Canvas.FillRect(Rect(0,0,Bitmap.Width,Bitmap.Height));
+    Bar.RenderPercent(Bitmap.Canvas.Handle,FillWidth);
+    Matches := 0;
+    for var Y:=3 to Bitmap.Height-4 do
+      for var X:=55 to 125 do
+        if Bitmap.Canvas.Pixels[X,Y]=ColorToRGB(Expected) then Inc(Matches);
+    Require(Matches>=5,'The progress indicator painted its percentage with the wrong color');
+  end;
+
+begin
+  RequireIsolatedRegression;
+  PreviousTheme := MHLThemeDark;
+  Bar := TProgressColorProbe.Create(nil);
+  Bar.Visible := False;
+  Bar.Parent := frmMain;
+  Bitmap := TBitmap.Create;
+  try
+    Bitmap.PixelFormat := pf24bit;
+    Bitmap.SetSize(180,36);
+    Bar.Font.Name := 'Segoe UI';
+    Bar.Font.Size := 12;
+    Bar.Font.Quality := fqNonAntialiased;
+    for var Dark in [False, True] do
+    begin
+      SetMHLTheme(Dark);
+      Bar.Position := 4;
+      ExpectColor(7,MHLThemeText);
+      if Dark then DarkText := MHLThemeText else LightText := MHLThemeText;
+      Bar.Position := 90;
+      ExpectColor(162,MHLThemeSelectionText);
+    end;
+    Require(ColorToRGB(DarkText)<>ColorToRGB(LightText),'Text color did not follow the theme');
+    Writeln('PASS export progress draws readable theme text over the empty and filled portions');
+  finally
+    Bitmap.Free;
+    Bar.Free;
+    SetMHLTheme(PreviousTheme);
+  end;
+end;
+
 procedure TestPagedExportProgress;
 var Root, Destination, Source, SourceHash, SavedFolder, SavedFile: string;
   CID, BID: Integer; Collection: IBookCollection; Book: TBookRecord; List: TBookIdList;
