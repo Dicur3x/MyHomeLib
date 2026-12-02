@@ -566,7 +566,7 @@ begin
     FHomeStatus.AutoSize:=False; FHomeStatus.Height:=28; FHomeStatus.Layout:=tlCenter;
     if FRecent.Count=0 then FHomeStatus.Caption:='Здесь появятся недавно открытые книги.'
     else FHomeStatus.Caption:='Открыть книгу — двойной щелчок или Enter.';
-    FHomeList:=TListView.Create(Page); FHomeList.Parent:=Page; FHomeList.Align:=alClient;
+    FHomeList:=TReaderPaletteListView.Create(Page); FHomeList.Parent:=Page; FHomeList.Align:=alClient;
     FHomeList.Name:='ReaderStartRecent'; FHomeList.ViewStyle:=vsReport;
     FHomeList.ReadOnly:=True; FHomeList.RowSelect:=True; FHomeList.HideSelection:=False;
     FHomeList.Columns.Add.Caption:='Книга'; FHomeList.Columns.Add.Caption:='Автор';
