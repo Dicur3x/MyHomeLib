@@ -103,6 +103,34 @@ class ArchiveReplacementTests(unittest.TestCase):
         self.assertEqual(sha(source), original)
         self.assertFalse(list(self.work.glob('prepared.*')))
 
+    def test_metadata_edit_can_grow_a_verified_zip_or_solid_sevenzip(self):
+        for kind in ('zip', '7z'):
+            with self.subTest(kind=kind):
+                neighbor = b'Neighbor must remain byte-identical'
+                old = b'<book><title>Before</title></book>'
+                work = self.root / ('metadata-' + kind)
+                work.mkdir()
+                if kind == 'zip':
+                    source = self.source_zip({'one.fb2': old, 'neighbor.fb2': neighbor})
+                else:
+                    source = self.root / 'collection.7z'
+                    inputs = self.root / 'metadata-inputs'
+                    inputs.mkdir()
+                    (inputs / 'one.fb2').write_bytes(old)
+                    (inputs / 'neighbor.fb2').write_bytes(neighbor)
+                    self.seven.run(['a', '-t7z', '-ms=on', str(source), 'one.fb2', 'neighbor.fb2'], cwd=inputs)
+                title = os.urandom(16384).hex().encode('ascii')
+                payload = b'<book><title>' + title + b'</title></book>'
+                replacement = self.updated(data=payload)
+                original = sha(source)
+                result = prepare_archive_replacement(source, {'one.fb2': replacement}, work, SEVEN,
+                                                     allow_growth=True)
+                self.assertIsNotNone(result.candidate)
+                self.assertGreater(result.output_bytes, result.input_bytes)
+                self.assertEqual(self.extracted(result.candidate, 'one.fb2'), payload)
+                self.assertEqual(self.extracted(result.candidate, 'neighbor.fb2'), neighbor)
+                self.assertEqual(sha(source), original)
+
     def test_exact_unicode_case_and_literal_names_survive_ppmd_zip_update(self):
         entries = {'nested/Книга.fb2': os.urandom(128 * 1024),
                    'nested/книга.fb2': b'Keep the lower-case different book',

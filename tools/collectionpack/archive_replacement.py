@@ -153,8 +153,12 @@ def restore_zip_comments(source, candidate):
 
 def prepare_archive_replacement(source, replacements, workspace, seven_zip,
                                 *, method=None, canceled=lambda: False,
-                                owned_replacements_root=None, expected_payload_sha256=None):
-    """Return a verified smaller candidate, or candidate=None when it cannot win.
+                                owned_replacements_root=None, expected_payload_sha256=None,
+                                allow_growth=False):
+    """Return a verified archive containing the specified replacements.
+
+    Compression callers keep the old archive if the candidate is not smaller.
+    Metadata edits can enable growth because the edited data may need more bytes.
 
     ``replacements`` maps exact archive names to already prepared book files.
     Workspace must be empty, private, and outside the source archive. It is not
@@ -277,7 +281,7 @@ def prepare_archive_replacement(source, replacements, workspace, seven_zip,
         if (source.stat().st_size != before_stat.st_size or digest_file(source, check) != before_hash):
             raise PackingError('Исходный архив изменился во время подготовки сжатия.')
         size = candidate.stat().st_size
-        if size >= before_stat.st_size:
+        if not allow_growth and size >= before_stat.st_size:
             candidate.unlink()
             return PreparedArchive(source, None, before_hash, before_hash,
                                    before_stat.st_size, before_stat.st_size, tuple(copied))
@@ -286,3 +290,38 @@ def prepare_archive_replacement(source, replacements, workspace, seven_zip,
     except BaseException:
         candidate.unlink(missing_ok=True)
         raise
+
+
+def prepare_metadata_member(args=None):
+    """Prepare a verified, same-member replacement for the metadata editor."""
+    import argparse
+    import json
+
+    parser = argparse.ArgumentParser(description=prepare_metadata_member.__doc__)
+    parser.add_argument('--archive', type=Path, required=True)
+    parser.add_argument('--member', required=True)
+    parser.add_argument('--book', type=Path, required=True)
+    parser.add_argument('--workspace', type=Path, required=True)
+    parser.add_argument('--seven-zip', type=Path, required=True)
+    parser.add_argument('--cancel', type=Path)
+    request = parser.parse_args(args)
+    try:
+        prepared = prepare_archive_replacement(
+            request.archive, {request.member: request.book}, request.workspace, request.seven_zip,
+            canceled=lambda: request.cancel is not None and request.cancel.is_file(),
+            allow_growth=True,
+        )
+        print(json.dumps({
+            'candidate': prepared.candidate.name,
+            'source_sha256': prepared.original_sha256,
+            'candidate_sha256': prepared.prepared_sha256,
+            'member': prepared.members[0],
+        }))
+        return 0
+    except (OSError, PackingError, Canceled) as error:
+        print(json.dumps({'error': str(error)}))
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(prepare_metadata_member())
