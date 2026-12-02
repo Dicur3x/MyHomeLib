@@ -100,6 +100,8 @@ type
 function DeletionNativePath(const FileName: string): string;
 function ArchiveDeletionSourceIdentity(const FileName: string): string;
 function IsPrivateArchiveDeletionSource(const FileName: string): Boolean;
+// The returned stream owns an exclusive handle to an ordinary single-link file.
+function OpenPrivateReplacementFile(const FileName: string; RenameAccess: Boolean): THandleStream;
 function DiscardUnpublishedDeletionStages(const Parent: string): Boolean;
 
 implementation
@@ -181,7 +183,7 @@ begin
     if not GetFileInformationByHandle(Handle,Info) then RaiseLastOSError;
     if (Info.nNumberOfLinks<>1) or
       (Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)<>0) then
-      raise EReadError.Create('Файл сжатия должен быть обычным файлом без других ссылок.');
+      raise EReadError.Create('Для замены нужен обычный файл без других ссылок.');
     Result:=TOwnedFileHandleStream.Create(Handle);
   except
     CloseHandle(Handle);

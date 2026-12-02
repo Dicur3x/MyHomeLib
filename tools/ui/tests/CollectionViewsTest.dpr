@@ -2996,6 +2996,90 @@ begin
   Collection.GetBookRecord(Key,After,True);
   Require((After.Progress=43) and (After.Folder=Before.Folder),'Metadata copy changed the catalog');
   Writeln('PASS FB2 metadata copy writes edited fields while preserving book content, original file and catalog');
+  Refused := False;
+  try
+    SaveLooseBookMetadataInPlace(SourceBook,After,nil,Cycles,
+      procedure(NewSize: Int64)
+      begin
+        Require(NewSize>0,'Missing prepared metadata file size');
+        raise EInvalidOperation.Create('Fixture catalog write failed');
+      end);
+  except
+    on E: EInvalidOperation do Refused:=E.Message='Fixture catalog write failed';
+  end;
+  Require(Refused and (THashSHA2.GetHashStringFromFile(SourcePath)=SourceHash),
+    'Failed catalog write left the original file changed');
+  var SavedSize: Int64 := 0;
+  SaveLooseBookMetadataInPlace(SourceBook,After,nil,Cycles,
+    procedure(NewSize: Int64) begin SavedSize:=NewSize; end);
+  Exported := TFile.ReadAllText(SourcePath);
+  Require((SavedSize=TFile.GetSize(SourcePath)) and Exported.Contains('Corrected title') and
+    Exported.Contains('Untouched book text') and Exported.Contains('YWJjZA=='),
+    'In-place FB2 editing did not deliver the metadata and exact content to the original path');
+  Writeln('PASS in-place FB2 writes the original file and rolls it back on a catalog write failure');
+
+
+  var ArchivedBook := SourceBook;
+  ArchivedBook.Folder := 'file-metadata-original.zip';
+  var OriginalArchive := ArchivedBook.GetBookFileName;
+  var FixtureArchive := TZipFile.Create;
+  try
+    FixtureArchive.Open(OriginalArchive,zmWrite);
+    FixtureArchive.Add(TEncoding.UTF8.GetBytes(SourceXML),ArchivedBook.FileName+ArchivedBook.FileExt);
+    FixtureArchive.Add(TEncoding.ASCII.GetBytes('unchanged neighboring file'),'untouched.txt');
+    FixtureArchive.Close;
+    var OriginalArchiveHash := THashSHA2.GetHashStringFromFile(OriginalArchive);
+    Refused := False;
+    try
+      SaveArchivedBookMetadataInPlace(ArchivedBook,After,nil,Cycles,
+        procedure(NewSize: Int64)
+        begin
+          raise EInvalidOperation.Create('Fixture catalog write failed');
+        end);
+    except
+      on E: EInvalidOperation do Refused:=E.Message='Fixture catalog write failed';
+    end;
+    Require(Refused and (THashSHA2.GetHashStringFromFile(OriginalArchive)=OriginalArchiveHash),
+      'Failed catalog write left the original archive changed');
+    SavedSize:=0;
+    SaveArchivedBookMetadataInPlace(ArchivedBook,After,nil,Cycles,
+      procedure(NewSize: Int64) begin SavedSize:=NewSize; end);
+    FixtureArchive.Open(OriginalArchive,zmRead);
+    var ArchiveData: TBytes;
+    FixtureArchive.Read(ArchivedBook.FileName+ArchivedBook.FileExt,ArchiveData);
+    Exported:=TEncoding.UTF8.GetString(ArchiveData);
+    Require((Length(ArchiveData)=SavedSize) and Exported.Contains('Corrected title') and
+      Exported.Contains('Untouched book text') and Exported.Contains('YWJjZA=='),
+      'In-place ZIP editing lost the book content or edited metadata');
+    FixtureArchive.Read('untouched.txt',ArchiveData);
+    Require(TEncoding.ASCII.GetString(ArchiveData)='unchanged neighboring file',
+      'In-place ZIP editing changed a neighboring entry');
+    Writeln('PASS in-place ZIP metadata keeps the neighboring entry and rolls back a failed catalog write');
+  finally FixtureArchive.Free; end;
+  ArchivedBook.Folder:='file-metadata-original.7z';
+  OriginalArchive:=ArchivedBook.GetBookFileName;
+  var NeighborPath:=Settings.AppPath+'metadata-neighbor.txt';
+  TFile.WriteAllText(NeighborPath,'unchanged neighboring file',TEncoding.ASCII);
+  TFile.WriteAllText(SourcePath,SourceXML,TEncoding.UTF8);
+  var OutputBuffer:=TStringStream.Create('',TEncoding.UTF8);
+  try
+    RunExternalToolToStream(FindFullSevenZip(Settings.AppPath),
+      ['a','-t7z','-ms=on','-y',OriginalArchive,SourcePath,NeighborPath],OutputBuffer);
+    SavedSize:=0;
+    SaveArchivedBookMetadataInPlace(ArchivedBook,After,nil,Cycles,
+      procedure(NewSize: Int64) begin SavedSize:=NewSize; end);
+    var SevenArchive:=TMHLZip.Create(OriginalArchive,True,False);
+    try
+      OutputBuffer.Size:=0;
+      SevenArchive.ExtractBookToStream(ArchivedBook.FileName+ArchivedBook.FileExt,0,OutputBuffer);
+      Require((OutputBuffer.Size=SavedSize) and OutputBuffer.DataString.Contains('Corrected title') and
+        OutputBuffer.DataString.Contains('Untouched book text'),'In-place 7z did not preserve the edited book');
+      OutputBuffer.Size:=0;
+      SevenArchive.ExtractBookToStream('metadata-neighbor.txt',0,OutputBuffer);
+      Require(OutputBuffer.DataString='unchanged neighboring file','In-place 7z altered the neighboring file');
+    finally SevenArchive.Free; end;
+  finally OutputBuffer.Free; end;
+  Writeln('PASS in-place solid 7z keeps the neighboring entry');
 
   SourceBook.FileExt := '.epub';
   SourcePath := SourceBook.GetBookFileName;
@@ -3051,6 +3135,18 @@ begin
         Metadata.PublisherSeriesJSON.Contains('A publisher series'),'The copied EPUB did not round-trip its metadata');
     finally CopyStream.Free; end;
     Writeln('PASS EPUB metadata copy preserves the identifier, spine, resources and original archive');
+    SavedSize:=0;
+    SaveLooseBookMetadataInPlace(SourceBook,After,nil,Cycles,
+      procedure(NewSize: Int64) begin SavedSize:=NewSize; end);
+    Require((SavedSize=TFile.GetSize(SourcePath)) and
+      (THashSHA2.GetHashStringFromFile(SourcePath)<>SourceHash),'In-place EPUB did not rewrite the original path');
+    Zip.Open(SourcePath,zmRead);
+    Zip.Read('Book/main.opf',Data);
+    Require(TEncoding.UTF8.GetString(Data).Contains('Corrected title'),'In-place EPUB lost the title change');
+    Zip.Read('Book/image.bin',Data);
+    Require(TEncoding.ASCII.GetString(Data)='picture-resource-unchanged','In-place EPUB changed an embedded resource');
+    Zip.Close;
+    Writeln('PASS in-place EPUB keeps the resources in the original file');
   finally Zip.Free; end;
 end;
 

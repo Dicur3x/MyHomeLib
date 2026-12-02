@@ -496,6 +496,8 @@ begin
     Add(COL_DATE, 200, 7);
     Add(COL_GENRE, 200, 6);
   end
+  else if Section = SECTION_PUBLISHERS_FLAT then
+    LoadDefault(SECTION_SR_FLAT)
   else if Section = SECTION_S_TREE then
   begin
     Add(COL_STATE, S(15), 0);

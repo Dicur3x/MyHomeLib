@@ -42,7 +42,7 @@ uses
   Clipbrd,
   Menus,
   ShellAPI,
-  unit_Globals,
+  unit_Globals, unit_Consts,
   unit_ProgramUpdates,
   frm_ProgramUpdate,
   frm_MCPSetup,
@@ -76,7 +76,6 @@ uses
   unit_treeController,
   unit_ColorTabs,
   unit_PublisherSeriesView,
-  frm_PublisherBrowse,
   System.Actions,
   System.ImageList,
   dm_Images, VirtualTrees.BaseAncestorVCL, VirtualTrees.BaseTree,
@@ -755,7 +754,7 @@ type
     procedure OnChangeLocalStatus(var Message: TLocalStatusChangedMessage); message WM_MHL_CHANGELOCALSTATUS;
 
   private type
-    TView = (AuthorsView, SeriesView, GenresView, SearchView, FavoritesView, DownloadView, PublisherSeriesView);
+    TView = (AuthorsView, SeriesView, GenresView, SearchView, FavoritesView, DownloadView, PublisherSeriesView, PublishersView);
 
     TSortSetting = record
       Column: TColumnIndex;
@@ -818,12 +817,14 @@ type
     FPendingLangFilters: array[TView] of Integer;
     FPendingAuthorBookID: Integer;
     FPendingSeriesBookID: Integer;
-    FPublisher: TPublisherSeriesView;
+    FPublisher, FPublishers: TPublisherSeriesView;
+    FSelectedPublisherName: string;
+    FSelectedPublisherBook: TBookKey;
     FPublisherListLoaded: Boolean;
     FBookInfoUpdateCount: Integer;
-    FBookPreviews: array[0..6] of TBookInfoPreview;
+    FBookPreviews: array[0..PAGE_PUBLISHERS] of TBookInfoPreview;
     FSearchPreviewBook: TBookKey;
-    FBookReviews: array[0..6] of TBookReviewPreview;
+    FBookReviews: array[0..PAGE_PUBLISHERS] of TBookReviewPreview;
     FBookListCancel: TButton;
     FBookListLoading, FBookListCancelled: Boolean;
     FBookListLastPump, FCacheMenuUpdated: UInt64;
@@ -882,6 +883,12 @@ type
     procedure LocateAuthor(const Text: string);
     procedure LocateSeries(const Text: string);
     procedure CreatePublisherSeriesView;
+    procedure CreatePublishersView;
+    procedure PublisherNameSelected(Sender: TObject);
+    procedure PublisherBooksTimer(Sender: TObject);
+    procedure ClearPublisherFilter(Sender: TObject);
+    procedure FillPublisherBooks;
+    procedure InvalidatePublishers;
     procedure ReloadPublisherSeries;
     procedure PublisherSeriesChange(Sender: TBaseVirtualTree; Node: PVirtualNode);
     procedure PublisherSeriesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -953,6 +960,8 @@ type
     procedure OnGetBookHandler(var BookRecord: TBookRecord);
     procedure OnUpdateBookHandler(const Original, Edited: TBookRecord;
       const Cycles: TBookSeries; CyclesChanged: Boolean);
+    procedure OnUpdateBookFileHandler(const Original, Edited: TBookRecord;
+      const Cycles: TBookSeries; CyclesChanged: Boolean);
     procedure OnChangeBook2ZipHandler(const BookRecord: TBookRecord);
     function OnHelpHandler(Command: Word; Data: NativeInt; var CallHelp: Boolean): Boolean;
     procedure OnImportUserDataHandler(const UserDataSource: TUserData);
@@ -1015,7 +1024,6 @@ type
     procedure OnSetControlsStateHandler(State: Boolean);
     procedure ShowBookColumnFilters(Sender: TObject);
     procedure ShowCatalogSources(Sender: TObject);
-    procedure ShowPublisherBrowse(Sender: TObject);
     procedure RestoreCollectionSnapshot(Sender: TObject);
     procedure PackCurrentCollection(Sender: TObject);
     procedure CreateCompressedCollectionCopy(Sender: TObject);
@@ -1054,6 +1062,8 @@ type
     procedure ResetColumnFiltersClick(Sender: TObject);
     procedure ClearBookSorting(Sender: TObject);
     procedure SortLoadedBooks(Tree: TBookTree);
+    procedure SortVisibleTree(Tree: TBaseVirtualTree; Column: TColumnIndex;
+      Direction: VirtualTrees.Types.TSortDirection);
     procedure SetBookListTotals(Tree: TBookTree; VisibleCount, TotalCount: Integer);
 
     function LocateBook(const Text: string; MoveForward: Boolean): Boolean;
@@ -1125,8 +1135,8 @@ type
     FLastLetterA: TToolButton;
     FLastLetterS: TToolButton;
 
-    FColumnReset: array[0..6] of TButton;
-    FSortSettings: array [0 .. 6] of TSortSetting;
+    FColumnReset: array[0..PAGE_PUBLISHERS] of TButton;
+    FSortSettings: array [0 .. PAGE_PUBLISHERS] of TSortSetting;
     FBookViewSessions: TBookViewSessions;
     FBookViewSessionCollection: Integer;
     FBookViewsRestoreAsked, FBookViewsRestoreAccepted: Boolean;
@@ -1409,6 +1419,7 @@ uses
   Math,
   fictionbook_21,
   unit_FB2Utils,
+  unit_BookMetadataFile,
   unit_Columns,
   frm_statistic,
   frm_splash,
@@ -1433,7 +1444,6 @@ uses
   unit_ExplorerImport,
   unit_IndexPublisherSeriesThread, frm_BookMetadataFill,
   frm_ImportProgressFormEx,
-  unit_Consts,
   unit_Export,
   unit_ExportMetabibThread,
   unit_Utils,
@@ -1775,6 +1785,9 @@ begin
     Columns.Load(SECTION_PUBLISHER_S_FLAT, tmFlat);
     Columns.SetColumns(FPublisher.Books.Header.Columns);
     FPublisher.Books.Header.MainColumn := 1;
+    Columns.Load(SECTION_PUBLISHERS_FLAT, tmFlat);
+    Columns.SetColumns(FPublishers.Books.Header.Columns);
+    FPublishers.Books.Header.MainColumn := 1;
 
     if Settings.TreeModes[PAGE_GENRES] = tmTree then
       Columns.Load(SECTION_G_TREE, tmTree)
@@ -1793,7 +1806,7 @@ begin
     else
       Columns.Load(SECTION_SR_FLAT, tmFlat);
     Columns.SetColumns(tvBooksSR.Header.Columns);
-    for Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksF, tvBooksSR, FPublisher.Books) do
+    for Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksF, tvBooksSR, FPublisher.Books, FPublishers.Books) do
     begin
       Tree.HeaderFilterTags := TArray<Integer>.Create(COL_AUTHOR, COL_TITLE, COL_SERIES, COL_PUBLISHER_SERIES, COL_PUBLISHER,
         COL_TRANSLATORS, COL_CITY, COL_PUBYEAR, COL_ISBN,
@@ -1835,6 +1848,8 @@ begin
 
     Columns.GetColumns(FPublisher.Books.Header.Columns);
     Columns.Save(SECTION_PUBLISHER_S_FLAT);
+    Columns.GetColumns(FPublishers.Books.Header.Columns);
+    Columns.Save(SECTION_PUBLISHERS_FLAT);
     Columns.GetColumns(tvBooksG.Header.Columns);
     if Settings.TreeModes[PAGE_GENRES] = tmTree then
       Columns.Save(SECTION_G_TREE)
@@ -1887,6 +1902,8 @@ begin
   FrameTree(tvSeries);
   FrameTree(FPublisher.SeriesTree);
   FrameTree(FPublisher.Books);
+  FrameTree(FPublishers.Books);
+  FrameTree(FPublishers.PublisherList.List);
   FrameTree(tvGenres);
   FrameTree(tvGroups);
 
@@ -1916,6 +1933,7 @@ begin
     for var Tree in TArray<TBookTree>.Create(tvBooksA,tvBooksS,tvBooksG,
       tvBooksSR,tvBooksF,tvDownloadList) do Fit(Tree);
     if Assigned(FPublisher) then Fit(FPublisher.Books);
+    if Assigned(FPublishers) then Fit(FPublishers.Books);
   finally Measure.Free; end;
 end;
 
@@ -2026,6 +2044,12 @@ begin
   SetPnlColor(FPublisher.Info);
   FPublisher.Search.Color := BGColor;
   FPublisher.Tab.Color := clMenuBar;
+  SetTreeViewColor(FPublishers.Books);
+  SetPnlColor(FPublishers.Info);
+  FPublishers.Search.Color := BGColor;
+  FPublishers.Tab.Color := clMenuBar;
+  SetTreeViewColor2(FPublishers.PublisherList.List);
+  FPublishers.PublisherList.List.Header.Background := BGColor;
   SetTreeViewColor2(tvGenres);
   SetTreeViewColor(tvBooksG);
   SetTreeViewColor(tvBooksSR);
@@ -2116,6 +2140,7 @@ begin
   pnSearchView.Width := Settings.Splitters[3];
   pnGroupsView.Width := Settings.Splitters[4];
   FPublisher.Sidebar.Width := Settings.Splitters[5];
+  FPublishers.Sidebar.Width := Settings.Splitters[6];
 
   ctpBook.Collapsed := Settings.BookSRCollapsed;
   ctpFile.Collapsed := Settings.FileSRCollapsed;
@@ -2259,6 +2284,7 @@ begin
   else if pgControl.ActivePage = tsByGroup then Result := FavoritesView
   else if pgControl.ActivePage = tsDownload then Result := DownloadView
   else if Assigned(FPublisher) and (pgControl.ActivePage = FPublisher.Tab) then Result := PublisherSeriesView
+  else if Assigned(FPublishers) and (pgControl.ActivePage = FPublishers.Tab) then Result := PublishersView
   else Result := AuthorsView;
 end;
 
@@ -2299,6 +2325,97 @@ begin
   FLastPublisherSeriesID := MHL_INVALID_ID;
   Settings.TreeModes[PAGE_PUBLISHER_SERIES] := tmFlat;
   FSortSettings[PAGE_PUBLISHER_SERIES].Column := NoColumn;
+end;
+
+procedure TfrmMain.CreatePublishersView;
+begin
+  FPublishers := TPublisherSeriesView.CreateView(Self, pgControl, tvSeries, tvBooksS, PAGE_PUBLISHERS, True);
+  FPublishers.Tab.PageIndex := FPublisher.Tab.PageIndex + 1;
+  FPublishers.PublisherList.OnSelectionChanged := PublisherNameSelected;
+  FPublishers.Books.Header.PopupMenu := pmHeaders;
+  FPublishers.ClearSearch.OnClick := ClearPublisherFilter;
+  FPublishers.SearchTimer.Interval := 100;
+  FPublishers.SearchTimer.OnTimer := PublisherBooksTimer;
+  FPublishers.Language.OnChange := cbLangSelectAChange;
+  FPublishers.Info.OnResize := InfoPanelResize;
+  FPublishers.Info.OnContentSizeChanged := InfoPanelContentChanged;
+  FPublishers.InfoSplitter.OnResizeFinished := InfoPanelResizeFinished;
+  FPublishers.Info.OnAuthorLinkClicked := AuthorLinkClicked;
+  FPublishers.Info.OnSeriesLinkClicked := SeriesLinkClicked;
+  FPublishers.Info.OnGenreLinkClicked := GenreLinkClicked;
+  FPublishers.Info.OnPublisherSeriesLinkClicked := PublisherSeriesLinkClicked;
+  FSortSettings[PAGE_PUBLISHERS].Column := NoColumn;
+end;
+
+procedure TfrmMain.InvalidatePublishers;
+begin
+  Exclude(FLoadedBookViews, PublishersView);
+  FPublishers.SearchTimer.Enabled := False;
+  FPublishers.PublisherList.Invalidate;
+end;
+
+procedure TfrmMain.ClearPublisherFilter(Sender: TObject);
+begin
+  FPublishers.Search.Clear;
+  ActiveControl := FPublishers.Search;
+end;
+
+procedure TfrmMain.PublisherNameSelected(Sender: TObject);
+begin
+  if (PublishersView in FLoadedBookViews) and
+    (FPublishers.PublisherList.SelectedName = FSelectedPublisherName) then Exit;
+  Exclude(FLoadedBookViews, PublishersView);
+  FPublishers.SearchTimer.Enabled := False;
+  FPublishers.SearchTimer.Enabled := not FInvisible and (ActiveView = PublishersView);
+end;
+
+procedure TfrmMain.PublisherBooksTimer(Sender: TObject);
+begin
+  if FBookListLoading or FFormBusy then Exit;
+  FPublishers.SearchTimer.Enabled := False;
+  if ActiveView = PublishersView then FillPublisherBooks;
+end;
+
+procedure TfrmMain.FillPublisherBooks;
+var Criteria: TBookSearchCriteria; PublisherName: string; WasLangSelected: Boolean;
+begin
+  if FInvisible or FBookListLoading or not Assigned(FCollection) or
+    not FPublishers.PublisherList.Ready then Exit;
+  PublisherName := FPublishers.PublisherList.SelectedName;
+  if PublisherName <> FSelectedPublisherName then
+  begin
+    FSelectedPublisherName := PublisherName;
+    FSelectedPublisherBook.Clear;
+    FPublishers.Language.Items.Clear;
+    FPublishers.Language.Items.Add('-');
+    FPublishers.Language.ItemIndex := 0;
+  end;
+  ClearLabels(PAGE_PUBLISHERS, True);
+  FPublishers.Title.Caption := PublisherName;
+  if PublisherName = '' then
+  begin
+    FPublishers.Books.Clear;
+    SetBookListTotals(FPublishers.Books, 0, 0);
+    Include(FLoadedBookViews, PublishersView);
+    Exit;
+  end;
+  Criteria := Default(TBookSearchCriteria);
+  Criteria.QueryMode := sqmText;
+  Criteria.DateIdx := -1;
+  Criteria.Publisher := PublisherName;
+  Criteria.PublisherExact := True;
+  Criteria.Deleted := FCollection.GetHideDeleted;
+  Criteria.CollapseMultiSeriesResults := True;
+  if FCollection.GetShowLocalOnly then Criteria.DownloadedIdx := 1;
+  WasLangSelected := FViewLanguageSelected[PublishersView];
+  FViewLanguageSelected[PublishersView] := True;
+  try
+    FillBooksTree(FPublishers.Books, FPublishers.Language,
+      function: IBookIterator begin Result := FCollection.Search(Criteria, False); end,
+      True, True, @FSelectedPublisherBook);
+  finally
+    FViewLanguageSelected[PublishersView] := WasLangSelected;
+  end;
 end;
 
 procedure TfrmMain.ReloadPublisherSeries;
@@ -2461,6 +2578,7 @@ begin
   // Only the visible list is rebuilt, from its applied search snapshot.
   // Inactive lists consume the new row metadata when next opened.
   FLoadedBookViews:=[]; FPublisherListLoaded:=False;
+  InvalidatePublishers;
   Include(FStaleSelectors, GenresView);
   EnsureActiveBookViewLoaded; RefreshActiveBookInfo;
 end;
@@ -2538,6 +2656,7 @@ begin
     FavoritesView: pgControl.ActivePage := tsByGroup;
     DownloadView: pgControl.ActivePage := tsDownload;
     PublisherSeriesView: pgControl.ActivePage := FPublisher.Tab;
+    PublishersView: pgControl.ActivePage := FPublishers.Tab;
   end;
 end;
 
@@ -2557,6 +2676,7 @@ begin
       FCollection.SetProperty(PROP_LAST_AUTHOR_BOOK, FLastAuthorBookID.BookID);
     FCollection.SetProperty(PROP_LAST_SERIES, FLastSeriesStr);
     FCollection.SetProperty(PROP_LAST_PUBLISHER_SERIES, FLastPublisherSeriesID);
+    FCollection.SetProperty(PROP_LAST_PUBLISHER_NAME, FPublishers.PublisherList.PreferredKey);
     if FPendingPublisherBookID <> 0 then
       FCollection.SetProperty(PROP_LAST_PUBLISHER_BOOK, FPendingPublisherBookID)
     else
@@ -2615,6 +2735,11 @@ begin
     FPublisher.SeriesTree.Clear;
     FPublisher.Books.Clear;
     SetTextNoChange(FPublisher.Search, '');
+    FPublishers.SearchTimer.Enabled := False;
+    FPublishers.PublisherList.Reset;
+    FPublishers.Books.Clear;
+    FSelectedPublisherName := '';
+    FSelectedPublisherBook.Clear;
     FPublisherListLoaded := False;
     FLastPublisherSeriesID := MHL_INVALID_ID;
     FLastPublisherBookID.Clear;
@@ -2814,7 +2939,9 @@ begin
     FPendingLangFilters[FavoritesView] := -1;
     FPendingLangFilters[DownloadView] := -1;
     FPendingLangFilters[PublisherSeriesView] := -1;
+    FPendingLangFilters[PublishersView] := -1;
     ResetLangFilter(FPublisher.Language);
+    ResetLangFilter(FPublishers.Language);
     ResetLangFilter(cbLangSelectA);
     ResetLangFilter(cbLangSelectS);
     ResetLangFilter(cbLangSelectG);
@@ -2996,6 +3123,7 @@ begin
     FPendingAuthorBookID := FCollection.GetProperty(PROP_LAST_AUTHOR_BOOK);
     FPendingSeriesBookID := FCollection.GetProperty(PROP_LAST_SERIES_BOOK);
     FLastPublisherSeriesID := FCollection.GetProperty(PROP_LAST_PUBLISHER_SERIES);
+    FPublishers.PublisherList.PreferredKey := FCollection.GetProperty(PROP_LAST_PUBLISHER_NAME);
     FPendingPublisherBookID := FCollection.GetProperty(PROP_LAST_PUBLISHER_BOOK);
     FPendingLangFilters[PublisherSeriesView] := FCollection.GetProperty(PROP_PUBLISHER_LANG_FILTER);
     FInvisible := False;
@@ -3482,7 +3610,7 @@ var Tree: TBookTree; Book: PBookRecord; SourceType: string; HasBook: Boolean;
   end;
 begin
   SourceType:=''; HasBook:=False;
-  if Assigned(FCollection) and (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,GenresView,SearchView,FavoritesView]) then
+  if Assigned(FCollection) and (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView,GenresView,SearchView,FavoritesView]) then
   begin
     GetActiveTree(Tree);
     if Assigned(Tree) then
@@ -3715,7 +3843,7 @@ var
   Page: Integer;
   FilterValue: TFilterValue;
 begin
-  if ActiveView in [PublisherSeriesView, DownloadView] then Exit;
+  if ActiveView in [PublisherSeriesView, PublishersView, DownloadView] then Exit;
   Assert(Assigned(FCollection));
   SavedCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
@@ -3820,8 +3948,15 @@ begin
         FPublisher.Total.Caption := '';
         if Full then FPublisher.Title.Caption := '';
       end;
+    PAGE_PUBLISHERS:
+      begin
+        FPublishers.Info.Clear;
+        FPublishers.Total.Caption := '';
+        if Full then FPublishers.Title.Caption := '';
+      end;
     PAGE_ALL:
       begin
+        ClearLabels(PAGE_PUBLISHERS, Full);
         ClearLabels(PAGE_AUTHORS, Full);
         ClearLabels(PAGE_SERIES, Full);
         ClearLabels(PAGE_PUBLISHER_SERIES, Full);
@@ -3838,6 +3973,7 @@ begin
   FLoadedBookViews := FLoadedBookViews -
     [AuthorsView, SeriesView, GenresView, FavoritesView, PublisherSeriesView];
   FPublisherListLoaded := False;
+  InvalidatePublishers;
   EnsureActiveBookViewLoaded;
 end;
 
@@ -4403,6 +4539,7 @@ begin
   FController.ConnectBooksTree(tvBooksS);
   FController.ConnectSeriesTree(FPublisher.SeriesTree);
   FController.ConnectBooksTree(FPublisher.Books);
+  FController.ConnectBooksTree(FPublishers.Books);
   FController.ConnectBooksTree(tvBooksG);
   FController.ConnectBooksTree(tvBooksSR);
   FController.ConnectBooksTree(tvBooksF);
@@ -5895,31 +6032,6 @@ begin
   TTimer(Sender).Enabled:=True;
 end;
 
-procedure TfrmMain.ShowPublisherBrowse(Sender: TObject);
-var
-  Dialog: TfrmPublisherBrowse;
-  CollectionID: Integer;
-  Publisher: string;
-begin
-  CatalogSearchUpdate(acCatalogSearch);
-  if not acCatalogSearch.Enabled then Exit;
-  CollectionID := FCollection.CollectionID;
-  Dialog := TfrmPublisherBrowse.CreateForCollection(Self,
-    FSystemData.GetCollectionInfo(CollectionID), Settings.HideDeletedBooks);
-  try
-    if Dialog.ShowModal <> mrOk then Exit;
-    Publisher := Dialog.SelectedPublisher;
-  finally Dialog.Free; end;
-  if not Assigned(FCollection) or (FCollection.CollectionID <> CollectionID) then Exit;
-  CatalogSearchExecute(acCatalogSearch);
-  if ActiveView <> SearchView then Exit;
-  FPublisherSearchEdit.Text := Publisher;
-  SetPublisherSearchExact(True);
-  ShowAdvancedSearchFields(True);
-  if FPublisherSearchEdit.CanFocus then FPublisherSearchEdit.SetFocus;
-  DoApplyFilter(nil);
-end;
-
 procedure TfrmMain.ShowCatalogSources(Sender: TObject);
 var Dialog: TfrmCatalogSources; Changed, MetadataChanged, TransferRequested: Boolean; CollectionID: Integer;
   Required: string;
@@ -6427,12 +6539,9 @@ begin
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miCatalogSources';
   FilterMenu.Caption:='Источники коллекции…';
   FilterMenu.OnClick:=ShowCatalogSources; N2.Insert(miStat.MenuIndex+1,FilterMenu);
-  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miBrowsePublishers';
-  FilterMenu.Caption:='Издательства…'; FilterMenu.OnClick:=ShowPublisherBrowse;
-  N2.Insert(miStat.MenuIndex+2,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miTransferCollection';
   FilterMenu.Caption:='Собрать файлы в одну папку…'; FilterMenu.OnClick:=ShowCollectionTransfer;
-  N2.Insert(miStat.MenuIndex+3,FilterMenu);
+  N2.Insert(miStat.MenuIndex+2,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miBookDuplicates';
   FilterMenu.Caption:='Найти дубли книг…';
   FilterMenu.OnClick:=ShowBookDuplicates; N2.Insert(N6.MenuIndex,FilterMenu);
@@ -6476,7 +6585,8 @@ begin
   N6.Insert(0,FilterMenu);
 
   CreatePublisherSeriesView;
-  for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksF, tvBooksSR, FPublisher.Books) do
+  CreatePublishersView;
+  for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksF, tvBooksSR, FPublisher.Books, FPublishers.Books) do
   begin
     Tree.TreeOptions.MiscOptions := Tree.TreeOptions.MiscOptions + [toAcceptOLEDrop];
     Tree.OnDragOver := ExplorerFilesDragOver;
@@ -6494,6 +6604,7 @@ begin
   pnSearchBooksView.OnResize:=BookViewResize;
   pnGroupBooksView.OnResize:=BookViewResize;
   TPanel(FPublisher.Info.Parent).OnResize:=BookViewResize;
+  TPanel(FPublishers.Info.Parent).OnResize:=BookViewResize;
 
   FrameTrees;
   {$IFDEF MHL_SQL_PROFILE}ProfileMark('tree frames');{$ENDIF}
@@ -6685,7 +6796,7 @@ begin
   FStatusProgressBar.Style := pbstNormal; ShowStatusProgress := False;
   StatusMessage := rstrReadyMessage;
   for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG,
-    tvBooksSR, tvBooksF, FPublisher.Books) do ClearFilteredBookFocus(Tree);
+    tvBooksSR, tvBooksF, FPublisher.Books, FPublishers.Books) do ClearFilteredBookFocus(Tree);
   if Assigned(FCollection) then CheckFavoriteCollection;
   ResumePendingCatalogueReader;
   try
@@ -7049,6 +7160,7 @@ begin
   Settings.Splitters[0] := pnAuthorsView.Width;
   Settings.Splitters[1] := pnSeriesView.Width;
   Settings.Splitters[5] := FPublisher.Sidebar.Width;
+  Settings.Splitters[6] := FPublishers.Sidebar.Width;
   Settings.Splitters[2] := pnGenresView.Width;
   Settings.Splitters[3] := pnSearchView.Width;
   Settings.Splitters[4] := pnGroupsView.Width;
@@ -7096,7 +7208,7 @@ begin
   if not Assigned(FBookViewSessions) or (FBookViewSessionCollection <= 0) then Exit;
   try
     for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG,
-      tvBooksSR, tvBooksF, FPublisher.Books) do
+      tvBooksSR, tvBooksF, FPublisher.Books, FPublishers.Books) do
       FBookViewSessions.Capture(FBookViewSessionCollection, Tree);
     FBookViewSessions.Save;
   except
@@ -7175,7 +7287,7 @@ begin
     Restore := FBookViewsRestoreAccepted;
   end;
   for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG,
-    tvBooksSR, tvBooksF, FPublisher.Books) do
+    tvBooksSR, tvBooksF, FPublisher.Books, FPublishers.Books) do
   begin
     if Restore then FBookViewSessions.Restore(FCollection.CollectionID, Tree)
     else
@@ -7195,7 +7307,7 @@ begin
 end;
 
 procedure TfrmMain.SortLoadedBooks(Tree: TBookTree);
-var I, Primary: Integer; SavedCursor: TCursor;
+var I, Primary: Integer;
 begin
   if FBookListLoading then Exit;
   Primary := NoColumn;
@@ -7206,17 +7318,40 @@ begin
   if Primary >= 0 then Tree.Header.SortDirection := Tree.SortKeys[0].Direction
   else begin Tree.Header.SortDirection := sdAscending; Tree.SortKeys := nil; end;
   FSortSettings[Tree.Tag].Column := Primary; FSortSettings[Tree.Tag].Direction := Tree.Header.SortDirection;
-  FBookListLoading := True; FBookListCancelled := False; FBookListLastPump := 0;
-  SavedCursor := Screen.Cursor; Screen.Cursor := crDefault; Inc(FBookInfoUpdateCount);
-  FBookListCancel.Visible := True; FBookListCancel.BringToFront;
+  SortVisibleTree(Tree, Primary, Tree.Header.SortDirection);
+  if FBookListCancelled then
+  begin
+    Tree.SortKeys := nil;
+    Tree.Header.SortColumn := NoColumn;
+    FSortSettings[Tree.Tag].Column := NoColumn;
+  end;
+end;
+
+procedure TfrmMain.SortVisibleTree(Tree: TBaseVirtualTree; Column: TColumnIndex;
+      Direction: VirtualTrees.Types.TSortDirection);
+var SavedCursor: TCursor;
+begin
+  if FBookListLoading then Exit;
+  FBookListLoading := True;
+  FBookListCancelled := False;
+  FBookListLastPump := 0;
+  SavedCursor := Screen.Cursor;
+  Screen.Cursor := crDefault;
+  Inc(FBookInfoUpdateCount);
+  FBookListCancel.Visible := True;
+  FBookListCancel.BringToFront;
+  FBookListCancel.Update;
   FController.CancelCheck := function: Boolean begin Result := PollBookListCancel; end;
   try
-    try Tree.SortTree(Primary,Tree.Header.SortDirection);
-    except on E: EAbort do if not FBookListCancelled then raise; end;
+    Tree.SortTree(Column, Direction);
   finally
-    FController.CancelCheck := nil; FBookListCancel.Visible := False;
-    FBookListLoading := False; Dec(FBookInfoUpdateCount); Screen.Cursor := SavedCursor;
+    FController.CancelCheck := nil;
+    FBookListCancel.Visible := False;
+    FBookListLoading := False;
+    Dec(FBookInfoUpdateCount);
+    Screen.Cursor := SavedCursor;
   end;
+  if FBookListCancelled then StatusMessage := 'Сортировка отменена';
   Tree.Invalidate;
 end;
 
@@ -7241,7 +7376,7 @@ end;
 procedure TfrmMain.SelectorHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
 var Tree: TVirtualStringTree;
 begin
-  if (HitInfo.Button <> mbLeft) or (HitInfo.Column < 0) then Exit;
+  if FBookListLoading or (HitInfo.Button <> mbLeft) or (HitInfo.Column < 0) then Exit;
   Tree := Sender.Treeview as TVirtualStringTree;
   if Sender.SortColumn = HitInfo.Column then
   begin
@@ -7254,7 +7389,8 @@ begin
     if HitInfo.Column = 1 then Sender.SortDirection := sdDescending
     else Sender.SortDirection := sdAscending;
   end;
-  Tree.SortTree(Sender.SortColumn, Sender.SortDirection);
+  SortVisibleTree(Tree, Sender.SortColumn, Sender.SortDirection);
+  if FBookListCancelled then Sender.SortColumn := NoColumn;
   if Assigned(Tree.FocusedNode) then Tree.ScrollIntoView(Tree.FocusedNode, True);
 end;
 
@@ -7686,6 +7822,11 @@ begin
     InfoPanel := FPublisher.Info;
     StoredBookKey := @FLastPublisherBookID;
   end
+  else if Tree = FPublishers.Books then
+  begin
+    InfoPanel := FPublishers.Info;
+    StoredBookKey := @FSelectedPublisherBook;
+  end
   else if Tree = tvBooksG then
   begin
     InfoPanel := ipnlGenres;
@@ -8034,7 +8175,7 @@ procedure TfrmMain.AutoFitInfoPanel(Sender: TObject);
 begin
   Settings.ManualInfoPanelHeight := 0;
   for var Panel in TArray<TInfoPanel>.Create(ipnlAuthors, ipnlSeries,
-    FPublisher.Info, ipnlGenres, ipnlSearch, ipnlFavorites) do
+    FPublisher.Info, FPublishers.Info, ipnlGenres, ipnlSearch, ipnlFavorites) do
     if Panel.Showing then InfoPanelContentChanged(Panel);
 end;
 
@@ -9045,6 +9186,7 @@ begin
     FLoadedBookViews := FLoadedBookViews -
       [AuthorsView, SeriesView, GenresView, PublisherSeriesView, FavoritesView, SearchView];
     FPublisherListLoaded := False;
+    InvalidatePublishers;
     FStaleSelectors := FStaleSelectors + [AuthorsView, SeriesView, GenresView];
     if RefreshCurrent and Assigned(FCollection) and not FInvisible then
     begin
@@ -9319,6 +9461,7 @@ var Panels: TArray<TInfoPanel>; Panel: TInfoPanel;
 begin
   Panels := [ipnlAuthors, ipnlSeries, ipnlGenres, ipnlSearch, ipnlFavorites];
   if Assigned(FPublisher) then Panels := Panels + [FPublisher.Info];
+  if Assigned(FPublishers) then Panels := Panels + [FPublishers.Info];
   for Panel in Panels do
     if Assigned(Panel) then
       if Beginning then Panel.BeginUpdate else Panel.EndUpdate;
@@ -9368,7 +9511,9 @@ begin
     else if pgControl.ActivePage=tsSearch then begin Info:=ipnlSearch; Tree:=tvBooksSR; end
     else if pgControl.ActivePage=tsByGroup then begin Info:=ipnlFavorites; Tree:=tvBooksF; end
     else if Assigned(FPublisher) and (pgControl.ActivePage=FPublisher.Tab) then
-      begin Info:=FPublisher.Info; Tree:=FPublisher.Books; end;
+      begin Info:=FPublisher.Info; Tree:=FPublisher.Books; end
+    else if Assigned(FPublishers) and (pgControl.ActivePage=FPublishers.Tab) then
+      begin Info:=FPublishers.Info; Tree:=FPublishers.Books; end;
     if Assigned(Info) and Assigned(Info.Parent) and Info.Visible then
     begin
       // Reserve the header, three complete book rows and scrollbar where the
@@ -9396,6 +9541,7 @@ begin
     ipnlSearch.Height := Height;
     ipnlFavorites.Height := Height;
     if Assigned(FPublisher) then FPublisher.Info.Height := Height;
+    if Assigned(FPublishers) then FPublishers.Info.Height := Height;
   finally
     FInSetInfoPanelHeight := False;
   end;
@@ -9418,7 +9564,9 @@ begin
   ipnlFavorites.Visible := State;
   GroupBookInfoSplitter.Visible := State;
   FPublisher.Info.Visible := State;
+  FPublishers.Info.Visible := State;
   FPublisher.InfoSplitter.Visible := State;
+  FPublishers.InfoSplitter.Visible := State;
   if State then BookViewResize(nil);
 end;
 
@@ -9430,6 +9578,7 @@ begin
   ipnlSearch.ShowCover := State;
   ipnlFavorites.ShowCover := State;
   FPublisher.Info.ShowCover := State;
+  FPublishers.Info.ShowCover := State;
 end;
 
 procedure TfrmMain.SetShowBookAnnotation(State: Boolean);
@@ -9440,6 +9589,7 @@ begin
   ipnlSearch.ShowAnnotation := State;
   ipnlFavorites.ShowAnnotation := State;
   FPublisher.Info.ShowAnnotation := State;
+  FPublishers.Info.ShowAnnotation := State;
 end;
 
 procedure TfrmMain.SetBookInfoPriority(State: Boolean);
@@ -9450,6 +9600,7 @@ begin
   ipnlSearch.InfoPriority := State;
   ipnlFavorites.InfoPriority := State;
   FPublisher.Info.InfoPriority := State;
+  FPublishers.Info.InfoPriority := State;
 end;
 
 procedure TfrmMain.tbClearEdAuthorClick(Sender: TObject);
@@ -9595,6 +9746,19 @@ begin
         else if not AlreadyLoaded then
           PublisherSeriesChange(FPublisher.SeriesTree, FPublisher.SeriesTree.GetFirstSelected);
       end;
+    PublishersView:
+      begin
+        if not FPublishers.PublisherList.Ready then
+        begin
+          FPublishers.Books.Clear;
+          ClearLabels(PAGE_PUBLISHERS, True);
+          FPublishers.PublisherList.Load(FSystemData.GetCollectionInfo(FCollection.CollectionID).DBFileName,
+            FCollection.GetHideDeleted, FCollection.GetShowLocalOnly);
+          Exit;
+        end;
+        if not AlreadyLoaded then FillPublisherBooks;
+        Exit;
+      end;
     GenresView:
       begin
         Tree := tvBooksG;
@@ -9661,6 +9825,8 @@ begin
       Result := tvBooksS;
     PublisherSeriesView:
       Result := FPublisher.Books;
+    PublishersView:
+      Result := FPublishers.Books;
     GenresView:
       Result := tvBooksG;
     SearchView:
@@ -9818,7 +9984,9 @@ var Message: TMsg; Now: UInt64;
     Result := (edLocateAuthor.HandleAllocated and (Window = edLocateAuthor.Handle)) or
       (edLocateSeries.HandleAllocated and (Window = edLocateSeries.Handle)) or
       (Assigned(FPublisher) and FPublisher.Search.HandleAllocated and
-        (Window = FPublisher.Search.Handle));
+        (Window = FPublisher.Search.Handle)) or
+      (Assigned(FPublishers) and FPublishers.Search.HandleAllocated and
+        (Window = FPublishers.Search.Handle));
   end;
 
 begin
@@ -10181,6 +10349,7 @@ begin
           end
           else
             Tree.SortTree(NoColumn, sdAscending);
+          if FBookListCancelled then Abort;
           {$IFDEF MHL_SQL_PROFILE}
           RecordSQLiteProfile('book-list', 'phase', 'sort', ProfileStarted);
           ProfileStarted := SQLiteProfileClock;
@@ -10244,6 +10413,7 @@ begin
       PAGE_SEARCH: Include(FLoadedBookViews, SearchView);
       PAGE_FAVORITES: Include(FLoadedBookViews, FavoritesView);
       PAGE_PUBLISHER_SERIES: Include(FLoadedBookViews, PublisherSeriesView);
+      PAGE_PUBLISHERS: Include(FLoadedBookViews, PublishersView);
     end;
 
     // The book above was focused inside BeginUpdate/EndUpdate, where the tree
@@ -11206,6 +11376,7 @@ begin
     frmEditBook.OnGetBook := OnGetBookHandler;
     frmEditBook.OnSelectBook := OnSelectMetadataBookHandler;
     frmEditBook.OnUpdateBook := OnUpdateBookHandler;
+    frmEditBook.OnUpdateBookFile := OnUpdateBookFileHandler;
     frmEditBook.OnHelp := OnHelpHandler;
 
     frmEditBook.ShowModal;
@@ -12347,6 +12518,7 @@ begin
         SearchView: Tree := tvBooksSR;
         FavoritesView: Tree := tvBooksF;
         PublisherSeriesView: if Assigned(FPublisher) then Tree := FPublisher.Books;
+        PublishersView: if Assigned(FPublishers) then Tree := FPublishers.Books;
       end;
       if Assigned(Tree) then
       begin
@@ -12717,7 +12889,7 @@ begin
   FFavoriteBookMenu.OnClick:=nil;
   FFavoriteBookAuthors:=nil;
   if not Assigned(FCollection) or FFormBusy or FBookListLoading or
-    not (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,GenresView,SearchView,FavoritesView]) then Exit;
+    not (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView,GenresView,SearchView,FavoritesView]) then Exit;
   GetActiveTree(Tree);
   if not Assigned(Tree) then Exit;
   Node:=Tree.FocusedNode;
@@ -12981,6 +13153,7 @@ begin
               SearchView: Tree:=tvBooksSR;
               FavoritesView: Tree:=tvBooksF;
               PublisherSeriesView: if Assigned(FPublisher) then Tree:=FPublisher.Books;
+              PublishersView: if Assigned(FPublishers) then Tree:=FPublishers.Books;
             end;
             if Assigned(Tree) then
             begin
@@ -14569,6 +14742,7 @@ begin
     PAGE_SEARCH: TotalLabel := lblTotalBooksFL;
     PAGE_FAVORITES: TotalLabel := lblBooksTotalF;
     PAGE_PUBLISHER_SERIES: TotalLabel := FPublisher.Total;
+    PAGE_PUBLISHERS: TotalLabel := FPublishers.Total;
   end;
   if Assigned(TotalLabel) then
   begin
@@ -14613,6 +14787,7 @@ begin
     PAGE_SEARCH: lblTotalBooksFL.Caption := Text;
     PAGE_FAVORITES: lblBooksTotalF.Caption := Text;
     PAGE_PUBLISHER_SERIES: FPublisher.Total.Caption := Text;
+    PAGE_PUBLISHERS: FPublishers.Total.Caption := Text;
   end;
 end;
 
@@ -14911,7 +15086,7 @@ begin
   tbCollapse.Enabled := ToolBuutonVisible;
   tbtnRead.Enabled := ToolBuutonVisible and acBookRead.Enabled;
   tbSendToDevice.Enabled := ToolBuutonVisible;
-  btnSwitchTreeMode.Enabled := not (ActiveView in [SeriesView, PublisherSeriesView, DownloadView]);
+  btnSwitchTreeMode.Enabled := not (ActiveView in [SeriesView, PublisherSeriesView, PublishersView, DownloadView]);
 end;
 
 procedure TfrmMain.pgControlChange(Sender: TObject);
@@ -14922,7 +15097,7 @@ begin
 
   EnsureActiveBookViewLoaded(True);
   UpdateBookToolbarForView;
-  miGoToAuthor.Visible := ActiveView in [SeriesView, PublisherSeriesView, GenresView, SearchView, FavoritesView];
+  miGoToAuthor.Visible := ActiveView in [SeriesView, PublisherSeriesView, PublishersView, GenresView, SearchView, FavoritesView];
 
   case ActiveView of
     FavoritesView:
@@ -15161,7 +15336,7 @@ var
   filterValue: TFilterValue;
 begin
   if not ((Sender as TComboBox).Tag in [Ord(AuthorsView), Ord(SeriesView),
-    Ord(GenresView), Ord(FavoritesView), Ord(PublisherSeriesView)]) then Exit;
+    Ord(GenresView), Ord(FavoritesView), Ord(PublisherSeriesView), Ord(PublishersView)]) then Exit;
   FViewLanguageSelected[TView((Sender as TComboBox).Tag)] := True;
   case (Sender as TComboBox).Tag of
     0:begin
@@ -15181,6 +15356,8 @@ begin
         function: IBookIterator begin Result := FSystemData.GetBookIterator(FLastGroupID); end, True, True, @FLastGroupBookID);  // избранное
     PAGE_PUBLISHER_SERIES:
       PublisherSeriesChange(FPublisher.SeriesTree, FPublisher.SeriesTree.GetFirstSelected);
+    PAGE_PUBLISHERS:
+      FillPublisherBooks;
   end;
 end;
 
@@ -15596,7 +15773,7 @@ var
   Node: PVirtualNode;
   Data: PBookRecord;
 begin
-  BookTrees := TTreeArray.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksSR, tvBooksF, FPublisher.Books );
+  BookTrees := TTreeArray.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksSR, tvBooksF, FPublisher.Books, FPublishers.Books);
   for Tree in BookTrees do
   begin
     Node := GetBookNode(Tree, BookKey);
@@ -15664,6 +15841,47 @@ begin
   if not Assigned(BookCollection) then
     raise EInvalidOperation.Create('Коллекция больше недоступна.');
   BookCollection.SaveCatalogMetadata(Original,Edited,Cycles,CyclesChanged);
+  NotifyFavoriteCatalogChanged([Original.BookKey.DatabaseID]);
+end;
+
+procedure TfrmMain.OnUpdateBookFileHandler(const Original, Edited: TBookRecord;
+  const Cycles: TBookSeries; CyclesChanged: Boolean);
+var BookCollection: IBookCollection; OldCycles: TBookSeries; Commit: TCommitBookMetadata;
+  Worker: TArchivedMetadataEditWorker; Progress: TImportProgressFormEx;
+begin
+  if CompressionBlocksCatalogChange then raise EInvalidOperation.Create(StatusMessage);
+  BookCollection:=FSystemData.GetCollection(Original.BookKey.DatabaseID);
+  if not Assigned(BookCollection) then
+    raise EInvalidOperation.Create('Коллекция больше недоступна.');
+  OldCycles:=BookCollection.GetBookSeries(Original.BookKey);
+  Commit:=
+    procedure(NewSize: Int64)
+    var Updated: TBookRecord;
+    begin
+      if NewSize>MaxInt then raise ERangeError.Create('Размер книги превышает предел каталога.');
+      Updated:=Edited;
+      Updated.Size:=Integer(NewSize);
+      BookCollection.SaveCatalogMetadata(Original,Updated,Cycles,CyclesChanged);
+    end;
+  if SupportsArchivedBookMetadataEdit(Original) then
+  begin
+    Worker:=TArchivedMetadataEditWorker.Create(Original,Edited,OldCycles,Cycles,Commit);
+    try
+      Progress:=TImportProgressFormEx.Create(Application);
+      try
+        Progress.Caption:='Сохранение сведений в архив';
+        Progress.CloseOnTimer:=True;
+        Progress.WorkerThread:=Worker;
+        Progress.ShowModal;
+        Worker.WaitFor;
+        if Worker.FatalException is Exception then
+          raise EInOutError.Create(Exception(Worker.FatalException).Message);
+        if not Worker.Saved then Abort;
+      finally Progress.Free; end;
+    finally Worker.Free; end;
+  end
+  else
+    SaveLooseBookMetadataInPlace(Original,Edited,OldCycles,Cycles,Commit);
   NotifyFavoriteCatalogChanged([Original.BookKey.DatabaseID]);
 end;
 

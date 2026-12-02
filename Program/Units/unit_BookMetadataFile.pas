@@ -2,17 +2,46 @@
 
 interface
 
-uses System.Classes, unit_Globals;
+uses System.Classes, System.SysUtils, unit_Globals, unit_WorkerThread;
+
+type
+  TCommitBookMetadata = reference to procedure(NewSize: Int64);
+
+  TArchivedMetadataEditWorker = class(TWorker)
+  private
+    FOriginal, FEdited: TBookRecord;
+    FOldSeries, FNewSeries: TBookSeries;
+    FCommit: TCommitBookMetadata;
+    FSaved: Boolean;
+  protected
+    procedure WorkFunction; override;
+  public
+    constructor Create(const Original, Edited: TBookRecord;
+      const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata);
+    property Saved: Boolean read FSaved;
+  end;
 
 function SupportsBookMetadataCopy(const Book: TBookRecord): Boolean;
+function SupportsLooseBookMetadataEdit(const Book: TBookRecord): Boolean;
+function SupportsArchivedBookMetadataEdit(const Book: TBookRecord): Boolean;
+procedure WriteBookMetadataPayload(Source, Output: TStream; const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries);
 procedure SaveBookMetadataCopy(const Original, Edited: TBookRecord;
   const OldSeries, NewSeries: TBookSeries; const FileName: string; Overwrite: Boolean);
+
+procedure SaveLooseBookMetadataInPlace(const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata);
+procedure SaveArchivedBookMetadataInPlace(const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata;
+  const IsCanceled: TFunc<Boolean> = nil);
 
 implementation
 
 uses
-  System.SysUtils, System.Variants, System.Zip, System.JSON, System.DateUtils,
-  Winapi.ActiveX, Winapi.MSXML, System.Win.ComObj,
+  System.Variants, System.Zip, System.JSON, System.DateUtils, Vcl.ComCtrls,
+  Winapi.Windows, Winapi.ActiveX, Winapi.MSXML, System.Win.ComObj, System.IOUtils, System.Hash,
+  unit_MHLArchiveHelpers, unit_MHLExternalTools, unit_FormatComponents, unit_Diagnostics,
+  unit_ZipMemberDeletion, unit_MHLArchiveBusy,
   unit_BookOutput, unit_Consts, unit_Settings, dm_user, unit_PackageBookMetadata;
 
 const
@@ -31,6 +60,21 @@ const
 function SupportsBookMetadataCopy(const Book: TBookRecord): Boolean;
 begin
   Result := SameText(Book.FileExt, '.fb2') or SameText(Book.FileExt, '.epub');
+end;
+
+function SupportsLooseBookMetadataEdit(const Book: TBookRecord): Boolean;
+begin
+  Result := SupportsBookMetadataCopy(Book) and (Book.FileName<>'') and
+    (Book.GetBookFormat in [bfFb2,bfRaw]) and FileExists(Book.GetBookFileName);
+end;
+
+function SupportsArchivedBookMetadataEdit(const Book: TBookRecord): Boolean;
+begin
+  if not SupportsBookMetadataCopy(Book) or (Book.FileName='') or
+    not (Book.GetBookFormat in [bfFb2Archive,bfRawArchive]) then Exit(False);
+  var Target:=Book.GetBookFileName;
+  Result:=(SameText(ExtractFileExt(Target),'.zip') or SameText(ExtractFileExt(Target),'.7z')) and
+    FileExists(Target);
 end;
 
 function LoadMetadataDocument(Source: TStream): IXMLDOMDocument3;
@@ -758,12 +802,27 @@ begin
   finally OutputZip.Free; InputZip.Free; end;
 end;
 
+procedure WriteBookMetadataPayload(Source, Output: TStream; const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries);
+var XML: IXMLDOMDocument3;
+begin
+  if SameText(Original.FileExt,'.epub') then
+    WriteEpubMetadataCopy(Source,Output,Original,Edited,OldSeries,NewSeries)
+  else if SameText(Original.FileExt,'.fb2') then
+  begin
+    XML := LoadMetadataDocument(Source);
+    EditFb2Metadata(XML,Original,Edited,OldSeries,NewSeries);
+    StoreDocument(XML,Output);
+  end
+  else
+    raise ENotSupportedException.Create('Редактирование метаданных этого формата пока недоступно.');
+end;
+
 procedure SaveBookMetadataCopy(const Original, Edited: TBookRecord;
   const OldSeries, NewSeries: TBookSeries; const FileName: string; Overwrite: Boolean);
 var
   Source, Output: TStream;
   Stage, SourceName: string;
-  XML: IXMLDOMDocument3;
 begin
   if not SupportsBookMetadataCopy(Original) or not SameText(ExtractFileExt(FileName),Original.FileExt) then
     raise EInOutError.Create('Укажите для копии такое же расширение, как у книги.');
@@ -777,18 +836,188 @@ begin
     try
       Output := TFileStream.Create(Stage,fmOpenReadWrite or fmShareExclusive);
       try
-        if SameText(Original.FileExt,'.epub') then
-          WriteEpubMetadataCopy(Source,Output,Original,Edited,OldSeries,NewSeries)
-        else
-        begin
-          XML := LoadMetadataDocument(Source);
-          EditFb2Metadata(XML,Original,Edited,OldSeries,NewSeries);
-          StoreDocument(XML,Output);
-        end;
+        WriteBookMetadataPayload(Source,Output,Original,Edited,OldSeries,NewSeries);
       finally Output.Free; end;
       PublishBookOutput(Stage,FileName,Overwrite,SourceName);
     finally DeleteBookOutputStage(Stage); end;
   finally Source.Free; end;
+end;
+
+
+procedure PublishBookMetadata(const Target, Stage, SourceIdentity: string;
+  NewSize: Int64; const Commit: TCommitBookMetadata);
+const
+  ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 = 1177; // WinError.h
+var
+  Backup: string;
+  Guard: THandleStream;
+  ErrorCode: DWORD;
+begin
+  Guard:=OpenPrivateReplacementFile(Target,False);
+  Guard.Free;
+  if ArchiveDeletionSourceIdentity(Target)<>SourceIdentity then
+    raise EInOutError.Create('Исходная книга изменилась во время редактирования.');
+  Backup:=CreateBookOutputStage(Target);
+  if not DeleteFile(PChar(Backup)) then RaiseLastOSError;
+  if not ReplaceFile(PChar(Target),PChar(Stage),PChar(Backup),0,nil,nil) then
+  begin
+    ErrorCode:=GetLastError;
+    if (ErrorCode=ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) and
+      not MoveFileEx(PChar(Backup),PChar(Target),MOVEFILE_WRITE_THROUGH) then
+      raise EWriteError.Create('Восстановите исходную книгу из файла '+Backup);
+    RaiseLastOSError(ErrorCode);
+  end;
+  try
+    if ArchiveDeletionSourceIdentity(Backup)<>SourceIdentity then
+      raise EInOutError.Create('Исходная книга изменилась во время редактирования.');
+    Commit(NewSize);
+  except
+    if not MoveFileEx(PChar(Backup),PChar(Target),
+      MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+      raise EWriteError.Create('Восстановите исходную книгу из файла '+Backup);
+    raise;
+  end;
+  DeleteBookOutputStage(Backup);
+end;
+
+procedure SaveLooseBookMetadataInPlace(const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata);
+var
+  Target, Stage, SourceIdentity: string;
+  Source, Output: THandleStream;
+  Lease: IInterface;
+  NewSize: Int64;
+begin
+  if not SupportsLooseBookMetadataEdit(Original) or not Assigned(Commit) then
+    raise ENotSupportedException.Create('Редактирование исходного файла этой книги недоступно.');
+  Target:=BookOutputPath(Original.GetBookFileName);
+  Lease:=AcquireArchiveChange(Target);
+  Stage:=CreateBookOutputStage(Target);
+  try
+    SourceIdentity:=ArchiveDeletionSourceIdentity(Target);
+    Source:=OpenPrivateReplacementFile(Target,False);
+    try
+      Output:=OpenPrivateReplacementFile(Stage,False);
+      try
+        WriteBookMetadataPayload(Source,Output,Original,Edited,OldSeries,NewSeries);
+        NewSize:=Output.Size;
+        if NewSize<=0 then raise EWriteError.Create('Подготовленный файл книги пуст.');
+        if not FlushFileBuffers(Output.Handle) then RaiseLastOSError;
+      finally Output.Free; end;
+    finally Source.Free; end;
+    PublishBookMetadata(Target,Stage,SourceIdentity,NewSize,Commit);
+  finally
+    DeleteBookOutputStage(Stage);
+    Lease:=nil;
+  end;
+end;
+
+procedure SaveArchivedBookMetadataInPlace(const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata;
+  const IsCanceled: TFunc<Boolean>);
+var
+  Archive: TMHLZip;
+  Target, SourceIdentity, Member, Work, Payload, Candidate, Python, Worker, SevenZip: string;
+  Source, Output: TFileStream;
+  Log: TStringStream;
+  Lease: IInterface;
+  Report: TJSONValue;
+  NewSize: Int64;
+begin
+  if not SupportsArchivedBookMetadataEdit(Original) or not Assigned(Commit) then
+    raise ENotSupportedException.Create('Редактирование этой книги внутри архива пока недоступно.');
+  Target:=Original.GetBookFileName;
+  Python:=FindBookProcessingPython(Settings.AppPath);
+  Worker:=TPath.Combine(Settings.AppPath,'tools/bookconvert/archive_replacement.py');
+  SevenZip:=FindFullSevenZip(Settings.AppPath);
+  if (Python='') or not FileExists(Worker) or
+    (BookProcessingSaveOptionsAPI(Settings.AppPath)<BOOK_PROCESSING_METADATA_ARCHIVE_API) then
+    raise EMHLComponentRequired.Create('BookProcessing','Для записи книги в архив нужен модуль обработки книг.');
+  if SevenZip='' then
+    raise EMHLComponentRequired.Create('7-Zip','Для записи книги в архив нужен модуль 7-Zip.');
+
+  SourceIdentity:=ArchiveDeletionSourceIdentity(Target);
+  Work:=TPath.Combine(ExtractFilePath(Target),'.homelibre-metadata-'+TGUID.NewGuid.ToString);
+  if not CreateDir(BookOutputPath(Work)) then RaiseLastOSError;
+  try
+    Payload:=TPath.Combine(Work,'book'+Original.FileExt);
+    Source:=TFileStream.Create(BookOutputPath(TPath.Combine(Work,'original'+Original.FileExt)),fmCreate);
+    try
+      Archive:=TMHLZip.Create(Target,True,False,IsCanceled);
+      try
+        Archive.ExtractBookToStream(Original.FileName+Original.FileExt,Original.InsideNo,Source);
+        Member:=Archive.LastName.Replace('\','/');
+      finally Archive.Free; end;
+      Lease:=AcquireArchiveChange(Target);
+      if ArchiveDeletionSourceIdentity(Target)<>SourceIdentity then
+        raise EInOutError.Create('Исходный архив изменился во время редактирования.');
+      Output:=TFileStream.Create(BookOutputPath(Payload),fmCreate);
+      try
+        WriteBookMetadataPayload(Source,Output,Original,Edited,OldSeries,NewSeries);
+        NewSize:=Output.Size;
+        if NewSize<=0 then raise EWriteError.Create('Подготовленный файл книги пуст.');
+      finally Output.Free; end;
+    finally Source.Free; end;
+
+    var Preparation:=TPath.Combine(Work,'verified');
+    if not CreateDir(BookOutputPath(Preparation)) then RaiseLastOSError;
+    Log:=TStringStream.Create('',TEncoding.UTF8);
+    try
+      RunExternalToolToStream(Python,['-B','-X','utf8',Worker,'--archive',Target,'--member',Member,
+        '--book',Payload,'--workspace',Preparation,'--seven-zip',SevenZip],Log,IsCanceled,0,True);
+      Report:=TJSONObject.ParseJSONValue(Log.DataString);
+      try
+        if not (Report is TJSONObject) or (Report.GetValue<string>('member','')<>Member) then
+          raise EReadError.Create('Не удалось проверить подготовленный архив.');
+        Candidate:=Report.GetValue<string>('candidate','');
+        if (Candidate<>'prepared.zip') and (Candidate<>'prepared.7z') then
+          raise EReadError.Create('Обработчик вернул неверное имя подготовленного архива.');
+        Candidate:=TPath.Combine(Preparation,Candidate);
+        if not SameText(THashSHA2.GetHashStringFromFile(BookOutputPath(Candidate)),
+          Report.GetValue<string>('candidate_sha256','')) then
+          raise EReadError.Create('Подготовленный архив изменился после проверки.');
+      finally Report.Free; end;
+    finally Log.Free; end;
+    if Assigned(IsCanceled) and IsCanceled() then Abort;
+    PublishBookMetadata(BookOutputPath(Target),BookOutputPath(Candidate),SourceIdentity,NewSize,Commit);
+  finally
+    Lease:=nil;
+    try
+      if TDirectory.Exists(Work) then TDirectory.Delete(Work,True);
+    except on E: Exception do LogDiagnosticError('book-metadata-archive-cleanup',E); end;
+  end;
+end;
+
+constructor TArchivedMetadataEditWorker.Create(const Original, Edited: TBookRecord;
+  const OldSeries, NewSeries: TBookSeries; const Commit: TCommitBookMetadata);
+begin
+  inherited Create;
+  FOriginal:=Original;
+  FEdited:=Edited;
+  FOldSeries:=Copy(OldSeries);
+  FNewSeries:=Copy(NewSeries);
+  FCommit:=Commit;
+end;
+
+procedure TArchivedMetadataEditWorker.WorkFunction;
+begin
+  SetProgressHint(pbstMarquee);
+  SetComment('Подготовка архива и проверка его содержимого…');
+  try
+    SaveArchivedBookMetadataInPlace(FOriginal,FEdited,FOldSeries,FNewSeries,
+      procedure(NewSize: Int64)
+      begin
+        TThread.Synchronize(Self,
+          procedure
+          begin
+            FCommit(NewSize);
+          end);
+      end,
+      function: Boolean begin Result:=Canceled; end);
+    FSaved:=True;
+  except
+    on E: EAbort do if not Canceled then raise;
+  end;
 end;
 
 end.

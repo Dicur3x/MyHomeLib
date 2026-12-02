@@ -63,6 +63,7 @@ type
     procedure AuthorsGetText(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex; TextType: TVSTTextType; var CellText: string);
 
     procedure SeriesGetText(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex; TextType: TVSTTextType; var CellText: string);
+    function SortCancelled(Sender: TBaseVirtualTree): Boolean;
     procedure AuthorsCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
     procedure SeriesCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
 
@@ -282,10 +283,22 @@ begin
   else CellText := Data^.SeriesTitle;
 end;
 
+function TTreeController.SortCancelled(Sender: TBaseVirtualTree): Boolean;
+begin
+  Inc(FCompareCount);
+  Result := Assigned(FCancelCheck) and ((FCompareCount and 4095) = 0) and FCancelCheck();
+  if Result then Sender.CancelOperation;
+end;
+
 procedure TTreeController.AuthorsCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode;
   Column: TColumnIndex; var Result: Integer);
 var A, B: PAuthorData;
 begin
+  if SortCancelled(Sender) then
+  begin
+    Result := 0;
+    Exit;
+  end;
   A := Sender.GetNodeData(Node1);
   B := Sender.GetNodeData(Node2);
   Result := 0;
@@ -299,6 +312,11 @@ procedure TTreeController.SeriesCompare(Sender: TBaseVirtualTree; Node1, Node2: 
   Column: TColumnIndex; var Result: Integer);
 var A, B: PSeriesData;
 begin
+  if SortCancelled(Sender) then
+  begin
+    Result := 0;
+    Exit;
+  end;
   A := Sender.GetNodeData(Node1);
   B := Sender.GetNodeData(Node2);
   Result := 0;
@@ -688,8 +706,11 @@ var
     end;
   end;
 begin
-  Inc(FCompareCount);
-  if Assigned(FCancelCheck) and ((FCompareCount and 4095)=0) and FCancelCheck() then Abort;
+  if SortCancelled(Sender) then
+  begin
+    Result := 0;
+    Exit;
+  end;
   Data1 := Sender.GetNodeData(Node1);
   Data2 := Sender.GetNodeData(Node2);
   Number1 := Data1^.SeqNumber;

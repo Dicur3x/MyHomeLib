@@ -4156,6 +4156,7 @@ begin
     Updated:=Current;
     Updated.PublisherSeriesKnown:=False;
     if Original.Title<>Edited.Title then Updated.Title:=Edited.Title;
+    if Original.Size<>Edited.Size then Updated.Size:=Edited.Size;
     if Original.Lang<>Edited.Lang then Updated.Lang:=Edited.Lang;
     if Original.KeyWords<>Edited.KeyWords then Updated.KeyWords:=Edited.KeyWords;
     if Original.Annotation<>Edited.Annotation then Updated.Annotation:=Edited.Annotation;

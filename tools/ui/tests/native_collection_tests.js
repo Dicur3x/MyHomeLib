@@ -242,7 +242,7 @@ const requiredViews = {
   "filter-captions": ["PASS caption font measurements", "PASS annotation caption expanded dark=1 dpi=192"],
   "deleted-filter": ["PASS fresh search and tree-mode changes never load the whole catalog", "PASS search and group count/rows hide six deleted books", "PASS deletion toggle uses only the applied snapshot", "PASS legacy presets inherit the shared mode after reopen"],
   "cache-presets": ["PASS cache folder presets"],
-  "publisher-search": ["PASS publisher queries preserve Unicode case", "PASS publisher input waits for Apply", "PASS publisher presets preserve typed expressions", "PASS publisher browser counts visible books", "PASS expanded annotation remains visible"],
+  "publisher-search": ["PASS publisher queries preserve Unicode case", "PASS publisher input waits for Apply", "PASS publisher presets preserve typed expressions", "PASS publishers tab filters and sorts counts", "PASS 30000 publishers sorted twice", "PASS expanded annotation remains visible"],
   "author-favorites": ["PASS favorite authors baseline", "PASS favorite authors persistence", "PASS favorite authors isolated durable profile",
     "PASS personal author v1 migration stale writers refresh independence portable roundtrip import decisions and independent resets"],
   "ordinary-book-export-identity": ["PASS ordinary Main export identity matching", "PASS ordinary Main export identity replaced-before-worker"],
@@ -370,7 +370,7 @@ function requiredPasses(executable, mode) {
     'PASS local INPX wizard finds nested archives and imports version.inf'];
   if (mode==='export-progress-colors') return ['PASS export progress draws readable theme text'];
   if (mode==='selector-counts') return ['PASS author and series book counts sort numerically'];
-  if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data', 'PASS FB2 metadata copy writes edited fields', 'PASS EPUB metadata copy preserves the identifier'];
+  if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data', 'PASS FB2 metadata copy writes edited fields', 'PASS in-place FB2 writes the original file', 'PASS in-place ZIP metadata keeps the neighboring entry', 'PASS in-place solid 7z keeps the neighboring entry', 'PASS EPUB metadata copy preserves the identifier', 'PASS in-place EPUB keeps the resources in the original file'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];
   if (mode === 'reading-progress-column') return ['PASS reading progress from catalogue and group sorts numerically and restores optional column', ...[96,144,192].map(dpi => `PASS compact reading progress fits 100% and reloads at DPI ${dpi}`)];
   if (mode==='flibrary-source-preparation' || mode==='packed-pdf-preparation' || mode==='packed-usr-zip') return requiredViews[mode];
@@ -575,6 +575,17 @@ function run(executable, mode, subcase = "") {
   if (!absolute.startsWith(expectedRoot) || !path.basename(absolute).startsWith("HomeLibRu-native-")) throw new Error("Unsafe temporary path.");
   try {
     stage(folder, executable, mode);
+    if (mode === 'catalog-metadata-editor') {
+      for (const name of ['python', '7zip']) {
+        fs.cpSync(path.join(runtime, 'tools', name), path.join(folder, 'tools', name), {recursive: true});
+      }
+      const target = path.join(folder, 'tools/bookconvert');
+      fs.mkdirSync(target, {recursive: true});
+      for (const name of ['archive_replacement.py', 'pack_collection.py']) {
+        fs.copyFileSync(path.resolve(__dirname, '../../collectionpack', name), path.join(target, name));
+      }
+      fs.copyFileSync(path.resolve(__dirname, '../../bookconvert/SAVE_OPTIONS_API.txt'), path.join(target, 'SAVE_OPTIONS_API.txt'));
+    }
     if (mode === 'reader-session-context') {
       const seven = path.join(runtime, 'tools/7zip/7za.exe');
       if (machine(seven) !== architecture) throw Error('Reader archive test requires matching 7-Zip.');

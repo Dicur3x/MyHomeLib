@@ -1,62 +1,4 @@
-﻿// Publisher search, browser and aligned annotation regression.
-
-type
-  TPublisherBrowseDriver = class
-    Started: UInt64;
-    CancelOnly, Finished: Boolean;
-    Error: string;
-    procedure Tick(Sender: TObject);
-  end;
-
-procedure TPublisherBrowseDriver.Tick(Sender: TObject);
-var
-  Dialog: TForm;
-  List: TListView;
-  Filter: TEdit;
-  Choose: TButton;
-begin
-  Dialog := nil;
-  for var I := 0 to Screen.FormCount - 1 do
-    if Screen.Forms[I].Name = 'PublisherBrowse' then
-      Dialog := Screen.Forms[I];
-  if not Assigned(Dialog) or not Dialog.Visible then Exit;
-  try
-    List := Dialog.FindComponent('PublisherBrowseList') as TListView;
-    Filter := Dialog.FindComponent('PublisherBrowseFilter') as TEdit;
-    Choose := Dialog.FindComponent('PublisherBrowseChoose') as TButton;
-    if GetTickCount64 - Started > 10000 then
-      raise Exception.Create('Publisher browser did not load: ' +
-        TLabel(Dialog.FindComponent('PublisherBrowseStatus')).Caption);
-    Require(Filter.Text = '', 'Publisher browser search was prefilled');
-    if List.Items.Count = 0 then Exit;
-    Filter.Text := 'еЖиК';
-    Require(List.Items.Count = 2, 'Publisher browser must group spelling variants, hide deleted-only matches and retain the prefix match');
-    var Found := False;
-    for var I := 0 to List.Items.Count - 1 do
-    begin
-      var Item := List.Items[I];
-      if Item.Caption.Contains(' — ') then Continue;
-      Require(Item.SubItems.Count > 0, 'Publisher browser omitted the book count');
-      Require(Item.SubItems[0] = '2', 'Publisher browser did not count both variant spellings');
-      Item.Selected := True;
-      Found := True;
-      Break;
-    end;
-    Require(Found, 'Publisher browser omitted the grouped publisher');
-    Require(Choose.Enabled, 'Ready publisher browser cannot open the selected publisher');
-    if CancelOnly then Dialog.ModalResult := mrCancel
-    else Choose.Click;
-    Finished := True;
-    TTimer(Sender).Enabled := False;
-  except
-    on E: Exception do
-    begin
-      Error := E.Message;
-      Dialog.ModalResult := mrCancel;
-      TTimer(Sender).Enabled := False;
-    end;
-  end;
-end;
+﻿// Publisher search, tab and aligned annotation regression.
 
 procedure TestPublisherSearch(const One: IBookCollection; OneID: Integer);
 var
@@ -125,25 +67,111 @@ var
     finally Wanted.Free; Actual.Free; end;
   end;
 
-  procedure RunPublisherBrowse(CancelOnly: Boolean);
-  var
-    Driver: TPublisherBrowseDriver;
-    Timer: TTimer;
+  procedure SortByCount(List: TVirtualStringTree);
+  var Hit: TVTHeaderHitInfo;
   begin
-    Menu := frmMain.FindComponent('miBrowsePublishers') as TMenuItem;
-    Require(Assigned(Menu) and Assigned(Menu.OnClick), 'Collection menu lacks publisher browsing');
-    Driver := TPublisherBrowseDriver.Create;
-    Timer := TTimer.Create(nil);
+    Hit:=Default(TVTHeaderHitInfo); Hit.Button:=mbLeft; Hit.Column:=1;
+    List.OnHeaderClick(List.Header,Hit);
+  end;
+
+  procedure CheckPublishersTab;
+  var View: TPublisherSeriesView; List: TVirtualStringTree;
+    Deadline: UInt64;
+  begin
+    View := nil;
+    for var I := 0 to frmMain.pgControl.PageCount-1 do
+      if frmMain.pgControl.Pages[I].Tag = PAGE_PUBLISHERS then
+        View := frmMain.pgControl.Pages[I].Owner as TPublisherSeriesView;
+    Require(Assigned(View) and (View.Tab.Caption = 'Издательства') and
+      (frmMain.pgControl.Pages[View.Tab.PageIndex-1].Tag = PAGE_PUBLISHER_SERIES),
+      'Publishers tab is missing beside publisher series');
+    List := View.PublisherList.List;
+    frmMain.pgControl.ActivePage := View.Tab;
+    frmMain.pgControlChange(nil);
+    Deadline := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      Sleep(10);
+    until View.PublisherList.Ready or (GetTickCount64 >= Deadline);
+    Require(View.PublisherList.Ready, 'Publisher list did not load');
+    View.Search.Text := 'еЖиК';
+    Require(List.RootNodeCount = 2, 'Publisher filter did not group name variants or hid the wrong deleted rows');
+    SortByCount(List);
+    Require(List.Text[List.GetFirst,1] = '2', 'Descending book count is incorrect');
+    List.FocusedNode := List.GetFirst;
+    Deadline := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      Sleep(10);
+    until (View.Books.TotalCount = 2) or (GetTickCount64 >= Deadline);
+    ExpectTitles(View.Books, ['Publisher Cyrillic FB2', 'Publisher Cyrillic EPUB']);
+    SortByCount(List);
+    Require(List.Text[List.GetFirst,1] = '1', 'Ascending book count is incorrect');
+    Require(Assigned(List.FocusedNode) and (List.FocusedNode.Index = 1), 'Sorting lost the selected publisher');
+    List.FocusedNode := List.GetFirst;
+    Deadline := GetTickCount64 + 10000;
+    repeat
+      Application.ProcessMessages;
+      Sleep(10);
+    until (View.Books.TotalCount = 1) or (GetTickCount64 >= Deadline);
+    ExpectTitles(View.Books, ['Publisher prefix TXT']);
+    ShowPage(PAGE_SEARCH);
+    Require(Edit.Text = 'Unapplied publisher text', 'Publisher navigation overwrote the current search draft');
+    ExpectTitles(frmMain.tvBooksSR, []);
+    frmMain.pgControl.ActivePage := View.Tab;
+    frmMain.pgControlChange(nil);
+    ExpectTitles(View.Books, ['Publisher prefix TXT']);
+    ShowPage(PAGE_SEARCH);
+  end;
+
+  procedure CheckLargePublisherSort;
+  var View: TPublisherSeriesView; DB: TSQLiteDatabase; List: TVirtualStringTree;
+    FileName: string; Deadline, Started: UInt64;
+  begin
+    FileName := Settings.AppPath + 'publishers-scale.sqlite';
+    DB := TSQLiteDatabase.Create(FileName);
     try
-      Driver.CancelOnly := CancelOnly;
-      Driver.Started := GetTickCount64;
-      Timer.Interval := 50;
-      Timer.OnTimer := Driver.Tick;
-      Menu.Click;
-      Require(Driver.Finished, 'Publisher browser failed: ' + Driver.Error);
+      DB.ExecSQL('CREATE TABLE Books (Publisher TEXT, IsDeleted INTEGER, IsLocal INTEGER)');
+      DB.ExecSQL('WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000) '+
+        'INSERT INTO Books SELECT printf(''Publisher %05d'', i), 0, 1 FROM n');
+      DB.ExecSQL('INSERT INTO Books VALUES (''Publisher 30000'', 0, 1)');
+      Require(DB.QuerySingleInt('SELECT COUNT(DISTINCT Publisher) FROM Books')=30000,
+        'Publisher scale fixture was incomplete before displaying it');
+    finally DB.Free; end;
+    View := nil;
+    for var Index := 0 to frmMain.pgControl.PageCount-1 do
+      if frmMain.pgControl.Pages[Index].Tag = PAGE_PUBLISHERS then
+        View := frmMain.pgControl.Pages[Index].Owner as TPublisherSeriesView;
+    Require(Assigned(View),'Publisher scale test could not find the production tab');
+    var PreviousPage := frmMain.pgControl.ActivePage;
+    try
+      frmMain.pgControl.ActivePage := View.Tab;
+      View.PublisherList.Invalidate;
+      View.Search.Clear;
+      List := View.PublisherList.List;
+      View.PublisherList.Load(FileName, True, False);
+      Deadline := GetTickCount64 + 20000;
+      repeat
+        Application.ProcessMessages;
+        Sleep(10);
+      until View.PublisherList.Ready or (GetTickCount64 >= Deadline);
+      Require(View.PublisherList.Ready and (List.RootNodeCount = 30000),
+        Format('Large publisher list: loaded=%s, count=%d, status=%s',
+          [BoolToStr(View.PublisherList.Ready,True),List.RootNodeCount,
+           TLabel(View.PublisherList.FindComponent('PublisherListStatus')).Caption]));
+      Started := GetTickCount64;
+      SortByCount(List);
+      Require((List.Text[List.GetFirst,0] = 'Publisher 30000') and (List.Text[List.GetFirst,1] = '2'),
+        'Sorting the large list omitted the publisher with the most books');
+      SortByCount(List);
+      Require(List.Text[List.GetLast,0] = 'Publisher 30000',
+        'Reversing the large publisher sort gave the wrong results');
+      Require(GetTickCount64 - Started < 1500, 'Sorting 30000 publishers blocked the window');
+      Writeln('PASS 30000 publishers sorted twice in ', GetTickCount64 - Started, ' ms');
     finally
-      Timer.Free;
-      Driver.Free;
+      frmMain.pgControl.ActivePage := PreviousPage;
+      View.PublisherList.Invalidate;
+      TFile.Delete(FileName);
     end;
   end;
 
@@ -262,26 +290,12 @@ begin
   frmMain.DoClearFilter(False);
   if not Settings.HideDeletedBooks then frmMain.HideDeletedBooksExecute(nil);
   Edit.Text := 'Unapplied publisher text';
-  RunPublisherBrowse(True);
-  Require(Edit.Text = 'Unapplied publisher text', 'Cancel changed the current search');
-  ExpectTitles(frmMain.tvBooksSR, []);
-  frmMain.edFTitle.Text := 'FB2';
-  RunPublisherBrowse(False);
-  ExpectTitles(frmMain.tvBooksSR, ['Publisher Cyrillic FB2']);
-  frmMain.edFTitle.Text := '';
-  frmMain.DoApplyFilter(nil);
-  ExpectTitles(frmMain.tvBooksSR, ['Publisher Cyrillic FB2', 'Publisher Cyrillic EPUB']);
-  frmMain.cbPresetName.Text := 'Выбранное издательство';
-  frmMain.SaveSearchPreset(nil);
-  frmMain.DoClearFilter(False);
-  frmMain.cbPresetName.Text := 'Выбранное издательство';
-  frmMain.cbPresetNameSelect(nil);
-  frmMain.DoApplyFilter(nil);
-  ExpectTitles(frmMain.tvBooksSR, ['Publisher Cyrillic FB2', 'Publisher Cyrillic EPUB']);
+  CheckPublishersTab;
+  CheckLargePublisherSort;
   Edit.Text := 'еЖиК pReSs';
   frmMain.DoApplyFilter(nil);
   ExpectTitles(frmMain.tvBooksSR, ['Publisher Cyrillic FB2', 'Publisher Cyrillic EPUB', 'Publisher prefix TXT']);
-  Writeln('PASS publisher browser counts visible books, applies the exact publisher and preserves other search conditions');
+  Writeln('PASS publishers tab filters and sorts counts, lists exact books and preserves the existing search');
 
   Menu := TMenuItem(frmMain.FindComponent('miColumnPublisher'));
   Require(Assigned(Menu) and (Menu.Tag = COL_PUBLISHER) and Assigned(Menu.OnClick),

@@ -84,7 +84,7 @@ type
   private
     FCollection: IBookCollection;
     FToolGuide: TContextToolGuide;
-    FSaveFileCopy: TButton;
+    FSaveSourceFile: TButton;
     FOriginal, FBookRecord: TBookRecord;
     FCycles: TBookSeries;
     FChanged, FSavedChanges, FCyclesChanged, FPublisherSeriesChanged: Boolean;
@@ -92,7 +92,7 @@ type
     FOnHelp: TOnHelpEvent;
     FOnGetBook: TGetBookEvent;
     FOnReadBook: TBookEvent;
-    FOnUpdateBook: TSaveCatalogMetadata;
+    FOnUpdateBook, FOnUpdateBookFile: TSaveCatalogMetadata;
     FOnSelectBook: TSelectBookEvent;
 
     procedure PrepareForm;
@@ -100,7 +100,7 @@ type
     function ReadSeries(Grid: TStringGrid; out Series: TBookSeries): Boolean;
     function ReadBookEdits(out Book: TBookRecord; out Cycles: TBookSeries): Boolean;
     function SaveData: Boolean;
-    procedure SaveMetadataCopyClick(Sender: TObject);
+    procedure SaveSourceMetadataClick(Sender: TObject);
     procedure DoNextBook(const MoveForward: Boolean);
 
   protected
@@ -114,6 +114,7 @@ type
     property OnGetBook: TGetBookEvent read FOnGetBook write FOnGetBook;
     property OnSelectBook: TSelectBookEvent read FOnSelectBook write FOnSelectBook;
     property OnUpdateBook: TSaveCatalogMetadata read FOnUpdateBook write FOnUpdateBook;
+    property OnUpdateBookFile: TSaveCatalogMetadata read FOnUpdateBookFile write FOnUpdateBookFile;
     property SavedChanges: Boolean read FSavedChanges;
   end;
 
@@ -171,16 +172,16 @@ begin
   FToolGuide.HelpButton.Anchors:=[akLeft,akTop];
   FToolGuide.HelpButton.SetBounds(btnNextBook.Left+btnNextBook.Width+MulDiv(10,CurrentPPI,96),
     btnNextBook.Top,MulDiv(28,CurrentPPI,96),btnNextBook.Height);
-  FSaveFileCopy := TButton.Create(Self);
-  FSaveFileCopy.Name := 'SaveBookMetadataFileCopy';
-  FSaveFileCopy.Parent := pnButtons;
-  FSaveFileCopy.Caption := 'Сохранить копию…';
-  FSaveFileCopy.Hint := 'Записать правки в новый файл книги.';
-  FSaveFileCopy.ShowHint := True;
-  FSaveFileCopy.Visible := False;
-  FSaveFileCopy.SetBounds(FToolGuide.HelpButton.Left+FToolGuide.HelpButton.Width+MulDiv(12,CurrentPPI,96),
+  FSaveSourceFile := TButton.Create(Self);
+  FSaveSourceFile.Name := 'SaveBookMetadataSourceFile';
+  FSaveSourceFile.Parent := pnButtons;
+  FSaveSourceFile.Caption := 'Сохранить в файл';
+  FSaveSourceFile.Hint := 'Записать правки в исходную книгу и обновить каталог.';
+  FSaveSourceFile.ShowHint := True;
+  FSaveSourceFile.Visible := False;
+  FSaveSourceFile.SetBounds(FToolGuide.HelpButton.Left+FToolGuide.HelpButton.Width+MulDiv(12,CurrentPPI,96),
     btnNextBook.Top,MulDiv(158,CurrentPPI,96),btnNextBook.Height);
-  FSaveFileCopy.OnClick := SaveMetadataCopyClick;
+  FSaveSourceFile.OnClick := SaveSourceMetadataClick;
 end;
 
 procedure TfrmEditBookInfo.FormShow(Sender: TObject);
@@ -199,7 +200,8 @@ begin
   Assert(Assigned(FOnGetBook));
   FOnGetBook(FBookRecord);
   FOriginal:=FBookRecord;
-  FSaveFileCopy.Visible := SupportsBookMetadataCopy(FOriginal);
+  FSaveSourceFile.Visible := Assigned(FOnUpdateBookFile) and
+    (SupportsLooseBookMetadataEdit(FOriginal) or SupportsArchivedBookMetadataEdit(FOriginal));
 
   lvAuthors.Items.Clear;
   for Author in FBookRecord.Authors do
@@ -458,50 +460,30 @@ begin
   Result := True;
 end;
 
-procedure TfrmEditBookInfo.SaveMetadataCopyClick(Sender: TObject);
+procedure TfrmEditBookInfo.SaveSourceMetadataClick(Sender: TObject);
 var
   Book: TBookRecord;
   Cycles: TBookSeries;
-  Dialog: TSaveDialog;
-  Cursor: TCursor;
-  Overwrite: Boolean;
-  Extension: string;
+  SavedCursor: TCursor;
 begin
-  if not SupportsBookMetadataCopy(FOriginal) or not ReadBookEdits(Book,Cycles) then Exit;
-  Dialog := TSaveDialog.Create(Self);
+  if not Assigned(FOnUpdateBookFile) or not ReadBookEdits(Book,Cycles) then Exit;
+  SavedCursor:=Screen.Cursor;
+  Screen.Cursor:=crHourGlass;
   try
-    Dialog.Title := 'Сохранить копию книги с правками';
-    Extension := LowerCase(FOriginal.FileExt);
-    Dialog.DefaultExt := Extension.TrimLeft(['.']);
-    if Extension='.epub' then Dialog.Filter := 'EPUB (*.epub)|*.epub'
-    else Dialog.Filter := 'FictionBook (*.fb2)|*.fb2';
-    Dialog.FileName := BookOutputName(ExtractFileName(FOriginal.FileName)+' — копия',Extension,FOriginal.BookKey.BookID)+Extension;
-    Dialog.Options := [ofPathMustExist,ofNoReadOnlyReturn,ofEnableSizing];
-    if not Dialog.Execute then Exit;
-    if SameBookOutputFile(Dialog.FileName,FOriginal.GetBookFileName) then
-    begin
-      MessageDlg('Выберите другое имя для копии книги.',mtWarning,[mbOk],0);
-      Exit;
-    end;
-    Overwrite := BookOutputExists(Dialog.FileName);
-    if Overwrite and
-      (MessageDlg('Этот файл уже существует. Заменить его копией книги?',mtConfirmation,[mbYes,mbNo],0)<>mrYes)
-      then Exit;
-    Cursor := Screen.Cursor;
-    Screen.Cursor := crHourGlass;
     try
-      try
-        SaveBookMetadataCopy(FOriginal,Book,FCycles,Cycles,Dialog.FileName,Overwrite);
-      except
-        on E: Exception do
-        begin
-          MessageDlg(BookSaveErrorMessage(E),mtError,[mbOk],0);
-          Exit;
-        end;
+      FOnUpdateBookFile(FOriginal,Book,Cycles,not SameSeries(Cycles,FCycles));
+    except
+      on E: Exception do
+      begin
+        MessageDlg('Не удалось сохранить сведения в исходный файл.'+sLineBreak+
+          BookSaveErrorMessage(E),mtError,[mbOk],0);
+        Exit;
       end;
-    finally Screen.Cursor := Cursor; end;
-    MessageDlg('Копия сохранена.'+sLineBreak+Dialog.FileName,mtInformation,[mbOk],0);
-  finally Dialog.Free; end;
+    end;
+  finally Screen.Cursor:=SavedCursor; end;
+  FSavedChanges:=True;
+  FChanged:=False;
+  ModalResult:=mrOk;
 end;
 
 procedure TfrmEditBookInfo.DoNextBook(const MoveForward: Boolean);

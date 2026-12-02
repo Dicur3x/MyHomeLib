@@ -11,8 +11,13 @@ import itertools
 import io
 import os
 import struct
+import sys
 import tempfile
 import zipfile
+
+if __name__ == '__main__':
+    # The embedded Python path does not include the script directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from pack_collection import (BLOCK, Canceled, MAX_BOOK, PackingError, SevenZip,
                              book_signature, canonical, copy_exact, digest_file,

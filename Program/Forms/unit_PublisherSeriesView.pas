@@ -5,7 +5,7 @@ interface
 uses
   Winapi.Windows, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls,
   VirtualTrees, BookTreeView, BookInfoPanel, MHLSimplePanel, MHLSplitter,
-  unit_ColorTabs;
+  unit_ColorTabs, unit_PublisherList;
 
 type
   TPublisherSeriesView = class(TComponent)
@@ -13,6 +13,7 @@ type
     Tab: unit_ColorTabs.TTabSheet;
     Sidebar: TMHLSimplePanel;
     SeriesTree: TVirtualStringTree;
+    PublisherList: TPublisherList;
     Books: TBookTree;
     Info: TInfoPanel;
     InfoSplitter: TMHLSplitter;
@@ -25,14 +26,14 @@ type
     SearchTimer: TTimer;
     constructor CreateView(AOwner: TComponent; Pages: TPageControl;
       SeriesTemplate: TVirtualStringTree; BooksTemplate: TBookTree;
-      const ViewTag: Integer);
+      const ViewTag: Integer; ListPublishers: Boolean = False);
   end;
 
 implementation
 
 constructor TPublisherSeriesView.CreateView(AOwner: TComponent;
   Pages: TPageControl; SeriesTemplate: TVirtualStringTree;
-  BooksTemplate: TBookTree; const ViewTag: Integer);
+  BooksTemplate: TBookTree; const ViewTag: Integer; ListPublishers: Boolean);
 var
   SearchPanel, BooksPanel, TitlePanel: TMHLSimplePanel;
   Splitter: TMHLSplitter;
@@ -46,7 +47,8 @@ begin
   inherited Create(AOwner);
   Tab := unit_ColorTabs.TTabSheet.Create(Self);
   Tab.PageControl := Pages;
-  Tab.Caption := 'Книжные серии';
+  if ListPublishers then Tab.Caption := 'Издательства'
+  else Tab.Caption := 'Книжные серии';
   Tab.Tag := ViewTag;
 
   Sidebar := TMHLSimplePanel.Create(Self);
@@ -74,28 +76,38 @@ begin
   Search.Align := alClient;
   Search.Hint := 'Название издательской серии';
   Search.ShowHint := True;
-  IndexButton := TButton.Create(Self);
-  IndexButton.Parent := Sidebar;
-  IndexButton.Align := alBottom;
-  IndexButton.Height := Scale(30);
-  IndexButton.Caption := 'Заполнить из FB2...';
-  IndexButton.Hint := 'Заполнить издательства и издательские серии из описаний FB2. Ранее проверенные файлы используются из кэша.';
-  IndexButton.ShowHint := True;
-  FullScan := TCheckBox.Create(Self);
-  FullScan.Parent := Sidebar;
-  FullScan.Align := alBottom;
-  FullScan.Height := Scale(26);
-  FullScan.Caption := 'Полная проверка';
-  FullScan.Hint := 'Включая ранее проверенные и неизменившиеся файлы';
-  FullScan.ShowHint := True;
-  SeriesTree := TVirtualStringTree.Create(Self);
-  SeriesTree.Parent := Sidebar;
-  SeriesTree.Align := alClient;
-  SeriesTree.TreeOptions.Assign(SeriesTemplate.TreeOptions);
-  SeriesTree.Header.Assign(SeriesTemplate.Header);
-  SeriesTree.DefaultNodeHeight := SeriesTemplate.DefaultNodeHeight;
-  SeriesTree.ChangeDelay := SeriesTemplate.ChangeDelay;
-  SeriesTree.Font.Assign(SeriesTemplate.Font);
+  if ListPublishers then
+  begin
+    Tab.Name := 'tsPublishers';
+    Search.Name := 'PublisherFilter';
+    Search.Hint := 'Название издательства';
+    PublisherList := TPublisherList.CreateIn(Self, Sidebar, Search);
+  end
+  else
+  begin
+    IndexButton := TButton.Create(Self);
+    IndexButton.Parent := Sidebar;
+    IndexButton.Align := alBottom;
+    IndexButton.Height := Scale(30);
+    IndexButton.Caption := 'Заполнить из FB2...';
+    IndexButton.Hint := 'Заполнить издательства и издательские серии из описаний FB2. Ранее проверенные файлы используются из кэша.';
+    IndexButton.ShowHint := True;
+    FullScan := TCheckBox.Create(Self);
+    FullScan.Parent := Sidebar;
+    FullScan.Align := alBottom;
+    FullScan.Height := Scale(26);
+    FullScan.Caption := 'Полная проверка';
+    FullScan.Hint := 'Включая ранее проверенные и неизменившиеся файлы';
+    FullScan.ShowHint := True;
+    SeriesTree := TVirtualStringTree.Create(Self);
+    SeriesTree.Parent := Sidebar;
+    SeriesTree.Align := alClient;
+    SeriesTree.TreeOptions.Assign(SeriesTemplate.TreeOptions);
+    SeriesTree.Header.Assign(SeriesTemplate.Header);
+    SeriesTree.DefaultNodeHeight := SeriesTemplate.DefaultNodeHeight;
+    SeriesTree.ChangeDelay := SeriesTemplate.ChangeDelay;
+    SeriesTree.Font.Assign(SeriesTemplate.Font);
+  end;
 
   Splitter := TMHLSplitter.Create(Self);
   Splitter.Parent := Tab;
@@ -152,6 +164,7 @@ begin
   Books.Parent := BooksPanel;
   Books.Align := alClient;
   Books.Tag := ViewTag;
+  if ListPublishers then Books.Name := 'PublisherBooks';
   Books.TreeOptions.Assign(BooksTemplate.TreeOptions);
   Books.Header.Assign(BooksTemplate.Header);
   Books.DefaultNodeHeight := BooksTemplate.DefaultNodeHeight;

@@ -1109,13 +1109,14 @@ begin
   slHelper := TIniStringList.Create;
   try
     slHelper.DelimitedText := iniFile.ReadString(INTERFACE_SECTION, 'Splitters', '250;250;250;250;250');
-    SetLength(FSplitters, 6);
+    SetLength(FSplitters, 7);
     for i := 0 to High(FSplitters) do FSplitters[i] := 250;
     for i := 0 to Min(slHelper.Count, Length(FSplitters)) - 1 do
       FSplitters[i] := StrToIntDef(slHelper[i], 250);
 
     slHelper.DelimitedText := iniFile.ReadString(INTERFACE_SECTION, 'TreeModes', '0;1;0;1;0;1');
-    SetLength(FTreeModes, 7);
+    SetLength(FTreeModes, PAGE_PUBLISHERS + 1);
+    FTreeModes[PAGE_PUBLISHERS] := tmFlat;
     FTreeModes[6] := tmFlat;
     for i := 0 to Min(slHelper.Count, Length(FTreeModes)) - 1 do
       case StrToIntDef(slHelper[i], 0) of
