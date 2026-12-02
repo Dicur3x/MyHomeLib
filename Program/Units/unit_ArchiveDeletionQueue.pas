@@ -17,6 +17,7 @@ type
     // Captured catalogue identity. Only the owning UI thread may interpret or
     // commit it; the filesystem worker never touches a database connection.
     CatalogueBinding: string;
+    AdditionalRecords: Integer;
     WholeSource, AllowSevenZipRepack: Boolean;
     Companions: TArray<TArchiveDeletionCompanion>;
   end;

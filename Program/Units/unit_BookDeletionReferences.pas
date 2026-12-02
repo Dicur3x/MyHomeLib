@@ -7,7 +7,8 @@ uses unit_Interfaces, unit_ArchiveDeletionQueue, unit_Globals, System.SysUtils;
 procedure CheckArchiveDeletionReferences(const User: ISystemData;
   var Tasks: TArray<TArchiveDeletionTask>; const Cancelled: TFunc<Boolean>;
   const Progress: TProc<Int64>;
-  const OnConflict: TProc<TArchiveDeletionTask,string> = nil);
+  const OnConflict: TProc<TArchiveDeletionTask,string> = nil;
+  IncludeMatchingRecords: Boolean = False);
 procedure CheckLooseDuplicateReferences(const User: ISystemData; CollectionID: Integer;
   const Removed: TArray<TBookRecord>; const Cancelled: TFunc<Boolean>);
 procedure CheckLinkedLooseReferences(const User: ISystemData; const Removed: TArray<TBookRecord>;
@@ -26,7 +27,8 @@ type
     Conflict: string;
     SelectedIDs: TDictionary<Integer,Byte>;
     SelectedCopies: TDictionary<string,Byte>;
-    RemovedNames, RetainedNames: TDictionary<string,Byte>;
+    RemovedNames, RetainedNames, ExactRemovedNames: TDictionary<string,Byte>;
+    MatchingRecords: TList<TBookRecord>;
     constructor Create(const Value: TArchiveDeletionTask);
     destructor Destroy; override;
     function IsSelected(CollectionID, BookID: Integer; IsCopy: Boolean; const SourceKey: string): Boolean;
@@ -42,6 +44,7 @@ begin
   Task:=Value; Binding:=TBookDeletionBinding.Parse(Value.CatalogueBinding);
   SelectedIDs:=TDictionary<Integer,Byte>.Create;
   RemovedNames:=TDictionary<string,Byte>.Create;
+  ExactRemovedNames:=TDictionary<string,Byte>.Create;
   if Binding.RemovesCopies then
   begin
     SelectedCopies:=TDictionary<string,Byte>.Create;
@@ -51,11 +54,16 @@ begin
     for var Book in Binding.ExpectedBooks do SelectedIDs.Add(Book.BookKey.BookID,0);
   // Refuse even a case-insensitive conflict. The ordinary reader can use a
   // case-insensitive filename or basename when a source supplied one.
-  for var Name in Task.Members do RemovedNames.AddOrSetValue(LowerCase(NormalName(Name)),0);
+  for var Name in Task.Members do
+  begin
+    RemovedNames.AddOrSetValue(LowerCase(NormalName(Name)),0);
+    ExactRemovedNames.AddOrSetValue(NormalName(Name),0);
+  end;
 end;
 
 destructor TCheckedArchive.Destroy;
 begin
+  MatchingRecords.Free; ExactRemovedNames.Free;
   RetainedNames.Free; RemovedNames.Free; SelectedCopies.Free; SelectedIDs.Free;
   inherited;
 end;
@@ -230,7 +238,7 @@ end;
 
 procedure CheckArchiveDeletionReferences(const User:ISystemData;
   var Tasks:TArray<TArchiveDeletionTask>; const Cancelled:TFunc<Boolean>; const Progress:TProc<Int64>;
-  const OnConflict:TProc<TArchiveDeletionTask,string>);
+  const OnConflict:TProc<TArchiveDeletionTask,string>; IncludeMatchingRecords:Boolean);
 var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,string>;
   ImageOwners:TDictionary<string,string>; LooseNames:TDictionary<string,Byte>;
   Collections:ICollectionInfoIterator; Info:TCollectionInfo; InventoryChars, CheckedRows:Int64;
@@ -262,6 +270,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
   var Query:TSQLiteQuery; Book:TBookRecord; Path,Key,LastFolder,LastRoot,LastKey,CopyKey,Member:string;
     Format:TBookFormat; Target:TCheckedArchive;
     CachedFolder,MatchesCachedFolder,LastWasLink,IsLink,WholeSource,Descriptor:Boolean;
+    BookID: Integer;
   begin
     Book:=Default(TBookRecord);
     CachedFolder:=False; LastWasLink:=False; LastKey:='';
@@ -316,8 +325,9 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
         end;
         if Targets.TryGetValue(Key,Target) and (Target.Conflict='') then
         begin
+          BookID:=Query.FieldAsInt(0);
           if HasRoot then CopyKey:=Query.FieldAsString(6);
-          if not IsLink and Target.IsSelected(CID,Query.FieldAsInt(0),HasRoot,CopyKey) then
+          if not IsLink and Target.IsSelected(CID,BookID,HasRoot,CopyKey) then
           begin
             Query.Next;
             Continue;
@@ -335,9 +345,28 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           if WholeSource or Target.Task.WholeSource or Descriptor or
             not Target.RetainedNames.ContainsKey(NormalName(Member)) then
           begin
-            Target.Conflict:='Файл используется другой записью или точный путь к нему не удалось проверить.';
-            if not Assigned(OnConflict) then
-              raise EInOutError.Create(ExtractFileName(Target.Task.Archive)+' — '+Target.Conflict);
+            // Only a primary row with an exact member name can be added to
+            // this catalogue's receipt. Keep fallback names and other
+            // collections protected, as well as cards with another file.
+            if IncludeMatchingRecords and Target.Binding.RemoveRecords and
+              (CID=Target.Binding.CollectionID) and isLocalCollection(Info.CollectionType) and
+              not (HasRoot or IsLink or WholeSource or Target.Task.WholeSource or Descriptor) and
+              Target.ExactRemovedNames.ContainsKey(NormalName(Member)) and (Query.FieldAsInt(6)=0) then
+            begin
+              if not Assigned(Target.MatchingRecords) then Target.MatchingRecords:=TList<TBookRecord>.Create;
+              Book.BookKey:=CreateBookKey(BookID,CID);
+              Book.InsideNo:=Query.FieldAsInt(5);
+              Target.MatchingRecords.Add(Book);
+            end
+            else
+            begin
+              if Target.ExactRemovedNames.ContainsKey(NormalName(Member)) and (CID<>Target.Binding.CollectionID) then
+                Target.Conflict:='На этот файл указывает запись в коллекции «'+Info.DisplayName+'».'
+              else
+                Target.Conflict:='Файл используется другой записью или точный путь к нему не удалось проверить.';
+              if not Assigned(OnConflict) then
+                raise EInOutError.Create(ExtractFileName(Target.Task.Archive)+' — '+Target.Conflict);
+            end;
           end;
         end;
         Query.Next;
@@ -429,9 +458,14 @@ begin
       var DB:=TSQLiteDatabase.CreateReadOnly(Info.DBFileName);
       try
         DB.Start;
-        CheckIndexedRows(DB,'Books','SELECT BookID,Folder,FileName,Ext,LibID FROM Books',
+        var HasCopies:=DB.QuerySingleInt(
+          'SELECT COUNT(*) FROM sqlite_master WHERE type=''table'' AND name=''CatalogBookCopies''')>0;
+        var CopiesColumn: string:='0';
+        if IncludeMatchingRecords and HasCopies then
+          CopiesColumn:='EXISTS(SELECT 1 FROM CatalogBookCopies WHERE CatalogBookCopies.BookID=Books.BookID)';
+        CheckIndexedRows(DB,'Books','SELECT BookID,Folder,FileName,Ext,LibID,InsideNo,'+CopiesColumn+' FROM Books',
           Info.GetRootPath,Info.ID,False);
-        if DB.QuerySingleInt('SELECT COUNT(*) FROM sqlite_master WHERE type=''table'' AND name=''CatalogBookCopies''')>0 then
+        if HasCopies then
           CheckIndexedRows(DB,'CatalogBookCopies','SELECT BookID,Folder,FileName,Ext,LibID,Root,SourceKey FROM CatalogBookCopies',
             '',Info.ID,True);
       finally DB.Free; end;
@@ -441,11 +475,19 @@ begin
     for var I:=0 to High(Tasks) do
     begin
       var Task:=Tasks[I];
-      var Conflict:=Targets[Copy(Task.SourceIdentity,1,25)].Conflict;
-      if Conflict<>'' then
+      var Target:=Targets[Copy(Task.SourceIdentity,1,25)];
+      if Target.Conflict<>'' then
       begin
-        OnConflict(Task,Conflict);
+        OnConflict(Task,Target.Conflict);
         Continue;
+      end;
+      if Assigned(Target.MatchingRecords) then
+      begin
+        var Books: TArray<TBookRecord>:=Target.Binding.ExpectedBooks;
+        Books:=Books+Target.MatchingRecords.ToArray;
+        Task.CatalogueBinding:=TBookDeletionBinding.Capture(
+          User.GetCollectionInfo(Target.Binding.CollectionID),Books,True).ToJSON;
+        Task.AdditionalRecords:=Target.MatchingRecords.Count;
       end;
       var Count:=0;
       for var Image in Task.Companions do

@@ -596,8 +596,9 @@ begin
   if FVolumeText.Caption<>Volumes then FVolumeText.Caption:=Volumes;
   FVolumeText.Hint:=FSpaceReport;
   FConfirm.Visible:=State.AwaitingArchiveConfirmation and not State.Stopping;
-  FConfirmAll.Visible:=FConfirm.Visible and ((State.DuplicateBatch>0) or
-    (State.ArchiveIndex<State.ArchiveCount) or (State.CollectionIndex<State.CollectionCount));
+  FConfirmAll.Visible:=FConfirm.Visible and (State.AdditionalRecords=0) and
+    ((State.DuplicateBatch>0) or (State.ArchiveIndex<State.ArchiveCount) or
+      (State.CollectionIndex<State.CollectionCount));
   FSpace.Visible:=not FConfirm.Visible; FVolumes.Visible:=FSpace.Visible and (Volumes<>'');
   ArrangeControls(PixelsPerInch);
   FStop.Enabled:=not State.Stopping;
@@ -606,9 +607,18 @@ begin
   if FConfirm.Visible then
   begin
     FWriteStarted:=0;
-    FStage.Caption:='Подтвердите удаление из общего архива';
     FProgress.Style:=pbstNormal;
     FProgress.Position:=0;
+    if State.AdditionalRecords>0 then
+    begin
+      FConfirm.Caption:='Продолжить';
+      FStage.Caption:='Подтвердите удаление связанных записей';
+      FDetail.Caption:=Format('На выбранные файлы в этой коллекции указывают и другие записи. '+
+        'Вместе с файлами будут удалены дополнительные записи (%d).',[State.AdditionalRecords]);
+      Exit;
+    end;
+    FConfirm.Caption:='Удалить из архива';
+    FStage.Caption:='Подтвердите удаление из общего архива';
     Detail:='Нужно обработать в архиве: '+BookEstimateSizeText(State.MoveBytes)+sLineBreak+
       'Оценка места для журнала: '+BookEstimateSizeText(State.JournalBytes)+'.';
     if State.CompanionCount>0 then

@@ -11,7 +11,7 @@ type
     CollectionName: string;
     CollectionIndex, CollectionCount: Integer;
     DuplicateBatch, SelectedDuplicates, SkippedDuplicates, SkippedArchiveCopies, SkippedArchiveRelatedRecords: Integer;
-    SharedArchiveBooks: Integer;
+    SharedArchiveBooks, AdditionalRecords: Integer;
     Done, Total: Int64;
     MoveBytes, JournalBytes: Int64;
     CompanionCount: Integer;
@@ -476,7 +476,7 @@ begin
   TMonitor.Enter(FLock);
   try
     if not FState.AwaitingArchiveConfirmation or Stopping then Exit;
-    FConfirmRemainingArchives:=AllRemaining;
+    if FState.AdditionalRecords=0 then FConfirmRemainingArchives:=AllRemaining;
     FState.AwaitingArchiveConfirmation:=False;
     TMonitor.PulseAll(FLock);
   finally TMonitor.Exit(FLock); end;
@@ -489,7 +489,7 @@ begin
   TMonitor.Enter(FLock);
   try
     if Stopping then Abort;
-    if FConfirmRemainingArchives then Exit;
+    if FConfirmRemainingArchives and (FState.AdditionalRecords=0) then Exit;
   finally TMonitor.Exit(FLock); end;
 
   // The catalogue remains usable while the archive is locked for review.
@@ -720,6 +720,7 @@ var Archives,Loose,Absent,Linked:TList<Integer>; Preparation:TBookDeletionPrepar
   Progress:TBookDeletionPreparationStatus; Tasks:TArray<TArchiveDeletionTask>;
   Queue:TArchiveDeletionQueue; Review:TArchiveDeletionReview;
   Info:TCollectionInfo; ArchiveConflict:TProc<TArchiveDeletionTask,string>;
+  AdditionalRecords: Integer;
 begin
   Report('Проверка выбранных книг','',0,0);
   if Stopping then Exit;
@@ -799,14 +800,34 @@ begin
       CheckArchiveDeletionReferences(User,Tasks,function:Boolean begin Result:=Stopping; end,
         procedure(CheckedRows:Int64)
         begin Report('Проверка других записей в этих архивах','',0,Length(Tasks),CheckedRows,0); end,
-        ArchiveConflict);
+        ArchiveConflict,FReviewArchives and not FDuplicateCleanup and not FBinding.RemovesCopies and
+          (FRetainedDuplicates.CollectionID=0));
       Review:=nil;
+      AdditionalRecords:=0;
+      for var Task in Tasks do Inc(AdditionalRecords,Task.AdditionalRecords);
       if FReviewArchives then
       begin
         FReviewFiles:=[FUserFile];
         var Collections:=User.GetCollectionInfoIterator;
         while Collections.Next(Info) do FReviewFiles:=FReviewFiles+[Info.DBFileName];
         Review:=WaitForArchiveConfirmation;
+      end;
+      if AdditionalRecords>0 then
+      begin
+        // Disclose the extra rows before any archive write, including
+        // archives that will be removed altogether and have no size prompt.
+        Report('Проверка связанных записей','',0,Length(Tasks));
+        TMonitor.Enter(FLock);
+        try FState.AdditionalRecords:=AdditionalRecords; finally TMonitor.Exit(FLock); end;
+        try
+          WaitForArchiveConfirmation(0,0,0);
+        finally
+          TMonitor.Enter(FLock);
+          try FState.AdditionalRecords:=0; finally TMonitor.Exit(FLock); end;
+        end;
+        // Re-run the same source check without expanding. Newly appeared
+        // references require a fresh selection and a fresh confirmation.
+        CheckArchiveDeletionReferences(User,Tasks,function:Boolean begin Result:=Stopping; end,nil);
       end;
       for var I:=0 to High(Tasks) do
       begin
