@@ -1328,14 +1328,21 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         return dump
 
     context = book.image_export
-    scan_pages = djvu_bundled_scan_pages(document_dump(), count) if count >= 128 and not recovered else []
+    quick_estimate = context and context.get('quick_scan_estimate')
+    scan_pages = djvu_bundled_scan_pages(document_dump(), count) if (quick_estimate or count >= 128) and not recovered else []
     bilevel_pages = set()
     if context and context['profile'] in {'ask', 'maximum'} and not recovered and not book.omit_images:
         bilevel_pages = djvu_bundled_bilevel_pages(document_dump(), count)
     if scan_pages and book.omit_images:
         check_content(book, 0, 'DjVu')
     if scan_pages and context and context['profile'] == 'ask':
-        groups = djvu_raster_sample_groups(scan_pages)
+        if quick_estimate:
+            # One median-complexity page fits the interactive time budget.
+            # A complete measure and ordinary export retain their existing sample.
+            ranked = sorted(scan_pages, key=lambda page: (page[1], abs(page[0] - (count+1)/2)))
+            groups = [(ranked[len(ranked)//2][0], count)]
+        else:
+            groups = djvu_raster_sample_groups(scan_pages)
         book.scan_processor().offer_sampled_scan_choice(preview_raster_pages(groups), groups, count)
 
     def extract_text(start, end, *, report_damage=True):

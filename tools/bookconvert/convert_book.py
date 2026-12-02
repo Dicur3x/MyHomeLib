@@ -6637,6 +6637,7 @@ def _convert_book(source, destination, **metadata):
     image_options = metadata.pop('image_options', None)
     image_choice = metadata.pop('image_choice', None)
     measure_scans = metadata.pop('measure_scans', False) and image_quality == 'ask'
+    quick_scan_estimate = metadata.pop('quick_scan_estimate', False) and measure_scans
     packing_grayscale = metadata.pop('packing_grayscale', False)
     packing_image_history = metadata.pop('packing_image_history', None)
     packing_image_report = metadata.pop('packing_image_report', None)
@@ -6745,7 +6746,7 @@ def _convert_book(source, destination, **metadata):
     if not text_layer_only and not metadata.get('reading') and (image_quality!='original' or grayscale or scan_layout!='keep' or scanned_document or stream_scan_epub) and extension in {'.pdf','.djvu','.djv','.dju','.djm','.djvm','.tif','.tiff','.cbz','.cbr','.cb7','.jpg','.jpeg','.png','.gif','.bmp','.webp','.xps'}:
         image_export={'profile':image_quality,'layout':scan_layout,'exclude':scan_exclude,'target':target_extension,'container':image_container,
                       'options':image_options,'choice':image_choice,'handled':False,'grayscale':grayscale,'check':cancel_check,
-                      'measure_scans':measure_scans}
+                      'measure_scans':measure_scans, 'quick_scan_estimate':quick_scan_estimate}
         metadata['image_export']=image_export
         if stream_scan_epub or stream_scan_fb2:
             image_export['resource_limit'] = MAX_SCAN_EPUB_RESOURCES
@@ -6986,7 +6987,8 @@ def main():
     parser.add_argument('--scan-exclude', default='')
     parser.add_argument('--image-options', help='Internal image size estimate channel')
     parser.add_argument('--image-choice', help='Internal export quality choice channel')
-    parser.add_argument('--measure-scans', action='store_true', help='Measure all scan pages for size estimates')
+    parser.add_argument('--measure-scans', action='store_true', help='Measure scan pages for size estimates')
+    parser.add_argument('--quick-scan-estimate', action='store_true', help='Use a smaller representative sample for an interactive estimate')
     parser.add_argument('--progress-file', help='Internal bounded page-progress channel')
     parser.add_argument('--reading', action='store_true', help='Internal reading view with visible placeholders for unsupported office objects')
     options = parser.parse_args()
@@ -7031,7 +7033,7 @@ def main():
                               language=options.language, resource_root=options.resource_root, tools_root=options.tools_root,
                               reading=options.reading, progress=progress, image_quality=options.image_quality, scan_layout=options.scan_layout, scan_exclude=options.scan_exclude,
                               image_options=options.image_options, image_choice=options.image_choice,image_container=options.image_container,
-                              measure_scans=options.measure_scans,
+                              measure_scans=options.measure_scans, quick_scan_estimate=options.quick_scan_estimate,
                               output_profile=options.output_profile, text_layer_only=options.text_layer_only, grayscale=options.grayscale,
                               skip_damaged_fb2_image=options.skip_damaged_fb2_image, allow_partial_epub=options.allow_partial_epub)
         result['used_tools'] = sorted(used_tools)

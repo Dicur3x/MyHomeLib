@@ -263,6 +263,7 @@ type
     procedure RequestPage(Index: Integer; Moved: Boolean = True);
     procedure PrefetchNextPage;
     function DesiredRasterEdge: Integer;
+    function NavigationRasterEdge: Integer;
     function DesiredRasterWidth: Integer;
     function RasterFitsScrollWidth: Boolean;
     procedure ApplyInitialRasterScale;
@@ -2133,6 +2134,15 @@ begin
   if TextPageCount=2 then Result:=Min(Result,3200);
 end;
 
+function TfrmBuiltinReader.NavigationRasterEdge: Integer;
+begin
+  Result:=DesiredRasterEdge;
+  if (FPDF is TReaderRaster) and TReaderRaster(FPDF).NativeDjvu and
+    (TextPageCount=1) and not ContinuousReading and not FInspect and (FZoom<=100) then
+    // Open the page promptly; the full-size render replaces it when navigation settles.
+    Result:=Min(Result,850);
+end;
+
 function TfrmBuiltinReader.RasterFitsScrollWidth: Boolean;
 begin
   Result:=(FPDF is TReaderRaster) and TReaderRaster(FPDF).FitsContinuousWidth;
@@ -2162,7 +2172,7 @@ begin
 end;
 
 procedure TfrmBuiltinReader.PrefetchNextPage;
-var Edge, TargetWidth: Integer;
+var Edge, PreviewEdge, TargetWidth: Integer;
 begin
   if FClosing or not FReady or (not Assigned(FPDF) or not FPDF.AsyncPages) or Assigned(FPageWorker) or
     (FRequestedPage<>FPage) then Exit;
@@ -2178,6 +2188,16 @@ begin
         FPageWorker.Prefetch:=True; FPageTimer.Enabled:=True; FPageWorker.Start; Exit;
       end;
     Exit;
+  end;
+  PreviewEdge:=NavigationRasterEdge;
+  if (PreviewEdge<Edge) and (FPage+1<FPDF.PageCount) and (FPrefetchedForPage<>FPage) then
+  begin
+    FPrefetchedForPage:=FPage;
+    if not FUnreadablePages.ContainsKey(FPage+1) and not FPDF.IsPageCached(FPage+1,PreviewEdge,TargetWidth) then
+    begin
+      FPageWorker:=TReaderPageThread.Create(FPDF,FPage+1,PreviewEdge,TargetWidth);
+      FPageWorker.Prefetch:=True; FPageTimer.Enabled:=True; FPageWorker.Start; Exit;
+    end;
   end;
   if not FUnreadablePages.ContainsKey(FPage) and not FPDF.IsPageCached(FPage,Edge,TargetWidth) and
     ((FQualityAttemptPage<>FPage) or (FQualityAttemptEdge<>Edge) or (FQualityAttemptWidth<>TargetWidth)) then
@@ -2218,7 +2238,7 @@ begin
   if not Assigned(FPageStatus) then FPageStatus:=TMHLOperationStatus.Create('Открытие страницы книги…',False,Self);
   if Assigned(FPageWorker) then Exit;
   ResetInspection; FSearchStatus:='';
-  FPageWorker:=TReaderPageThread.Create(FPDF,FRequestedPage,DesiredRasterEdge,DesiredRasterWidth);
+  FPageWorker:=TReaderPageThread.Create(FPDF,FRequestedPage,NavigationRasterEdge,DesiredRasterWidth);
   FPageWorker.Navigated:=Moved; FPageTimer.Enabled:=True; FPageWorker.Start;
 end;
 

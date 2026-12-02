@@ -50,7 +50,7 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const PackedOutput: Boolean = False; const OutputProfile: string = '';
   const ExtractTextLayer: Boolean = False; const Grayscale: Boolean = False;
   const MeasureScans: Boolean = False; const SkipDamagedFB2Image: Boolean = False;
-  const ConfirmDamagedContent: TFunc<string,Boolean> = nil);
+  const ConfirmDamagedContent: TFunc<string,Boolean> = nil; const QuickScanEstimate: Boolean = False);
 
 implementation
 
@@ -258,7 +258,7 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const ChooseImageQuality: TBookImageQualityChooser;
   const OverwriteExisting: Boolean; const ProtectedSourceFile: string; const PackedOutput: Boolean;
   const OutputProfile: string; const ExtractTextLayer, Grayscale, MeasureScans, SkipDamagedFB2Image: Boolean;
-  const ConfirmDamagedContent: TFunc<string,Boolean>);
+  const ConfirmDamagedContent: TFunc<string,Boolean>; const QuickScanEstimate: Boolean);
 var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetTemporary, LastDiagnosticStage: string;
   Input, Writer: TStream; SavedPosition: Int64; Log: TStringStream;
   Started, LastAdvance, LastPoll: UInt64; Report: TJSONValue; ArrayValue: TJSONValue; I: Integer;
@@ -754,6 +754,9 @@ begin
             Arguments:=Arguments+TArray<string>.Create('--image-container','fb2-zip');
           if ScanExclude<>'' then Arguments:=Arguments+TArray<string>.Create('--scan-exclude',ScanExclude);
           if MeasureScans then Arguments:=Arguments+TArray<string>.Create('--measure-scans');
+          if MeasureScans and QuickScanEstimate and
+            (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_QUICK_SCAN_API) then
+            Arguments:=Arguments+TArray<string>.Create('--quick-scan-estimate');
           if QualityProfile='ask' then Arguments:=Arguments+TArray<string>.Create(
             '--image-options',ImageOptionsName,'--image-choice',ImageChoiceName);
         end;

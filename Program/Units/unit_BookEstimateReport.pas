@@ -69,6 +69,7 @@ begin
     else if Item.CatalogueSize then Result:='Размер из каталога, без распаковки'
     else Result:='Известен размер исходной копии';
   end
+  else if Item.TimedOut then Result:='Истекло время расчёта'
   else if not Item.Completed then Result:='Расчёт не завершён'
   else if Item.Options.ScanPages then Result:='Для этого режима сканов оценка недоступна'
   else Result:='Оценка недоступна';
@@ -111,6 +112,7 @@ begin
         Text.AppendLine('  '+BOOK_IMAGE_PROFILE_CAPTIONS[Q]+': '+Value);
       end;
       if Entry.ErrorText<>'' then Text.AppendLine('Причина: '+Entry.ErrorText)
+      else if Entry.TimedOut then Text.AppendLine('Истекло время расчёта для этой книги.')
       else if not Entry.Completed then Text.AppendLine('Расчёт этой книги не завершён.');
       if Entry.PartialExportDetails<>'' then
       begin

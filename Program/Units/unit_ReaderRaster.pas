@@ -30,6 +30,7 @@ type
     FTiff, FDjvu: Boolean;
     FSourceStream: TStream;
     FNativeDjvu: TReaderDjvuNative;
+    function GetNativeDjvu: Boolean;
     function DecodePage(Index, RenderEdge, TargetWidth: Integer): TReaderRasterPage;
     function PreparedFor(const Page: TReaderRasterPage; MinEdge, MinWidth: Integer): Boolean;
     function CachedPage(Index: Integer; out Page: TReaderRasterPage; Visible: Boolean = False): Boolean;
@@ -38,6 +39,7 @@ type
       RequireImageOnly: Boolean = False; RecoverFirstPage: Boolean = False);
     destructor Destroy; override;
     function AsyncPages: Boolean; override;
+    property NativeDjvu: Boolean read GetNativeDjvu;
     procedure PreparePage(Index: Integer; Prefetch: Boolean = False; RenderEdge: Integer = 4000; TargetWidth: Integer = 0); override;
     function IsPageCached(Index: Integer; MinEdge: Integer = 0; MinWidth: Integer = 0): Boolean; override;
     procedure SetVisibleRange(First, Count: Integer); override;
@@ -303,6 +305,11 @@ begin
     Exit((Page.TargetWidth>=MinWidth) or (Page.Width>=MinWidth) or (Page.Width=Page.SourceWidth));
   Result:=(MinEdge=0) or ((Page.TargetWidth=0) and (Page.RenderEdge>=MinEdge)) or
     (Max(Page.Width,Page.Height)>=MinEdge);
+end;
+
+function TReaderRaster.GetNativeDjvu: Boolean;
+begin
+  Result:=Assigned(FNativeDjvu);
 end;
 
 function TReaderRaster.AsyncPages: Boolean;

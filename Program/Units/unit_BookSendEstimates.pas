@@ -10,7 +10,7 @@ type
     SourceExtension, TargetExtension, ErrorText, PartialExportDetails, RequiredComponent: string;
     RequiredComponents: TArray<string>;
     Options: TBookImageQualityOptions;
-    Completed, ImagesUnchanged, CatalogueSize: Boolean;
+    Completed, TimedOut, ImagesUnchanged, CatalogueSize: Boolean;
   end;
   TBookSaveEstimateItems = TArray<TBookSaveEstimateItem>;
 
@@ -336,7 +336,8 @@ begin
               // The chooser runs on this worker. Returning cancel terminates
               // the sample conversion, without creating the full output.
               Result:='';
-            end,False,'',FPlan.Mode=emFB2Zip,'',False,FGrayscale,BookSaveIsScanSource(Item.SourceExtension),RecoverImage);
+            end,False,'',FPlan.Mode=emFB2Zip,'',False,FGrayscale,BookSaveIsScanSource(Item.SourceExtension),RecoverImage,
+            nil,FBookBudget>0);
         except on E: EAbort do if not Captured then raise; end;
         if not Captured then
         begin
@@ -375,7 +376,8 @@ begin
       end;
     end;
   end;
-  Item.Completed:=not Terminated and (not TimeLimitReached or Captured);
+  Item.TimedOut:=not Terminated and TimeLimitReached and not Captured;
+  Item.Completed:=not Terminated and not Item.TimedOut;
   if DetailedDiagnosticLogging then
   begin
     var Outcome: string;

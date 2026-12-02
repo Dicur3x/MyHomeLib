@@ -694,16 +694,22 @@ begin
   else if Status.StartsWith('Оценка остановлена') then FStatus.Caption:=Status
   else
   begin
-    var Errors:=0; var Limited:=False; var MeasuredScans:=False; var Distributed:=False;
+    var Errors:=0; var Incomplete:=0; var Limited:=False; var MeasuredScans:=False; var Distributed:=False;
     for var Item in FItems do
     begin
       if Item.ErrorText<>'' then Inc(Errors);
+      if not Item.Completed and (Item.ErrorText='') then Inc(Incomplete);
       if (FRequiredComponent='') and (Item.RequiredComponent<>'') then FRequiredComponent:=Item.RequiredComponent;
       Limited:=Limited or Item.Options.FirstSamples;
       MeasuredScans:=MeasuredScans or Item.Options.AllScanPages;
       Distributed:=Distributed or Item.Options.DistributedSamples;
     end;
     if Errors>0 then FStatus.Caption:=Format('Ошибки оценки: %d из %d книг. Причины указаны в таблице и в результатах оценки.',[Errors,Length(FBooks)])
+    else if Incomplete>0 then
+    begin
+      if Incomplete=Length(FBooks) then FStatus.Caption:='Оценка размера не завершена. Причины указаны в таблице.'
+      else FStatus.Caption:=Format('Оценка размера не завершена для %d из %d книг.',[Incomplete,Length(FBooks)]);
+    end
     else if Limited then FStatus.Caption:='Для длинных сканов проверены первые страницы. Предел погрешности неизвестен.'
     else if Choice.Mode in BOOK_SAVE_ADVANCED_MODES then
       FStatus.Caption:='Пробные копии проверены. Итоговый размер может немного отличаться.'

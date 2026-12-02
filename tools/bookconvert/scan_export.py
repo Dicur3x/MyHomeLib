@@ -271,7 +271,9 @@ class ScanExport:
         average = content/pages
         # Widen the provisional range when sampled pages differ in cost.
         variation = round(sum(abs(costs[page][column]-average)*weight for page, weight in groups))
-        return total, max((total+9)//10, variation)
+        # A single page cannot bound variety across a whole book tightly.
+        minimum_margin = (total+2)//3 if len(groups) == 1 and pages > 1 else (total+9)//10
+        return total, max(minimum_margin, variation)
 
     def measure_illustrations(self):
         pictures = [data for data, _ in self.book.resources.values()]
