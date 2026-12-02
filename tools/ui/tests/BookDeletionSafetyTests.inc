@@ -69,6 +69,70 @@ begin
   end;
 end;
 
+
+type
+  TMissingRecordSelectionProbe = class
+    Visited: Boolean;
+    Failure: string;
+    procedure Tick(Sender: TObject);
+  end;
+
+procedure TMissingRecordSelectionProbe.Tick(Sender: TObject);
+var Form: TForm; Records: TListView; Remove: TButton; Saved, Shifted: TKeyboardState;
+begin
+  Form:=Screen.ActiveForm;
+  if not Assigned(Form) or (Form.Name<>'MissingBookRecordsPreview') then Exit;
+  TTimer(Sender).Enabled:=False;
+  Visited:=True;
+  try
+    Records:=TListView(Form.FindComponent('MissingBookRecordList'));
+    Remove:=TButton(Form.FindComponent('RemoveMissingBookRecords'));
+    Require(Assigned(Records) and Assigned(Remove),'Missing records preview lost its controls');
+    Require((Records.Items.Count=4) and not Remove.Enabled,'Missing record fixture or initial selection is wrong');
+    Records.SetFocus;
+    Require(GetKeyboardState(Saved),'Unable to save the keyboard state');
+    Shifted:=Saved;
+    Shifted[VK_SHIFT]:=$80;
+    Shifted[VK_LSHIFT]:=$80;
+    Require(ListView_SetSelectionMark(Records.Handle,0)=-1,'The preview started with a selection anchor');
+    ListView_SetItemState(Records.Handle,0,LVIS_FOCUSED,LVIS_FOCUSED);
+    try
+      Require(SetKeyboardState(Shifted),'Unable to set Shift for native range selection');
+      SendMessage(Records.Handle,WM_KEYDOWN,VK_END,1);
+      SendMessage(Records.Handle,WM_KEYUP,VK_END,$C0000001);
+    finally SetKeyboardState(Saved); end;
+    Require((Records.SelCount=4) and Remove.Enabled,'The native Shift range did not enable deletion');
+    ListView_SetItemState(Records.Handle,-1,0,LVIS_SELECTED);
+    Require((Records.SelCount=0) and not Remove.Enabled,'Clearing the range did not disable deletion');
+  except on E:Exception do Failure:=E.Message; end;
+  Form.ModalResult:=mrCancel;
+end;
+
+procedure TestMissingRecordSelection;
+var Root:string; Info:TCollectionInfo; Collection:IBookCollection;
+  Timer:TTimer; Probe:TMissingRecordSelectionProbe;
+begin
+  RequireIsolatedRegression;
+  Root:=Settings.AppPath+'missing-record-selection\';
+  ForceDirectories(Root);
+  var ID:=SystemDB.CreateCollection('Missing selection fixture',Root,'missing-selection.hlc2',
+    CT_PRIVATE_FB,Settings.AppPath+'genres_fb2.glst');
+  Info:=SystemDB.GetCollectionInfo(ID);
+  Collection:=SystemDB.GetCollection(ID);
+  for var I:=1 to 4 do
+    Require(AddBook(Collection,'missing-'+IntToStr(I),'Missing author','ru','','')>0,
+      'Failed to create a missing book fixture');
+  Probe:=TMissingRecordSelectionProbe.Create;
+  Timer:=TTimer.Create(nil);
+  try
+    Timer.Interval:=15;
+    Timer.OnTimer:=Probe.Tick;
+    Require(not ReviewMissingBookRecords(frmMain,Info),'Closing the preview changed the collection');
+    Require(Probe.Visited and (Probe.Failure=''),'Missing book selection: '+Probe.Failure);
+  finally Timer.Free; Probe.Free; end;
+  Writeln('PASS owner-data missing book preview enables Delete for a native Shift range and disables it when cleared');
+end;
+
 function ReviewDeletionArchive(Progress:TComponent; const BeforeAccept:TProc<TForm> = nil): Boolean;
 begin
   var Confirm:=TButton(Progress.FindComponent('ConfirmArchiveDeletion'));
