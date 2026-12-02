@@ -180,9 +180,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win32",
-      "version": "3.0.0.21",
-      "archive": "HomeLibreReader-3.0.0.21-Win32.zip",
+      "version": "3.0.0.22",
+      "archive": "HomeLibreReader-3.0.0.22-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.22",
+          "date": "2026-12-02",
+          "notes": "Исправлены сноски EPUB, оформление списка недавних книг и задержки при перелистывании DjVu."
+        },
         {
           "version": "3.0.0.21",
           "date": "2026-11-30",
@@ -300,9 +305,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win64",
-      "version": "3.0.0.21",
-      "archive": "HomeLibreReader-3.0.0.21-Win64.zip",
+      "version": "3.0.0.22",
+      "archive": "HomeLibreReader-3.0.0.22-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.22",
+          "date": "2026-12-02",
+          "notes": "Исправлены сноски EPUB, оформление списка недавних книг и задержки при перелистывании DjVu."
+        },
         {
           "version": "3.0.0.21",
           "date": "2026-11-30",
@@ -420,9 +430,14 @@
     {
       "id": "BookProcessing",
       "platform": "Win32",
-      "version": "3.0.0.21",
-      "archive": "HomeLibre-BookProcessing-3.0.0.21-Win32.zip",
+      "version": "3.0.0.22",
+      "archive": "HomeLibre-BookProcessing-3.0.0.22-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.22",
+          "date": "2026-12-02",
+          "notes": "Улучшены обработка сложных EPUB и экспорт DjVu в FB2. Исправлена обработка больших книг и замена файлов внутри архивов."
+        },
         {
           "version": "3.0.0.21",
           "date": "2026-11-30",
@@ -619,9 +634,14 @@
     {
       "id": "BookProcessing",
       "platform": "Win64",
-      "version": "3.0.0.21",
-      "archive": "HomeLibre-BookProcessing-3.0.0.21-Win64.zip",
+      "version": "3.0.0.22",
+      "archive": "HomeLibre-BookProcessing-3.0.0.22-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.22",
+          "date": "2026-12-02",
+          "notes": "Улучшены обработка сложных EPUB и экспорт DjVu в FB2. Исправлена обработка больших книг и замена файлов внутри архивов."
+        },
         {
           "version": "3.0.0.21",
           "date": "2026-11-30",
