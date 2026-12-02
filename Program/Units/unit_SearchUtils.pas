@@ -21,6 +21,11 @@ interface
 
 uses unit_Globals;
 
+const
+  SQL_PUBLISHER_NAME = 'TRIM(b.Publisher,CHAR(9)||CHAR(10)||CHAR(13)||CHAR(32)||CHAR(160))';
+  SQL_PUBLISHER_KEY = 'REPLACE(MHL_UPPER(' + SQL_PUBLISHER_NAME + '),''Ё'',''Е'')';
+
+function PublisherSearchKey(const Name: string): string;
 procedure AddToFilter(const Field: string; Value: string; UP: Boolean; var FilterString: string);
 function PrepareQuery(S: string; UP: Boolean; ConverToFull: Boolean = True): string;
 function PrepareSearchQuery(const S: string; UP: Boolean;
@@ -33,7 +38,13 @@ implementation
 uses
   StrUtils,
   SysUtils,
+  System.Character,
   unit_Consts;
+
+function PublisherSearchKey(const Name: string): string;
+begin
+  Result := Char.ToUpper(Name.Trim([#9,#10,#13,' ',#$00A0])).Replace('Ё','Е');
+end;
 
 function PrepareSearchQuery(const S: string; UP: Boolean;
   Mode: TSearchQueryMode; ConvertToFull: Boolean = True): string;

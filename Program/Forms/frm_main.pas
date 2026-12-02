@@ -76,6 +76,7 @@ uses
   unit_treeController,
   unit_ColorTabs,
   unit_PublisherSeriesView,
+  frm_PublisherBrowse,
   System.Actions,
   System.ImageList,
   dm_Images, VirtualTrees.BaseAncestorVCL, VirtualTrees.BaseTree,
@@ -1012,6 +1013,7 @@ type
     procedure OnSetControlsStateHandler(State: Boolean);
     procedure ShowBookColumnFilters(Sender: TObject);
     procedure ShowCatalogSources(Sender: TObject);
+    procedure ShowPublisherBrowse(Sender: TObject);
     procedure RestoreCollectionSnapshot(Sender: TObject);
     procedure PackCurrentCollection(Sender: TObject);
     procedure CreateCompressedCollectionCopy(Sender: TObject);
@@ -1163,6 +1165,7 @@ type
     FSearchDeletionJustRefreshed: Boolean;
     FUpdatingDeletedControls: Boolean;
     FPublisherSearchEdit: TMHLButtonedEdit;
+    FPublisherSearchExact: Boolean;
     FPublisherSearchLabel: TLabel;
     FTranslatorSearchEdit, FCitySearchEdit, FPubYearSearchEdit, FISBNSearchEdit: TMHLButtonedEdit;
     FUpdatingSearchLayout: Boolean;
@@ -1271,6 +1274,7 @@ type
     procedure SearchFiltersMouseWheel(Sender: TObject; Shift: TShiftState;
       WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure SearchAdvancedChange(Sender: TObject);
+    procedure SetPublisherSearchExact(Value: Boolean);
     procedure SearchBookExpanded(Sender: TObject);
 
     function AuthorBookFilter: TFilterValue;
@@ -2145,6 +2149,7 @@ begin
       try
         Criteria := ReadBookSearchPanel(FSearchFields, FSearchMode.Mode,
           Settings.HideDeletedBooks);
+        Criteria.PublisherExact := FPublisherSearchExact;
         if Criteria.NotesOnly then Criteria.NoteBookIDs:=ReaderNoteBookIDs(FSystemData,
           ResolveReaderSettingsFile(Settings.DataDir),FCollection.CollectionID);
 
@@ -2198,7 +2203,11 @@ begin
   edFFullName.Text := '';
   edFTitle.Text := '';
   edFSeries.Text := '';
-  if Assigned(FPublisherSearchEdit) then FPublisherSearchEdit.Text := '';
+  if Assigned(FPublisherSearchEdit) then
+  begin
+    FPublisherSearchEdit.Text := '';
+    SetPublisherSearchExact(False);
+  end;
   if Assigned(FTranslatorSearchEdit) then FTranslatorSearchEdit.Text := '';
   if Assigned(FCitySearchEdit) then FCitySearchEdit.Text := '';
   if Assigned(FPubYearSearchEdit) then FPubYearSearchEdit.Text := '';
@@ -4413,7 +4422,8 @@ begin
   Body:=edFSeries.Parent; Body.DisableAlign;
   try
     AddField('Publisher','Издательство',
-      'Поиск по издательству, сохранённому в каталоге. Если INPX не содержит этих сведений, файлы книг автоматически не просматриваются.',
+      'Поиск по издательству в каталоге. Список названий: «Коллекция» → «Издательства…». ' +
+      'Если в INPX нет издательства, поле можно заполнить в карточке книги.',
       FPublisherSearchEdit,FPublisherSearchLabel);
     AddField('Translators','Переводчики','Имя переводчика из сведений каталога.',FTranslatorSearchEdit,TranslatorsLabel);
     AddField('City','Город издания','Город издания из сведений каталога.',FCitySearchEdit,CityLabel);
@@ -4514,10 +4524,18 @@ begin
   FSearchFields.CollapseSeries := cbCollapseMultiSeriesResults;
 end;
 
+procedure TfrmMain.SetPublisherSearchExact(Value: Boolean);
+begin
+  FPublisherSearchExact := Value;
+  if Value then FPublisherSearchLabel.Caption := 'Издательство (точно)'
+  else FPublisherSearchLabel.Caption := 'Издательство';
+end;
+
 procedure TfrmMain.SearchAdvancedChange(Sender: TObject);
 var Count: Integer; Names: string;
 begin
   if (csDestroying in ComponentState) or not Assigned(FSearchMoreButton) then Exit;
+  if Sender = FPublisherSearchEdit then SetPublisherSearchExact(False);
   Count:=0; Names:='';
   for var I:=0 to (Length(FSearchAdvancedControls) div 2)-1 do
     if Trim(TMHLButtonedEdit(FSearchAdvancedControls[2*I+1]).Text)<>'' then
@@ -5867,6 +5885,31 @@ begin
   TTimer(Sender).Enabled:=True;
 end;
 
+procedure TfrmMain.ShowPublisherBrowse(Sender: TObject);
+var
+  Dialog: TfrmPublisherBrowse;
+  CollectionID: Integer;
+  Publisher: string;
+begin
+  CatalogSearchUpdate(acCatalogSearch);
+  if not acCatalogSearch.Enabled then Exit;
+  CollectionID := FCollection.CollectionID;
+  Dialog := TfrmPublisherBrowse.CreateForCollection(Self,
+    FSystemData.GetCollectionInfo(CollectionID), Settings.HideDeletedBooks);
+  try
+    if Dialog.ShowModal <> mrOk then Exit;
+    Publisher := Dialog.SelectedPublisher;
+  finally Dialog.Free; end;
+  if not Assigned(FCollection) or (FCollection.CollectionID <> CollectionID) then Exit;
+  CatalogSearchExecute(acCatalogSearch);
+  if ActiveView <> SearchView then Exit;
+  FPublisherSearchEdit.Text := Publisher;
+  SetPublisherSearchExact(True);
+  ShowAdvancedSearchFields(True);
+  if FPublisherSearchEdit.CanFocus then FPublisherSearchEdit.SetFocus;
+  DoApplyFilter(nil);
+end;
+
 procedure TfrmMain.ShowCatalogSources(Sender: TObject);
 var Dialog: TfrmCatalogSources; Changed, MetadataChanged, TransferRequested: Boolean; CollectionID: Integer;
   Required: string;
@@ -6374,9 +6417,12 @@ begin
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miCatalogSources';
   FilterMenu.Caption:='Источники коллекции…';
   FilterMenu.OnClick:=ShowCatalogSources; N2.Insert(miStat.MenuIndex+1,FilterMenu);
+  FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miBrowsePublishers';
+  FilterMenu.Caption:='Издательства…'; FilterMenu.OnClick:=ShowPublisherBrowse;
+  N2.Insert(miStat.MenuIndex+2,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miTransferCollection';
   FilterMenu.Caption:='Собрать файлы в одну папку…'; FilterMenu.OnClick:=ShowCollectionTransfer;
-  N2.Insert(miStat.MenuIndex+2,FilterMenu);
+  N2.Insert(miStat.MenuIndex+3,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miBookDuplicates';
   FilterMenu.Caption:='Найти дубли книг…';
   FilterMenu.OnClick:=ShowBookDuplicates; N2.Insert(N6.MenuIndex,FilterMenu);
@@ -13372,6 +13418,7 @@ begin
     preset.AddOrSetValue(SF_TITLE, edFTitle.Text);
     preset.AddOrSetValue(SF_SERIES, edFSeries.Text);
     preset.AddOrSetValue(SF_PUBLISHER, FPublisherSearchEdit.Text);
+    if FPublisherSearchExact then preset.AddOrSetValue(SF_PUBLISHER_EXACT, BoolToStr(True));
     preset.AddOrSetValue(SF_TRANSLATORS,FTranslatorSearchEdit.Text);
     preset.AddOrSetValue(SF_CITY,FCitySearchEdit.Text);
     preset.AddOrSetValue(SF_PUBYEAR,FPubYearSearchEdit.Text);
@@ -15105,6 +15152,11 @@ begin
   if preset.TryGetValue(SF_TITLE, Value) then edFTitle.Text := Value;
   if preset.TryGetValue(SF_SERIES, Value) then edFSeries.Text := Value;
   if preset.TryGetValue(SF_PUBLISHER, Value) then FPublisherSearchEdit.Text := Value;
+  if preset.TryGetValue(SF_PUBLISHER_EXACT, Value) then
+  begin
+    SetPublisherSearchExact((FPublisherSearchEdit.Text <> '') and StrToBoolDef(Value, False));
+    SearchAdvancedChange(nil);
+  end;
   if preset.TryGetValue(SF_TRANSLATORS,Value) then FTranslatorSearchEdit.Text:=Value;
   if preset.TryGetValue(SF_CITY,Value) then FCitySearchEdit.Text:=Value;
   if preset.TryGetValue(SF_PUBYEAR,Value) then FPubYearSearchEdit.Text:=Value;

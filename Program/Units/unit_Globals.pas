@@ -307,6 +307,7 @@ type
     QueryMode: TSearchQueryMode;
     FullName: string;
     Publisher: string;
+    PublisherExact: Boolean;
     Translators, City, PubYear, ISBN: string;
     // Internal indexed lookup for legacy note bindings; never a free SQL expression.
     ExactTitle: string;

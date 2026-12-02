@@ -242,7 +242,7 @@ const requiredViews = {
   "filter-captions": ["PASS caption font measurements", "PASS annotation caption expanded dark=1 dpi=192"],
   "deleted-filter": ["PASS fresh search and tree-mode changes never load the whole catalog", "PASS search and group count/rows hide six deleted books", "PASS deletion toggle uses only the applied snapshot", "PASS legacy presets inherit the shared mode after reopen"],
   "cache-presets": ["PASS cache folder presets"],
-  "publisher-search": ["PASS publisher queries preserve Unicode case", "PASS publisher input waits for Apply", "PASS publisher presets preserve typed expressions", "PASS expanded annotation remains visible"],
+  "publisher-search": ["PASS publisher queries preserve Unicode case", "PASS publisher input waits for Apply", "PASS publisher presets preserve typed expressions", "PASS publisher browser counts visible books", "PASS expanded annotation remains visible"],
   "author-favorites": ["PASS favorite authors baseline", "PASS favorite authors persistence", "PASS favorite authors isolated durable profile",
     "PASS personal author v1 migration stale writers refresh independence portable roundtrip import decisions and independent resets"],
   "ordinary-book-export-identity": ["PASS ordinary Main export identity matching", "PASS ordinary Main export identity replaced-before-worker"],

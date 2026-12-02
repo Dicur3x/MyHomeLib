@@ -1439,7 +1439,7 @@ var
   MemoFields, VisibilityWhere: string;
   MatchID: TGUID;
   MatchQuery: TSQLiteQuery;
-  LookupValue, LookupSQL: string;
+  LookupValue, LookupSQL, SelectedPublisher: string;
 begin
   SQLRows := '';
   SeriesFilterString := '';
@@ -1546,7 +1546,14 @@ begin
     AddToFilter('b.SearchAnnotation', PrepareSearchQuery(SearchCriteria.Annotation, True, SearchCriteria.QueryMode), False, FilterString);
     // Publisher is already stored metadata; do not read book files during search.
     // SQLite's native UPPER only maps ASCII, so use our Windows Unicode mapping.
-    AddToFilter('MHL_UPPER(b.Publisher)', PrepareSearchQuery(SearchCriteria.Publisher, True, SearchCriteria.QueryMode), False, FilterString);
+    if SearchCriteria.PublisherExact then
+    begin
+      SelectedPublisher := PublisherSearchKey(SearchCriteria.Publisher);
+      if FilterString <> '' then FilterString := FilterString + ' AND ';
+      FilterString := FilterString + SQL_PUBLISHER_KEY + ' = :ExactPublisher';
+    end
+    else
+      AddToFilter('MHL_UPPER(b.Publisher)', PrepareSearchQuery(SearchCriteria.Publisher, True, SearchCriteria.QueryMode), False, FilterString);
     AddToFilter('MHL_UPPER(b.Translators)', PrepareSearchQuery(SearchCriteria.Translators, True, SearchCriteria.QueryMode), False, FilterString);
     AddToFilter('MHL_UPPER(b.City)', PrepareSearchQuery(SearchCriteria.City, True, SearchCriteria.QueryMode), False, FilterString);
     AddToFilter('b.PubYear', PrepareQuery(SearchCriteria.PubYear, False, False), False, FilterString);
@@ -1652,7 +1659,10 @@ begin
       FMatchedViewID := GUIDToString(MatchID);
       MatchQuery := FCollection.FDatabase.NewQuery('INSERT INTO temp.MHLGenreMatches SELECT ' +
         QuotedStr(FMatchedViewID) + ', BookID FROM (' + SQLRows + ')');
-      try MatchQuery.Open; finally MatchQuery.Free; end;
+      try
+        if SearchCriteria.PublisherExact then MatchQuery.SetParam(':ExactPublisher', SelectedPublisher);
+        MatchQuery.Open;
+      finally MatchQuery.Free; end;
       MatchedBooksSQL := 'SELECT BookID FROM temp.MHLGenreMatches WHERE ViewID=' + QuotedStr(FMatchedViewID);
     end;
     if FLoadMemos then MemoFields := 'b.Review, b.Annotation, '

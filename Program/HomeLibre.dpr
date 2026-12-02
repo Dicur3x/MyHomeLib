@@ -294,6 +294,7 @@ uses
   unit_IndexPublisherSeriesThread in 'UtilsImpl\unit_IndexPublisherSeriesThread.pas',
   unit_PublisherSeriesSource in 'UtilsImpl\unit_PublisherSeriesSource.pas',
   unit_PublisherSeriesView in 'Forms\unit_PublisherSeriesView.pas',
+  frm_PublisherBrowse in 'Forms\frm_PublisherBrowse.pas',
   unit_Events in 'Units\unit_Events.pas',
   frm_DeleteCollection in 'Forms\frm_DeleteCollection.pas' {dlgDeleteCollection},
   frm_UpdateFromFile in 'Forms\frm_UpdateFromFile.pas' {dlgUpdateFromFile},

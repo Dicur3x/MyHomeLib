@@ -167,6 +167,7 @@ const
   SF_GENRE_CODES = 'GenreCodes';
   SF_ANNOTATION  = 'Annotation';
   SF_PUBLISHER   = 'Publisher';
+  SF_PUBLISHER_EXACT = 'PublisherExact';
   SF_TRANSLATORS = 'Translators';
   SF_CITY        = 'City';
   SF_PUBYEAR     = 'PubYear';

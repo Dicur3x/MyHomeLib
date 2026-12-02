@@ -35,7 +35,8 @@ function SameBookSearchCriteria(const A, B: TBookSearchCriteria): Boolean;
   end;
 begin
   Result := (A.QueryMode = B.QueryMode) and (A.FullName = B.FullName) and
-    (A.Publisher = B.Publisher) and (A.Translators = B.Translators) and
+    (A.Publisher = B.Publisher) and (A.PublisherExact = B.PublisherExact) and
+    (A.Translators = B.Translators) and
     (A.City = B.City) and (A.PubYear = B.PubYear) and (A.ISBN = B.ISBN) and
     (A.ExactTitle = B.ExactTitle) and SameNames(A.ExactTitles, B.ExactTitles) and
     SameNames(A.LibraryIDs, B.LibraryIDs) and (A.NotesOnly = B.NotesOnly) and

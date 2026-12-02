@@ -359,6 +359,7 @@
         <DCCReference Include="UtilsImpl\unit_IndexPublisherSeriesThread.pas"/>
         <DCCReference Include="UtilsImpl\unit_PublisherSeriesSource.pas"/>
         <DCCReference Include="Forms\unit_PublisherSeriesView.pas"/>
+        <DCCReference Include="Forms\frm_PublisherBrowse.pas"/>
         <DCCReference Include="Units\unit_Events.pas"/>
         <DCCReference Include="Forms\frm_DeleteCollection.pas">
             <Form>dlgDeleteCollection</Form>
