@@ -49,6 +49,8 @@ type
     ExpectedCaption, Failure, ChoiceExtension: string;
     OptionsSeen: Boolean;
     Deadline: UInt64;
+    MenuRebuilds: Integer;
+    procedure MenuChanged(Sender: TObject; Source:TMenuItem; Rebuild:Boolean);
     procedure Tick(Sender: TObject);
     function MessageReceived(const Text: string; Flags: Longint = MB_OK): Integer;
   end;
@@ -653,6 +655,11 @@ begin
   end;
 end;
 
+procedure TMLIMenuProgressProbe.MenuChanged(Sender: TObject; Source:TMenuItem; Rebuild:Boolean);
+begin
+  if Rebuild then Inc(MenuRebuilds);
+end;
+
 function TMLIMenuProgressProbe.MessageReceived(const Text: string; Flags: Longint): Integer;
 begin
   if Text.StartsWith('Во время экспорта возникли ошибки') then Failure:=Text;
@@ -787,6 +794,27 @@ begin
       frmMain.pmMain.OnPopup(frmMain.pmMain); MenuEntry(frmMain.pmiScripts,850); MenuEntry(frmMain.pmiScripts,854);
     end;
     Writeln('PASS conversion menu offers new text containers and deferred PDF/DjVu text-layer validation');
+    var Script:=TMenuItem.Create(nil);
+    var Separator:=TMenuItem.Create(nil);
+    try
+      Script.Caption:='Fixture script';
+      Separator.Caption:='-';
+      frmMain.mmiScripts.Add(Script);
+      frmMain.mmiScripts.Add(Separator);
+      frmMain.miBook.OnClick(frmMain.miBook);
+      Require(not Separator.Visible,'Trailing separator remained visible');
+      var SavedMenuChange:=frmMain.MainMenu.OnChange;
+      frmMain.MainMenu.OnChange:=Probe.MenuChanged;
+      try
+        for var RepeatOpen:=1 to 25 do
+        begin
+          frmMain.miBook.OnClick(frmMain.miBook);
+          frmMain.acBookDelete.Update;
+        end;
+        Require(Probe.MenuRebuilds=0,'Stable book menu was rebuilt during repeated updates');
+      finally frmMain.MainMenu.OnChange:=SavedMenuChange; end;
+    finally Separator.Free; Script.Free; end;
+    Writeln('PASS stable book menu updates do not rebuild the native menu');
     if ParamStr(2)='layout' then
     begin
       Writeln('PASS conversion menu layout retains sync copying and rejects unsupported converter commands');

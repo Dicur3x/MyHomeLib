@@ -3367,6 +3367,7 @@ begin
   pmScripts.Items.Clear; pmiScripts.Clear; mmiScripts.Clear;
   pmMain.OnPopup:=BookMenuPopup; pmScripts.OnPopup:=UpdateConversionMenu;
   miBook.OnClick:=UpdateConversionMenu;
+  acBookDelete.OnUpdate:=ShowBookDelete;
   pmiScripts.Caption:='Свои сценарии'; mmiScripts.Caption:=pmiScripts.Caption;
   Item:=TMenuItem.Create(pmScripts); Item.Caption:='Сохранить как…';
   Item.Tag:=0; Item.OnClick:=SendToDeviceExecute; pmScripts.Items.Add(Item);
@@ -3432,27 +3433,34 @@ end;
 procedure TfrmMain.UpdateConversionMenu(Sender: TObject);
 var Tree: TBookTree; Book: PBookRecord; SourceType: string; HasBook: Boolean;
   procedure UpdateItems(Parent: TMenuItem; HideEmptyParent: Boolean);
-  var VisibleCount: Integer; Item: TMenuItem; Previous: TMenuItem;
+  var Item:TMenuItem; Visible: TArray<Boolean>; HasVisibleItem:Boolean; Separator:Integer;
   begin
-    VisibleCount:=0; Previous:=nil;
+    SetLength(Visible,Parent.Count);
+    HasVisibleItem:=False; Separator:=-1;
     for var I:=0 to Parent.Count-1 do
     begin
       Item:=Parent.Items[I];
+      if Item.Caption='-' then
+      begin
+        if HasVisibleItem and (Separator<0) then Separator:=I;
+        Continue;
+      end;
       if (Item.Tag>=850) and (Item.Tag<=856) then
       begin
         case Item.Tag of
-          850,854: Item.Visible:=HasBook;
-        else Item.Visible:=SourceType='fb2'; end;
-      end;
-      if Item.Caption='-' then
-      begin
-        Item.Visible:=Assigned(Previous) and (Previous.Caption<>'-');
-        if Item.Visible then Previous:=Item;
+          850,854: Visible[I]:=HasBook;
+        else Visible[I]:=SourceType='fb2'; end;
       end
-      else if Item.Visible then begin Inc(VisibleCount); Previous:=Item; end;
+      else Visible[I]:=Item.Visible;
+      if not Visible[I] then Continue;
+      if Separator>=0 then Visible[Separator]:=True;
+      Separator:=-1;
+      HasVisibleItem:=True;
     end;
-    if Assigned(Previous) and (Previous.Caption='-') then Previous.Visible:=False;
-    if HideEmptyParent then Parent.Visible:=VisibleCount>0;
+    // Do not toggle a trailing separator or rebuild a stable native menu.
+    for var I:=0 to High(Visible) do
+      if Parent.Items[I].Visible<>Visible[I] then Parent.Items[I].Visible:=Visible[I];
+    if HideEmptyParent and (Parent.Visible<>HasVisibleItem) then Parent.Visible:=HasVisibleItem;
   end;
 begin
   SourceType:=''; HasBook:=False;
@@ -9207,7 +9215,6 @@ procedure TfrmMain.ShowBookDelete(Sender: TObject);
 begin
   if FBookDeleteCaption='' then
   begin FBookDeleteCaption:=acBookDelete.Caption; FBookDeleteHint:=acBookDelete.Hint; end;
-  acBookDelete.OnUpdate:=ShowBookDelete;
   if ActiveView=FavoritesView then
   begin
     acBookDelete.Caption:='Удалить из исходных коллекций…';
