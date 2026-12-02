@@ -93,6 +93,15 @@ var C: IBookCollection; CID, A, B, D, GroupID, Calls: Integer; Book, Other: TBoo
       Require((Local.SelectSourcePriority([IndexedSource,OwnSource])=0) and
         (Local.Groups(0,1)[0].KeepID=First) and
         (Local.SelectedCount=0),'Metadata candidates were marked without review');
+      var AlternateIndex:=-1;
+      var Copies:=View.Books(Group.ID);
+      for var I:=0 to High(Copies) do
+        if Copies[I].Value.CopyKey='metadata-alternative' then AlternateIndex:=I;
+      Require(AlternateIndex>=0,'The archive alternative is missing from the metadata family');
+      View.Choose(Group.ID,AlternateIndex,False);
+      for var Entry in View.Books(Group.ID) do
+        if Entry.Kept then Require(Entry.Value.SourceName=AlternativeSource,'A manually kept file displays the old source');
+      Linked.ClearSelection;
       Local.Choose(Group.ID,Second,True);
       Require((Local.SelectSourcePriority([OwnSource,IndexedSource,OtherArchive])=0) and
         (Local.Groups(0,1)[0].KeepID=Second) and (Local.SelectedCount=1),

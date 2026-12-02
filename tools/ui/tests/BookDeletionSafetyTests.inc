@@ -142,7 +142,7 @@ begin
   if Confirm.Visible then Confirm.Click;
 end;
 
-type TBookDeletionSafetyScenario = (bdsGeneral, bdsFLibrary, bdsLifecycle, bdsFLibraryReal, bdsFiltered, bdsTransferGuard);
+type TBookDeletionSafetyScenario = (bdsGeneral, bdsFLibrary, bdsLifecycle, bdsFLibraryReal, bdsFiltered, bdsTransferGuard, bdsSameArchiveMember);
 
 procedure TestBookDeletionSafety(Scenario: TBookDeletionSafetyScenario = bdsGeneral);
 var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, FailID, GoodID,
@@ -302,6 +302,43 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
       Require(Zip.FileCount=2-Ord(Removed),'Unexpected files in the shared archive after deletion');
       Require(TEncoding.UTF8.GetString(Bytes)=XML('unselected.fb2'),'Other archive member is no longer readable');
     finally Zip.Free; end;
+  end;
+
+  procedure SameArchiveMember;
+  begin
+    Settings.DeleteFiles:=True;
+    Sources('same-member');
+    var AliasID:=Insert('Second card for the same member','same-member.zip','chosen','.fb2');
+    Require(AliasID<>ArchiveID,'Same-member fixture did not create an independent catalogue record');
+    Rows([ArchiveID]);
+    Execute(True,False,1,1,0,nil,20000,
+      procedure(Progress:TForm)
+      begin
+        var Details:=TLabel(Progress.FindComponent('BookDeletionDetails'));
+        Require(string(Details.Caption).Contains('дополнительные записи (1)'),
+          'The review did not disclose the additional catalogue record');
+        Require(THashSHA2.GetHashStringFromFile(ArchivePath)=BeforeArchive,
+          'The archive changed before shared-member confirmation');
+        TButton(Progress.FindComponent('StopBookDeletion')).Click;
+      end,1);
+    Require(Exists(ArchiveID) and Exists(AliasID),'Cancel removed a shared member card');
+    ProtectedArchive;
+    Rows([ArchiveID]);
+    var AdditionalReviewed:=False;
+    Execute(True,False,1,1,0,nil,20000,
+      procedure(Progress:TForm)
+      begin
+        var Details:=TLabel(Progress.FindComponent('BookDeletionDetails'));
+        if string(Details.Caption).Contains('дополнительные записи (1)') then
+        begin
+          Require(not AdditionalReviewed,'The same additional records were prompted twice');
+          AdditionalReviewed:=True;
+        end;
+      end);
+    Require(AdditionalReviewed and not Exists(ArchiveID) and not Exists(AliasID) and Exists(OtherID),
+      'An explicitly confirmed shared member deletion did not remove exactly its two records');
+    ProtectedArchive(True);
+    Writeln('PASS Main confirms both catalogue records for one archive member, preserves a neighbor and honors cancellation');
   end;
 
   procedure FLibraryPictureDeletion;
@@ -956,6 +993,7 @@ begin
     FreeAndNil(frmMain); Settings.ActiveCollection := PrivateID; Settings.ActivePage := PAGE_SEARCH;
     Application.CreateForm(TfrmMain,frmMain); Collection := SystemDB.GetCollection(PrivateID);
     case Scenario of
+      bdsSameArchiveMember: begin SameArchiveMember; Exit; end;
       bdsFLibrary: begin FLibraryPictureDeletion; Exit; end;
       bdsFLibraryReal: begin DeleteRealFLibraryDuplicate; Exit; end;
       bdsLifecycle: begin StopOrCloseDeletion(False); StopOrCloseDeletion(True); Exit; end;
@@ -1174,38 +1212,7 @@ begin
     finally PairZip.Free; end;
     Writeln('PASS one review covers two shared archives and preserves both unselected books');
 
-    Sources('same-member');
-    var AliasID:=Insert('Second card for the same member','same-member.zip','chosen','.fb2');
-    Require(AliasID<>ArchiveID,'Same-member fixture did not create an independent catalogue record');
-    Rows([ArchiveID]);
-    Execute(True,False,1,1,0,nil,20000,
-      procedure(Progress:TForm)
-      begin
-        var Details:=TLabel(Progress.FindComponent('BookDeletionDetails'));
-        Require(string(Details.Caption).Contains('дополнительные записи (1)'),
-          'The review did not disclose the additional catalogue record');
-        Require(THashSHA2.GetHashStringFromFile(ArchivePath)=BeforeArchive,
-          'The archive changed before shared-member confirmation');
-        TButton(Progress.FindComponent('StopBookDeletion')).Click;
-      end,1);
-    Require(Exists(ArchiveID) and Exists(AliasID),'Cancel removed a shared member card');
-    ProtectedArchive;
-    Rows([ArchiveID]);
-    var AdditionalReviewed:=False;
-    Execute(True,False,1,1,0,nil,20000,
-      procedure(Progress:TForm)
-      begin
-        var Details:=TLabel(Progress.FindComponent('BookDeletionDetails'));
-        if string(Details.Caption).Contains('дополнительные записи (1)') then
-        begin
-          Require(not AdditionalReviewed,'The same additional records were prompted twice');
-          AdditionalReviewed:=True;
-        end;
-      end);
-    Require(AdditionalReviewed and not Exists(ArchiveID) and not Exists(AliasID) and Exists(OtherID),
-      'An explicitly confirmed shared member deletion did not remove exactly its two records');
-    ProtectedArchive(True);
-    Writeln('PASS Main confirms both catalogue records for one archive member, preserves a neighbor and honors cancellation');
+    SameArchiveMember;
 
     Trace('delete safety references across collections');
     Sources('archive-review-cancel'); Rows([ArchiveID]);

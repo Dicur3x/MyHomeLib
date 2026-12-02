@@ -7511,6 +7511,7 @@ begin
       else if ParamStr(1) = 'catalogue-source-index' then begin TestCatalogueSourceIndex(One); TestIndexedArchiveReferences; end
       else if ParamStr(1) = 'missing-record-selection' then TestMissingRecordSelection
       else if ParamStr(1) = 'book-deletion' then TestBookDeletionSafety
+      else if ParamStr(1) = 'book-deletion-shared-member' then TestBookDeletionSafety(bdsSameArchiveMember)
       else if ParamStr(1) = 'book-deletion-lifecycle' then TestBookDeletionSafety(bdsLifecycle)
       else if ParamStr(1) = 'book-deletion-filtered' then TestBookDeletionSafety(bdsFiltered)
       else if ParamStr(1) = 'transfer-busy-deletion' then TestBookDeletionSafety(bdsTransferGuard)

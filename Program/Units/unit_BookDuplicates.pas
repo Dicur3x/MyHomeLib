@@ -43,7 +43,7 @@ type
     function PrioritySourceTable: string;
     procedure ReadSelectionCounts;
     procedure LoadPersonalProtection;
-    function LinkedBooks(BookID: Integer): TArray<TDuplicateBook>;
+    function LinkedBooks(BookID: Integer; const PrimaryCaption: string = ''): TArray<TDuplicateBook>;
     function LinkedCopy(const CopyKey: string; BookID: Integer; out SourceName: string): TBookRecord;
     function PreferredLinkedLocation(const Current: TBookRecord; const CopyKey: string;
       out SourceName: string): TBookRecord;
@@ -1374,7 +1374,7 @@ begin
     raise EReadError.Create('Нельзя безопасно заменить основной файл этой книги.');
 end;
 
-function TBookDuplicatePlan.LinkedBooks(BookID: Integer): TArray<TDuplicateBook>;
+function TBookDuplicatePlan.LinkedBooks(BookID: Integer; const PrimaryCaption: string): TArray<TDuplicateBook>;
 var Q, Staged: TSQLiteQuery; Values: TList<TDuplicateBook>; Primary, Entry: TDuplicateBook;
   PreferredKey, Name:string;
 begin
@@ -1399,7 +1399,8 @@ begin
       Primary.SourceName:=FStage.QuerySingleString('SELECT s.PriorityCaption FROM LinkedPromotions p '+
         'JOIN LinkedSourceChoices s ON s.SourceID=p.PreferredSourceID WHERE p.BookID=?',[BookID]);
       if Primary.SourceName='' then Primary.SourceName:=Name;
-    end;
+    end
+    else if PrimaryCaption<>'' then Primary.SourceName:=PrimaryCaption;
     Values.Add(Primary); FreeAndNil(Q);
     Staged:=FStage.NewQuery('SELECT c.CopyKey,s.Caption,c.Selected FROM LinkedCopies c LEFT JOIN LinkedSourceChoices s USING(SourceID) '+
       'WHERE c.BookID=? ORDER BY c.CopyKey',[BookID]);
@@ -2536,12 +2537,8 @@ begin
       begin
         var Owner:=Card.Book.BookKey.BookID;
         if FRegular.FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+TableName+' WHERE BookID=?)',[Owner])<>0 then
-          for var Entry in FLinked.Books(Owner) do
-          begin
-            var VisibleEntry:=Entry;
-            if MetadataMatch and (Entry.CopyKey='') then VisibleEntry.SourceName:=Card.SourceName;
-            Add(VisibleEntry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or (Selected and (Owner<>KeepID)));
-          end
+          for var Entry in FLinked.LinkedBooks(Owner,IfThen(MetadataMatch,Card.SourceName,'')) do
+            Add(Entry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or (Selected and (Owner<>KeepID)))
         else Add(Card,Owner=KeepID,Selected and (Owner<>KeepID));
       end;
     end;
