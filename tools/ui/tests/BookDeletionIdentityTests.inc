@@ -243,6 +243,24 @@ begin
       except on E:EReadError do Rejected:=True; end;
       Require(Rejected,'Deletion fell back to a basename case-fold or ordinal for '+BadName);
     end;
+    MemberBook.FileName:='nested/book'; MemberBook.FileExt:='.epub';
+    Members:=ExactBookDeletionMembers(MemberBook,['nested/book..epub','other/book.epub']);
+    Require((Length(Members)=1) and (Members[0]='nested/book..epub'),
+      'Deletion did not resolve a full path trimmed by an older INPX import');
+    Members:=ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/book.epub']);
+    Require(Members[0]='nested/book.epub','An archive alias overrode an exact path');
+    Rejected:=False;
+    try ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/book .epub']);
+    except on E:EReadError do Rejected:=True; end;
+    Require(Rejected,'Deletion accepted two equally plausible legacy archive members');
+    for var OtherPath in TArray<string>.Create('nested/BOOK.epub','nested/BOOK .epub') do
+    begin
+      Rejected:=False;
+      try ExactBookDeletionMembers(MemberBook,['nested/book..epub',OtherPath]);
+      except on E:EReadError do Rejected:=True; end;
+      Require(Rejected,'A legacy name could override a case-insensitive archive match');
+    end;
+    MemberBook.FileExt:='.fb2';
     MemberBook.FileName:='same'; Rejected:=False;
     try ExactBookDeletionMembers(MemberBook,['same.fb2','x/y.fb2','x\y.fb2']);
     except on E:EReadError do Rejected:=True; end;

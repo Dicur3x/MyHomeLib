@@ -8,18 +8,20 @@ type
   TBookDeletionMemberIndex = class
   private
     FNames: TDictionary<string,string>;
+    FLegacyNames: TDictionary<string,TPair<string,string>>;
     FInventory: TArray<string>;
     function Exact(const Name: string): string;
   public
     constructor Create(const Inventory: TArray<string>);
     destructor Destroy; override;
+    function TryResolveName(const Name: string; out Member: string): Boolean;
     function Resolve(const Book: TBookRecord): TArray<string>;
   end;
 
 function IsWholeBookArchive(const Book: TBookRecord): Boolean;
 
-// Resolves only a proved full internal path. Unlike read-time compatibility
-// fallback this must never choose a basename, wildcard or legacy ordinal.
+// Resolves a proved full internal path, including unique names transformed by
+// legacy INPX filename cleanup. Never uses the ordinal.
 // FBD containers require exactly one matching descriptor/payload pair.
 function ExactBookDeletionMembers(const Book: TBookRecord;
   const Inventory: TArray<string>): TArray<string>;
@@ -52,8 +54,51 @@ end;
 
 destructor TBookDeletionMemberIndex.Destroy;
 begin
+  FLegacyNames.Free;
   FNames.Free;
   inherited;
+end;
+
+function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string): Boolean;
+var Key, Extension, Stem: string; Match: TPair<string,string>;
+
+  procedure AddAlias(const Alias, Path: string);
+  var Folded: string; Previous: TPair<string,string>;
+  begin
+    if (Alias='') or SameText(Alias,Path.Replace('\','/')) then Exit;
+    Folded:=LowerCase(Alias);
+    if FLegacyNames.TryGetValue(Folded,Previous) then
+    begin
+      if Previous.Value<>Path then FLegacyNames[Folded]:=Default(TPair<string,string>);
+    end
+    else FLegacyNames.Add(Folded,TPair<string,string>.Create(Alias,Path));
+  end;
+begin
+  Key:=Name.Replace('\','/');
+  if FNames.TryGetValue(Key,Member) then
+    Exit(not (Member.EndsWith('/') or Member.EndsWith('\')));
+  if not Assigned(FLegacyNames) then
+  begin
+    FLegacyNames:=TDictionary<string,TPair<string,string>>.Create;
+    for var Path in FInventory do
+    begin
+      if Path.EndsWith('/') or Path.EndsWith('\') then Continue;
+      Extension:=ExtractFileExt(Path);
+      if Extension='' then Continue;
+      AddAlias(TrimmedArchiveBookPath(Path),Path);
+      // Reconstruct the legacy INPX stem, preserving its archive directories.
+      Stem:=Copy(Path,1,Length(Path)-Length(Extension)).Replace('/','\').Replace(#9,'');
+      AddAlias(CheckSymbols(Trim(Stem)).Replace('\','/')+Extension,Path);
+    end;
+    // The reader checks a case-insensitive full path before using a legacy alias.
+    for var Path in FNames.Keys do
+    begin
+      var Folded:=LowerCase(Path);
+      if FLegacyNames.ContainsKey(Folded) then FLegacyNames[Folded]:=Default(TPair<string,string>);
+    end;
+  end;
+  Result:=FLegacyNames.TryGetValue(LowerCase(Key),Match) and (Match.Value<>'') and (Match.Key=Key);
+  if Result then Member:=Match.Value;
 end;
 
 function TBookDeletionMemberIndex.Exact(const Name:string):string;
@@ -65,7 +110,7 @@ begin
 end;
 
 function TBookDeletionMemberIndex.Resolve(const Book:TBookRecord):TArray<string>;
-var Format:TBookFormat; Member,Descriptor,Payload:string; PairCount:Integer;
+var Format:TBookFormat; Member,Actual,Descriptor,Payload:string; PairCount:Integer;
 begin
   Format:=Book.GetBookFormat(TPath.Combine(Book.CollectionRoot,Book.Folder));
   if not (Format in [bfFb2Archive,bfRawArchive,bfFbd]) then
@@ -76,7 +121,9 @@ begin
     if Member='' then
       raise EReadError.Create('Для удаления недостаточно номера файла внутри архива. Нужен его точный путь.');
     if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
-    Exit(TArray<string>.Create(Exact(Member)));
+    if not TryResolveName(Member,Actual) then
+      raise EReadError.Create('В архиве не найден однозначный путь книги: '+Member);
+    Exit(TArray<string>.Create(Actual));
   end;
   if (Book.FileExt='') or SameText(Book.FileExt,'.fbd') then
     raise EReadError.Create('В каталоге не указан формат файла книги внутри FBD-архива.');
@@ -85,7 +132,6 @@ begin
     if SameText(ExtractFileExt(Name),'.fbd') then
     begin
       var Candidate:=ChangeFileExt(Name,Book.FileExt).Replace('\','/');
-      var Actual:string;
       if FNames.TryGetValue(Candidate,Actual) and not Actual.EndsWith('/') and not Actual.EndsWith('\') then
       begin Inc(PairCount); Descriptor:=Name; Payload:=Actual; end;
     end;

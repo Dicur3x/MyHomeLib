@@ -3614,7 +3614,6 @@
       end
       object miAddToGroup: TMenuItem
         Caption = #1044#1086#1073#1072#1074#1080#1090#1100#32#1074#32#1075#1088#1091#1087#1087#1091
-        OnClick = acBookAdd2GroupExecute
         object TMenuItem
         end
       end
@@ -4858,11 +4857,6 @@
       Hint = #1044#1086#1073#1072#1074#1080#1090#1100' '#1074' '#1080#1079#1073#1088#1072#1085#1085#1086#1077
       ImageIndex = 13
       OnExecute = acBookAdd2FavoritesExecute
-    end
-    object acBookAdd2Group: TAction
-      Category = #1050#1085#1080#1075#1072
-      Caption = #1044#1086#1073#1072#1074#1080#1090#1100' '#1074' '#1075#1088#1091#1087#1087#1091
-      OnExecute = acBookAdd2GroupExecute
     end
     object acBookRemoveFromGroup: TAction
       Category = #1050#1085#1080#1075#1072

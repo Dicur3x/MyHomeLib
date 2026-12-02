@@ -18,7 +18,7 @@ implementation
 
 uses Winapi.Windows, System.Classes, System.IOUtils, System.Generics.Collections, SQLiteWrap,
   unit_BookDeletionBinding, unit_BookDeletionInventory,
-  unit_ZipMemberDeletion, unit_MHLArchiveHelpers, unit_FLibraryCompat;
+  unit_BookDeletionMembers, unit_ZipMemberDeletion, unit_MHLArchiveHelpers, unit_FLibraryCompat;
 
 type
   TCheckedArchive = class
@@ -27,7 +27,8 @@ type
     Conflict: string;
     SelectedIDs: TDictionary<Integer,Byte>;
     SelectedCopies: TDictionary<string,Byte>;
-    RemovedNames, RetainedNames, ExactRemovedNames: TDictionary<string,Byte>;
+    RemovedNames, ExactRemovedNames: TDictionary<string,Byte>;
+    MemberIndex: TBookDeletionMemberIndex;
     MatchingRecords: TList<TBookRecord>;
     constructor Create(const Value: TArchiveDeletionTask);
     destructor Destroy; override;
@@ -52,8 +53,7 @@ begin
   end
   else
     for var Book in Binding.ExpectedBooks do SelectedIDs.Add(Book.BookKey.BookID,0);
-  // Refuse even a case-insensitive conflict. The ordinary reader can use a
-  // case-insensitive filename or basename when a source supplied one.
+  // Protect other records even when their reader can find the member by case.
   for var Name in Task.Members do
   begin
     RemovedNames.AddOrSetValue(LowerCase(NormalName(Name)),0);
@@ -64,7 +64,7 @@ end;
 destructor TCheckedArchive.Destroy;
 begin
   MatchingRecords.Free; ExactRemovedNames.Free;
-  RetainedNames.Free; RemovedNames.Free; SelectedCopies.Free; SelectedIDs.Free;
+  MemberIndex.Free; RemovedNames.Free; SelectedCopies.Free; SelectedIDs.Free;
   inherited;
 end;
 
@@ -77,17 +77,17 @@ begin
 end;
 
 procedure TCheckedArchive.LoadInventory(const Cancelled:TFunc<Boolean>; var InventoryChars:Int64);
+var Inventory: TArray<string>;
 begin
-  if Assigned(RetainedNames) then Exit;
-  RetainedNames:=TDictionary<string,Byte>.Create;
-  for var Name in ReadBookDeletionInventory(Task.Archive,Task.SourceIdentity,Cancelled) do
+  if Assigned(MemberIndex) then Exit;
+  Inventory:=ReadBookDeletionInventory(Task.Archive,Task.SourceIdentity,Cancelled);
+  for var Name in Inventory do
   begin
     Inc(InventoryChars,Length(Name));
     if InventoryChars>8*1024*1024 then
       raise EReadError.Create('Слишком много имён в выбранных архивах. Удалите книги меньшими группами.');
-    var Key:=NormalName(Name);
-    if not RemovedNames.ContainsKey(LowerCase(Key)) then RetainedNames.AddOrSetValue(Key,0);
   end;
+  MemberIndex:=TBookDeletionMemberIndex.Create(Inventory);
 end;
 
 function SourceKey(const Path: string): string;
@@ -267,9 +267,9 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
   end;
 
   procedure CheckRows(Database:TSQLiteDatabase; const SQL,DefaultRoot:string; CID:Integer; HasRoot:Boolean);
-  var Query:TSQLiteQuery; Book:TBookRecord; Path,Key,LastFolder,LastRoot,LastKey,CopyKey,Member:string;
+  var Query:TSQLiteQuery; Book:TBookRecord; Path,Key,LastFolder,LastRoot,LastKey,CopyKey,Member,Actual:string;
     Format:TBookFormat; Target:TCheckedArchive;
-    CachedFolder,MatchesCachedFolder,LastWasLink,IsLink,WholeSource,Descriptor:Boolean;
+    CachedFolder,MatchesCachedFolder,LastWasLink,IsLink,WholeSource,Descriptor,Resolved,ExactRemoved:Boolean;
     BookID: Integer;
   begin
     Book:=Default(TBookRecord);
@@ -338,20 +338,22 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           begin
             Book.FileName:=Query.FieldAsString(2); Book.FileExt:=Query.FieldAsString(3);
           end;
-          if not WholeSource and not Target.Task.WholeSource then
-            Target.LoadInventory(Cancelled,InventoryChars);
-          Member:=Book.FileName;
-          if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
-          if WholeSource or Target.Task.WholeSource or Descriptor or
-            not Target.RetainedNames.ContainsKey(NormalName(Member)) then
+          Resolved:=False;
+          if not WholeSource and not Target.Task.WholeSource and not Descriptor then
           begin
-            // Only a primary row with an exact member name can be added to
-            // this catalogue's receipt. Keep fallback names and other
-            // collections protected, as well as cards with another file.
+            Target.LoadInventory(Cancelled,InventoryChars);
+            Member:=Book.FileName;
+            if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
+            Resolved:=Target.MemberIndex.TryResolveName(Member,Actual);
+          end;
+          if not Resolved or Target.RemovedNames.ContainsKey(LowerCase(NormalName(Actual))) then
+          begin
+            // Only a proved full path in the current catalogue can join its receipt.
+            ExactRemoved:=Resolved and Target.ExactRemovedNames.ContainsKey(NormalName(Actual));
             if IncludeMatchingRecords and Target.Binding.RemoveRecords and
               (CID=Target.Binding.CollectionID) and isLocalCollection(Info.CollectionType) and
               not (HasRoot or IsLink or WholeSource or Target.Task.WholeSource or Descriptor) and
-              Target.ExactRemovedNames.ContainsKey(NormalName(Member)) and (Query.FieldAsInt(6)=0) then
+              ExactRemoved and (Query.FieldAsInt(6)=0) then
             begin
               if not Assigned(Target.MatchingRecords) then Target.MatchingRecords:=TList<TBookRecord>.Create;
               Book.BookKey:=CreateBookKey(BookID,CID);
@@ -360,7 +362,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
             end
             else
             begin
-              if Target.ExactRemovedNames.ContainsKey(NormalName(Member)) and (CID<>Target.Binding.CollectionID) then
+              if ExactRemoved and (CID<>Target.Binding.CollectionID) then
                 Target.Conflict:='На этот файл указывает запись в коллекции «'+Info.DisplayName+'».'
               else
                 Target.Conflict:='Файл используется другой записью или точный путь к нему не удалось проверить.';

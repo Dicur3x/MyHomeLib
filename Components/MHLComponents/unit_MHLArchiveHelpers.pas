@@ -130,6 +130,7 @@ type
   );
 
 function IsComicPageName(const Name: string): Boolean;
+function TrimmedArchiveBookPath(const Name: string): string;
 function IsArchiveExt(const FileName: string): Boolean;
 function IsSevenZipArchive(const FileName: string): Boolean;
 
@@ -559,15 +560,22 @@ begin
   CopyEntryToStream(Index, Stream);
 end;
 
+function TrimmedArchiveBookPath(const Name: string): string;
+var Ext, Stem: string;
+begin
+  Ext:=ExtractFileExt(Name);
+  if Ext='' then Exit('');
+  Stem:=Copy(Name,1,Length(Name)-Length(Ext));
+  Result:=Stem.TrimRight([' ','.']).Replace('\','/')+Ext;
+end;
+
 function TMHLZip.FindBookIndex(const AFileName: string; const LegacyIndex: Integer): Integer;
 var Method: Word; Key: string;
   function MatchesTrimmedName(const Name: string): Boolean;
-  var Ext, Stem: string;
+  var Candidate: string;
   begin
-    Ext:=ExtractFileExt(Name);
-    if Ext='' then Exit(False);
-    Stem:=Copy(Name,1,Length(Name)-Length(Ext));
-    Result:=SameText(Stem.TrimRight([' ','.']).Replace('\','/')+Ext,Key);
+    Candidate:=TrimmedArchiveBookPath(Name);
+    Result:=(Candidate<>'') and SameText(Candidate,Key);
   end;
 begin
   Result := FindEntryIndex(AFileName);

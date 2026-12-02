@@ -159,7 +159,7 @@ const requiredViews = {
   'toolbar-icon-theme': ['PASS catalogue toolbar uses contrast-appropriate native artwork'],
   'archive-member-engines': ['PASS fragmented ZIP groups bounded ranges and recovers a killed writer', 'PASS exact ZIP member deletion preserves bytes names comments and bounded workspace', 'PASS interrupted ZIP block and metadata writes recover without an archive clone', 'PASS killed own ZIP worker recovers partial payload and metadata writes', 'PASS ZIP64 offsets above 4 GiB recover with sub-128-KiB journal', 'PASS ZIP recovery rejects replaced files and ambiguous exact paths', 'PASS read-only 7z deletion planner retains original compressed blocks and metadata with bounded virtual output', 'PASS adjacent 7z writes use one bounded recovery block with the original SHA-256', 'PASS partial solid 7z removal is rejected before any source mutation', 'PASS in-place PPMd and LZMA2 removal recovers ten interruption phases and killed workers without an archive clone', 'PASS background 7z queue removes multiple exact members from one and different archives'],
   'archive-deletion-owner': ['PASS archive change guard follows physical aliases and blocks current source readers without blocking other archives', 'PASS archive queue batches exact members across archives while UI timers continue and catalogue receipts remain durable', 'PASS archive queue stop finishes current archive preserves queued sources and rejects missing members without mutation', 'PASS owner-coordinated archive queue waits for catalogue commit off the UI thread and stops before queued sources', 'PASS rejected or abandoned owner retains recoverable journals and fresh owner completes them safely'],
-  'book-deletion-shared-member': ['PASS Main confirms both catalogue records for one archive member, preserves a neighbor and honors cancellation'],
+  'book-deletion-shared-member': ['PASS Main confirms both catalogue records for one archive member, preserves a neighbor and honors cancellation', 'PASS Main removes a legacy EPUB name with a doubled dot and protects an unrelated member'],
   'book-deletion-identity': ['PASS conditional deletion rejects reused IDs foreign cards and outer transactions while preserving catalogue and groups', 'PASS conditional deletion rolls back failures and replays split commits without touching physical sources or other collections'],
   'book-deletion-lifecycle': ['PASS Main stop finishes current archive and catalogue records', 'PASS Main close finishes current archive and catalogue records',
     'PASS deletion progress stays visible when Main minimizes and can be pinned and unpinned'],
@@ -1234,7 +1234,7 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
         (rows.length!==1||rows.some(r=>!['usage_read','usage_fb2','usage_epub'].every(key=>Array.isArray(r[key])))))throw Error('Native actual-format usage checks were not executed');
     }
     const expectedPasses = mode === 'conversion-menu' && subcase === 'layout'
-      ? ['PASS conversion menu accepts legacy and unknown suffixes', 'PASS conversion menu offers new text containers', 'PASS conversion menu layout retains sync copying']
+      ? ['PASS conversion menu accepts legacy and unknown suffixes', 'PASS conversion menu offers new text containers', 'PASS hovering over the group submenu does not write books', 'PASS conversion menu layout retains sync copying']
       : mode === "filter-captions" && subcase
       ? filterCaptionPasses(subcase)
       : mode === "group-book-identity" && subcase

@@ -794,6 +794,43 @@ begin
       frmMain.pmMain.OnPopup(frmMain.pmMain); MenuEntry(frmMain.pmiScripts,850); MenuEntry(frmMain.pmiScripts,854);
     end;
     Writeln('PASS conversion menu offers new text containers and deferred PDF/DjVu text-layer validation');
+    Require(SystemDB.AddGroup('Native popup fixture'),'Unable to prepare a group for the native menu');
+    var GroupIterator:=SystemDB.GetGroupIterator;
+    var PopupGroup:TGroupData;
+    var GroupID:=0;
+    while GroupIterator.Next(PopupGroup) do
+      if PopupGroup.Text='Native popup fixture' then
+      begin
+        GroupID:=PopupGroup.GroupID;
+        Break;
+      end;
+    GroupIterator:=nil;
+    Require(GroupID>0,'Missing native menu group');
+    var GroupItem:=TMenuItem.Create(nil);
+    var GroupMenuVisible:=frmMain.miAddToGroup.Visible;
+    var PreviousStatus:=frmMain.StatusMessage;
+    try
+      GroupItem.Caption:=PopupGroup.Text;
+      GroupItem.Tag:=GroupID;
+      GroupItem.OnClick:=frmMain.GroupMenuItemClick;
+      frmMain.miAddToGroup.Add(GroupItem);
+      frmMain.miAddToGroup.Visible:=True;
+      Require(Assigned(frmMain.tvBooksSR.FocusedNode) and (frmMain.tvBooksSR.CheckedCount=0),
+        'Native menu fixture requires a focused unchecked book');
+      frmMain.StatusMessage:='Popup untouched';
+      Require(frmMain.MainMenu.DispatchPopup(frmMain.miAddToGroup.Handle),
+        'Main did not dispatch the group submenu');
+      Require((frmMain.StatusMessage='Popup untouched') and (SystemDB.GroupBookCount(GroupID)=0),
+        'Opening the group submenu ran a book operation');
+      GroupItem.Click;
+      Require(SystemDB.GroupBookCount(GroupID)=1,'Choosing a group no longer adds the book');
+    finally
+      GroupItem.Free;
+      frmMain.miAddToGroup.Visible:=GroupMenuVisible;
+      frmMain.StatusMessage:=PreviousStatus;
+      SystemDB.DeleteGroup(GroupID);
+    end;
+    Writeln('PASS hovering over the group submenu does not write books and an explicit choice still works');
     var Script:=TMenuItem.Create(nil);
     var Separator:=TMenuItem.Create(nil);
     try
@@ -810,6 +847,7 @@ begin
         begin
           frmMain.miBook.OnClick(frmMain.miBook);
           frmMain.acBookDelete.Update;
+          frmMain.acBookDetails.Update;
         end;
         Require(Probe.MenuRebuilds=0,'Stable book menu was rebuilt during repeated updates');
       finally frmMain.MainMenu.OnChange:=SavedMenuChange; end;

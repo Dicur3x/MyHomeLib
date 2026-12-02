@@ -446,7 +446,6 @@ type
     acBookAdd2DownloadList: TAction;
     acBookMarkAsRead: TAction;
     acBookAdd2Favorites: TAction;
-    acBookAdd2Group: TAction;
     acBookRemoveFromGroup: TAction;
     acBookShowInfo: TAction;
     acBookCopy2Collection: TAction;
@@ -729,7 +728,6 @@ type
     procedure UpdateBookAction(Sender: TObject);
     procedure tmrCheckUpdatesTimer(Sender: TObject);
     procedure acBookAdd2FavoritesExecute(Sender: TObject);
-    procedure acBookAdd2GroupExecute(Sender: TObject);
     procedure acBookRemoveFromGroupExecute(Sender: TObject);
     procedure acViewSetInfoPriorityExecute(Sender: TObject);
     procedure tmrSearchSTimer(Sender: TObject);
@@ -11245,11 +11243,6 @@ begin
     AddBookToGroup(Sender);
 end;
 
-procedure TfrmMain.acBookAdd2GroupExecute(Sender: TObject);
-begin
-  if FSystemData.ActivateGroup(FAVORITES_GROUP_ID) then AddBookToGroup(Sender);
-end;
-
 procedure TfrmMain.acBookRemoveFromGroupExecute(Sender: TObject);
 begin
   if ActiveView = FavoritesView then DeleteBookFromGroup(Sender)
@@ -14092,16 +14085,24 @@ begin
 end;
 
 procedure TfrmMain.BookDetailsUpdate(Sender: TObject);
-var Tree: TBookTree; Node: PVirtualNode; Book: PBookRecord;
+var Tree: TBookTree; Node: PVirtualNode; Book: PBookRecord; Available: Boolean;
 begin
-  acBookDetails.Enabled := False;
-  if not Assigned(FCollection) or FStartupLoading or FBookListLoading or (ActiveView = DownloadView) then Exit;
-  GetActiveTree(Tree);
-  if not Assigned(Tree) then Exit;
-  Node := Tree.FocusedNode;
-  if not Assigned(Node) or Tree.IsEffectivelyFiltered[Node] then Exit;
-  Book := Tree.GetNodeData(Node);
-  acBookDetails.Enabled := Assigned(Book) and (Book^.NodeType = ntBookInfo);
+  Available := False;
+  if Assigned(FCollection) and not FStartupLoading and not FBookListLoading and (ActiveView <> DownloadView) then
+  begin
+    GetActiveTree(Tree);
+    if Assigned(Tree) then
+    begin
+      Node := Tree.FocusedNode;
+      if Assigned(Node) and not Tree.IsEffectivelyFiltered[Node] then
+      begin
+        Book := Tree.GetNodeData(Node);
+        Available := Assigned(Book) and (Book^.NodeType = ntBookInfo);
+      end;
+    end;
+  end;
+  // Action updates also run while Windows tracks the menu. Publish the final state once.
+  acBookDetails.Enabled := Available;
 end;
 
 procedure TfrmMain.ShowBookInfo(Sender: TObject);
