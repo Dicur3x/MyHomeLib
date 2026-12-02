@@ -2060,7 +2060,6 @@ begin
   FPublishers.Search.Color := BGColor;
   FPublishers.Tab.Color := clMenuBar;
   SetTreeViewColor2(FPublishers.PublisherList.List);
-  FPublishers.PublisherList.List.Header.Background := BGColor;
   SetTreeViewColor2(tvGenres);
   SetTreeViewColor(tvBooksG);
   SetTreeViewColor(tvBooksSR);
@@ -2343,6 +2342,9 @@ begin
   FPublishers := TPublisherSeriesView.CreateView(Self, pgControl, tvSeries, tvBooksS, PAGE_PUBLISHERS, True);
   FPublishers.Tab.PageIndex := FPublisher.Tab.PageIndex + 1;
   FPublishers.PublisherList.OnSelectionChanged := PublisherNameSelected;
+  FPublishers.PublisherList.List.PopupMenu := pmAuthor;
+  FPublishers.PublisherList.List.OnHeaderDrawQueryElements := SelectorHeaderQueryElements;
+  FPublishers.PublisherList.List.OnAdvancedHeaderDraw := SelectorHeaderDraw;
   FPublishers.Books.Header.PopupMenu := pmHeaders;
   FPublishers.ClearSearch.OnClick := ClearPublisherFilter;
   FPublishers.SearchTimer.Interval := 100;
@@ -3001,12 +3003,16 @@ begin
       tvAuthors.TreeOptions.SelectionOptions:=tvAuthors.TreeOptions.SelectionOptions-[toMultiSelect];
       tvSeries.TreeOptions.SelectionOptions:=tvSeries.TreeOptions.SelectionOptions-[toMultiSelect];
       FPublisher.SeriesTree.TreeOptions.SelectionOptions:=FPublisher.SeriesTree.TreeOptions.SelectionOptions-[toMultiSelect];
+      FPublishers.PublisherList.List.TreeOptions.SelectionOptions:=
+        FPublishers.PublisherList.List.TreeOptions.SelectionOptions-[toMultiSelect];
     end
     else
     begin
       tvAuthors.TreeOptions.SelectionOptions:=tvAuthors.TreeOptions.SelectionOptions+[toMultiSelect];
       tvSeries.TreeOptions.SelectionOptions:=tvSeries.TreeOptions.SelectionOptions+[toMultiSelect];
       FPublisher.SeriesTree.TreeOptions.SelectionOptions:=FPublisher.SeriesTree.TreeOptions.SelectionOptions+[toMultiSelect];
+      FPublishers.PublisherList.List.TreeOptions.SelectionOptions:=
+        FPublishers.PublisherList.List.TreeOptions.SelectionOptions+[toMultiSelect];
     end;
     IsFB2 := isFB2Collection(CollectionType);
     IsNonFB2 := isNonFB2Collection(CollectionType);
@@ -10517,6 +10523,9 @@ begin
         end;
       end;
 
+    PublishersView:
+      strText := string.Join(CRLF, FPublishers.PublisherList.SelectedNames);
+
     GenresView:
       begin
         Node := tvGenres.GetFirstSelected;
@@ -10854,37 +10863,49 @@ end;
 
 procedure TfrmMain.MergeSelectorNamesClick(Sender: TObject);
 var Mode: TBookIteratorMode; Kind: TCatalogNameKind; Dialog: TfrmCatalogNameMerge;
-  IDs: TArray<Integer>; CID, Target: Integer;
+  IDs: TArray<Integer>; PublisherNames: TArray<string>; CID, Target: Integer;
+  PublisherName: string;
 begin
   if not Assigned(FCollection) or IsOnline or FFormBusy or FBookListLoading or
     Assigned(FBookDeletionOperation) or FBookDeletionNeedsRecovery then Exit;
-  if not (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]) then Exit;
+  if not (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView]) then Exit;
   if CollectionTransferPending then begin ShowCollectionTransfer(Sender); Exit; end;
   if CompressionBlocksCatalogChange then Exit;
-  var Selection:=SelectedDeletionSelectors(Mode);
-  if Length(Selection)<2 then Exit;
-  case Mode of
-    bmByAuthor: Kind:=cnAuthors;
-    bmBySeries: Kind:=cnSeries;
-    bmByPublisherSeries: Kind:=cnPublisherSeries;
-  else Exit; end;
-  SetLength(IDs,Length(Selection));
-  for var I:=0 to High(IDs) do IDs[I]:=Selection[I].ID;
+  if ActiveView=PublishersView then
+  begin
+    Kind:=cnPublishers;
+    PublisherNames:=FPublishers.PublisherList.SelectedNames;
+    if Length(PublisherNames)<2 then Exit;
+  end
+  else
+  begin
+    var Selection:=SelectedDeletionSelectors(Mode);
+    if Length(Selection)<2 then Exit;
+    case Mode of
+      bmByAuthor: Kind:=cnAuthors;
+      bmBySeries: Kind:=cnSeries;
+      bmByPublisherSeries: Kind:=cnPublisherSeries;
+    else Exit; end;
+    SetLength(IDs,Length(Selection));
+    for var I:=0 to High(IDs) do IDs[I]:=Selection[I].ID;
+  end;
   CID:=FCollection.CollectionID;
   Target:=0;
   FFormBusy:=True;
   try
     try
       StopFavoriteRefresh(True);
-      Dialog:=TfrmCatalogNameMerge.CreateFor(Self,FCollection,Kind,IDs);
+      Dialog:=TfrmCatalogNameMerge.CreateFor(Self,FCollection,Kind,IDs,PublisherNames);
       try
-        if Dialog.ShowModal=mrOk then Target:=Dialog.TargetID;
+        if Dialog.ShowModal=mrOk then
+          if Kind=cnPublishers then PublisherName:=Dialog.TargetName
+          else Target:=Dialog.TargetID;
       finally Dialog.Free; end;
     except
       on E: Exception do MHLShowWarning(E.Message);
     end;
   finally FFormBusy:=False; end;
-  if (Target=0) or not Assigned(FCollection) or (FCollection.CollectionID<>CID) then Exit;
+  if ((Target=0) and (PublisherName='')) or not Assigned(FCollection) or (FCollection.CollectionID<>CID) then Exit;
   if Kind=cnAuthors then
   begin
     FLastAuthorID:=Target;
@@ -10901,11 +10922,16 @@ begin
     FLastSeriesID:=Target;
     Include(FStaleSelectors,SeriesView);
   end
-  else
+  else if Kind=cnPublisherSeries then
   begin
     FLastPublisherSeriesID:=Target;
     FPublisher.SearchTimer.Enabled:=False;
     SetTextNoChange(FPublisher.Search,'');
+  end
+  else
+  begin
+    FPublishers.PublisherList.PreferredKey:=PublisherSearchKey(PublisherName);
+    SetTextNoChange(FPublishers.Search,'');
   end;
   RefreshBookMetadataViews(CID);
   UpdateFavoriteControls;
@@ -14338,16 +14364,25 @@ begin
   end;
   miAddToSearch.Visible := ActiveView = AuthorsView;
   FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and
-    (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]);
+    (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView]);
   if FSelectorMergeMenu.Visible then
   begin
-    var Mode: TBookIteratorMode;
-    FSelectorMergeMenu.Enabled:=(Length(SelectedDeletionSelectors(Mode))>=2) and
-      not FFormBusy and not FBookListLoading and not Assigned(FBookDeletionOperation) and not FBookDeletionNeedsRecovery;
-    case Mode of
-      bmByAuthor: FSelectorMergeMenu.Caption:='Объединить выбранных авторов…';
-      bmBySeries: FSelectorMergeMenu.Caption:='Объединить выбранные серии…';
-      bmByPublisherSeries: FSelectorMergeMenu.Caption:='Объединить выбранные книжные серии…';
+    var CanMerge:=not FFormBusy and not FBookListLoading and not Assigned(FBookDeletionOperation) and not FBookDeletionNeedsRecovery;
+    if ActiveView=PublishersView then
+    begin
+      FSelectorMergeMenu.Caption:='Объединить выбранные издательства…';
+      FSelectorMergeMenu.Enabled:=CanMerge and FPublishers.PublisherList.Ready and
+        (FPublishers.PublisherList.List.SelectedCount>=2);
+    end
+    else
+    begin
+      var Mode: TBookIteratorMode;
+      FSelectorMergeMenu.Enabled:=(Length(SelectedDeletionSelectors(Mode))>=2) and CanMerge;
+      case Mode of
+        bmByAuthor: FSelectorMergeMenu.Caption:='Объединить выбранных авторов…';
+        bmBySeries: FSelectorMergeMenu.Caption:='Объединить выбранные серии…';
+        bmByPublisherSeries: FSelectorMergeMenu.Caption:='Объединить выбранные книжные серии…';
+      end;
     end;
   end;
   FSelectorDeleteMenu.Visible:=Assigned(FCollection) and (IsLocal or IsOnline) and

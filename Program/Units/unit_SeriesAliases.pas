@@ -4,9 +4,9 @@ interface
 uses System.Classes, System.Generics.Collections, unit_Interfaces,
   unit_CollectionMerge, unit_CollectionWorkerThread, unit_Globals;
 type
-  TCatalogNameKind = (cnAuthors, cnSeries, cnPublisherSeries);
+  TCatalogNameKind = (cnAuthors, cnSeries, cnPublisherSeries, cnPublishers);
 const
-  CatalogNameTables: array[TCatalogNameKind] of string = ('Authors','Series','PublisherSeries');
+  CatalogNameTables: array[TCatalogNameKind] of string = ('Authors','Series','PublisherSeries','Books');
 type
   TSeriesAliasPair = record OldID, NewID, FinalID: Integer; OldTitle, NewTitle, OriginalNewTitle: string; end;
   TSeriesAliasPlan = class
@@ -24,6 +24,9 @@ type
     FTargetAuthor: TAuthorData;
     FNameKind: TCatalogNameKind;
     FNumberConflicts: Integer;
+    FPublisherKeys, FPublisherName: string;
+    FPublisherCount: Integer;
+    FPublisherBooks: Int64;
     function QueryCanceled: Boolean;
     procedure CheckRevision;
   public
@@ -32,10 +35,13 @@ type
     procedure Preview(const Canceled: TMergeCanceled);
     procedure PreviewSelection(Kind: TCatalogNameKind; const IDs: TArray<Integer>;
       TargetID: Integer; const Author: TAuthorData; const SeriesTitle: string);
+    procedure PreviewPublishers(const Names: TArray<string>; const FinalName: string;
+      const Canceled: TMergeCanceled = nil);
     procedure Apply(const BackupFolder: string; const Progress: TMergeStageProgress;
       const Canceled: TMergeCanceled);
     property Report: TStringList read FReport;
     property NumberConflicts: Integer read FNumberConflicts;
+    property PublisherBooks: Int64 read FPublisherBooks;
     function Count: Integer;
   end;
   TSeriesAliasWorker = class(TCollectionWorker)
@@ -44,6 +50,7 @@ type
     FApply, FSuccess: Boolean;
     FError, FBackup: string;
     FSelectionIDs: TArray<Integer>;
+    FPublisherNames: TArray<string>;
     FSelectionKind: TCatalogNameKind;
     FSelectionTarget: Integer;
     FSelectionAuthor: TAuthorData;
@@ -55,6 +62,7 @@ type
     constructor CreatePreview(CollectionID: Integer);
     constructor CreateSelection(CollectionID: Integer; Kind: TCatalogNameKind; const IDs: TArray<Integer>;
       TargetID: Integer; const Author: TAuthorData; const SeriesTitle: string);
+    constructor CreatePublisherSelection(CollectionID: Integer; const Names: TArray<string>; const FinalName: string);
     constructor CreateApply(Plan: TSeriesAliasPlan; const BackupFolder: string);
     destructor Destroy; override;
     function TakePlan: TSeriesAliasPlan;
@@ -62,8 +70,8 @@ type
     property Error: string read FError;
   end;
 implementation
-uses System.SysUtils, System.IOUtils, System.Variants, Vcl.ComCtrls, SQLiteWrap,
-  unit_Settings, unit_Consts, dm_user,
+uses System.SysUtils, System.IOUtils, System.Variants, System.JSON, Vcl.ComCtrls, SQLiteWrap,
+  unit_Settings, unit_Consts, dm_user, unit_SearchUtils,
   System.Generics.Defaults, unit_SeriesAliasMatching, unit_CollectionBackup, unit_AuthorFavorites;
 
 function CountSeriesNumberConflicts(DB: TSQLiteDatabase; const SeriesIDs: string;
@@ -82,7 +90,8 @@ destructor TSeriesAliasPlan.Destroy;
 begin FReport.Free; FPairs.Free; inherited; end;
 function TSeriesAliasPlan.Count: Integer;
 begin
-  if Length(FMergedAuthors)>0 then Result:=Length(FMergedAuthors)-1
+  if FNameKind=cnPublishers then Result:=FPublisherCount-Ord(FPublisherCount>0)
+  else if Length(FMergedAuthors)>0 then Result:=Length(FMergedAuthors)-1
   else Result:=FPairs.Count;
 end;
 function TSeriesAliasPlan.QueryCanceled: Boolean;
@@ -396,6 +405,67 @@ begin
   FReady:=True;
 end;
 
+procedure TSeriesAliasPlan.PreviewPublishers(const Names: TArray<string>; const FinalName: string;
+  const Canceled: TMergeCanceled);
+var DB: TSQLiteDatabase; Query: TSQLiteQuery; SavedCancel: TSQLiteCancelCallback;
+  Keys: TDictionary<string, Boolean>; JSON: TJSONArray; Key: string;
+begin
+  FReady:=False; FNameKind:=cnPublishers; FPairs.Clear; FReport.Clear;
+  FMergedAuthors:=nil; FSourceAuthors:=nil; FNumberConflicts:=0;
+  FPublisherCount:=0; FPublisherBooks:=0;
+  if isOnlineCollection(FCollection.CollectionCode) then
+    raise Exception.Create('Ручное объединение доступно для локального каталога.');
+  if Length(Names)<2 then raise Exception.Create('Выберите хотя бы два издательства.');
+  FPublisherName:=FinalName.Trim([#9,#10,#13,' ',#$00A0]);
+  if (FPublisherName='') or (Length(FPublisherName)>512) then
+    raise Exception.Create('Укажите название издательства длиной до 512 символов.');
+  FCatalogRevision:=FCollection.GetCatalogRevision;
+  FSystemRevision:=FSystem.GetDataRevision;
+  Keys:=TDictionary<string, Boolean>.Create;
+  JSON:=TJSONArray.Create;
+  try
+    for var Name in Names do
+    begin
+      if Assigned(Canceled) and Canceled() then Abort;
+      Key:=PublisherSearchKey(Name);
+      if (Key='') or Keys.ContainsKey(Key) then
+        raise Exception.Create('Выбраны недопустимые названия издательств.');
+      Keys.Add(Key,True); JSON.Add(Key);
+    end;
+    FPublisherKeys:=JSON.ToJSON;
+    DB:=TSQLiteDatabase.CreateReadOnly(Settings.ExpandCollectionFileName(
+      VarToStr(FCollection.GetProperty(PROP_DATAFILE))));
+    SavedCancel:=SQLiteCancelCallback; FQueryCanceled:=Canceled; FQueryAborted:=False;
+    SQLiteCancelCallback:=QueryCanceled;
+    try
+      try
+        Query:=DB.NewQuery('SELECT COUNT(DISTINCT '+SQL_PUBLISHER_KEY+'), COUNT(*) FROM Books b ' +
+          'WHERE b.Publisher<>'''' AND '+SQL_PUBLISHER_KEY+' IN (SELECT value FROM json_each(?))', [FPublisherKeys]);
+        try
+          Query.Open;
+          FPublisherCount:=Query.FieldAsInt(0);
+          FPublisherBooks:=Query.FieldAsInt(1);
+        finally Query.Free; end;
+        if FPublisherCount<>Length(Names) then
+          raise Exception.Create('Часть выбранных издательств больше не существует. Обновите список.');
+        Key:=PublisherSearchKey(FPublisherName);
+        if not Keys.ContainsKey(Key) and (DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM Books b WHERE ' +
+          'b.Publisher<>'''' AND '+SQL_PUBLISHER_KEY+'=?)', [Key])<>0) then
+          raise Exception.Create('Такое издательство уже есть. Включите его в выбор или укажите другое название.');
+      except
+        on E: ESQLiteException do if FQueryAborted then Abort else raise;
+      end;
+    finally
+      SQLiteCancelCallback:=SavedCancel; FQueryCanceled:=nil; DB.Free;
+    end;
+    FReport.Add('Итоговое издательство: '+FPublisherName);
+    FReport.Add(Format('Книг в выбранных издательствах: %d.',[FPublisherBooks]));
+    for var Name in Names do FReport.Add(Name+' → '+FPublisherName);
+  finally JSON.Free; Keys.Free; end;
+  CheckRevision;
+  FReady:=True;
+end;
+
 procedure TSeriesAliasPlan.Apply(const BackupFolder: string; const Progress: TMergeStageProgress;
   const Canceled: TMergeCanceled);
 var DB: TSQLiteDatabase; TargetFile, SystemFile, BackupRoot, TargetSnapshot, ReportName: string; Pair: TSeriesAliasPair;
@@ -457,6 +527,11 @@ begin
         ReportName:='authors.txt';
         WriteCollectionBackupInfo(BackupRoot,cboAuthors);
       end
+      else if FNameKind=cnPublishers then
+      begin
+        ReportName:='publishers.txt';
+        WriteCollectionBackupInfo(BackupRoot,cboPublishers);
+      end
       else
       begin
         ReportName:='series.txt';
@@ -480,6 +555,12 @@ begin
       I := 0;
       if Length(FMergedAuthors)>0 then
         FCollection.MergeSelectedAuthors(FMergedAuthors,FTargetAuthor)
+      else if FNameKind=cnPublishers then
+      begin
+        CheckRevision;
+        // Let SQLite finish the single update before a cancel rolls back the transaction.
+        FCollection.MergePublishers(FPublisherKeys,FPublisherName);
+      end
       else if FNameKind=cnPublisherSeries then
       begin
         CheckRevision;
@@ -556,6 +637,14 @@ begin
   FSelectionAuthor:=Author;
   FSelectionTitle:=SeriesTitle;
 end;
+constructor TSeriesAliasWorker.CreatePublisherSelection(CollectionID: Integer; const Names: TArray<string>;
+  const FinalName: string);
+begin
+  inherited Create(CollectionID);
+  FPublisherNames:=Copy(Names);
+  FSelectionKind:=cnPublishers;
+  FSelectionTitle:=FinalName;
+end;
 constructor TSeriesAliasWorker.CreateApply(Plan: TSeriesAliasPlan; const BackupFolder: string);
 begin inherited Create(MHL_INVALID_ID); FApply := True; FPlan := Plan; FBackup := BackupFolder; end;
 destructor TSeriesAliasWorker.Destroy;
@@ -573,11 +662,13 @@ procedure TSeriesAliasWorker.WorkFunction;
 begin
   try
     if FApply then ReportStage('Подготовка объединения',0,0)
-    else if Length(FSelectionIDs)>0 then ReportStage('Проверка выбранных записей',0,0)
+    else if (Length(FSelectionIDs)>0) or (FSelectionKind=cnPublishers) then ReportStage('Проверка выбранных записей',0,0)
     else ReportStage('Поиск дублей названий серий',0,0);
     if not FApply then
     begin FPlan := TSeriesAliasPlan.Create(FCollection,FSystemData);
-      if Length(FSelectionIDs)>0 then
+      if FSelectionKind=cnPublishers then
+        FPlan.PreviewPublishers(FPublisherNames,FSelectionTitle,function: Boolean begin Result:=Canceled; end)
+      else if Length(FSelectionIDs)>0 then
         FPlan.PreviewSelection(FSelectionKind,FSelectionIDs,FSelectionTarget,FSelectionAuthor,FSelectionTitle)
       else FPlan.Preview(function: Boolean begin Result := Canceled; end);
       if Canceled then Abort;
@@ -587,7 +678,7 @@ begin
       begin ReportStage(Stage,Current,Total); end,
       function: Boolean begin Result := Canceled; end);
     if FApply then Teletype('Объединение завершено. Все книги сохранены.',tsInfo)
-    else if Length(FSelectionIDs)>0 then Teletype('Выбранные записи проверены. Каталог не изменён.',tsInfo)
+    else if (Length(FSelectionIDs)>0) or (FSelectionKind=cnPublishers) then Teletype('Выбранные записи проверены. Каталог не изменён.',tsInfo)
     else begin Teletype(Format('Проверка завершена. Найдено пар серий: %d.',[FPlan.Count]),tsInfo);
       Teletype('Изменения ещё не применены. Результат появится в окне названий серий.',tsInfo); end;
     FSuccess := True;

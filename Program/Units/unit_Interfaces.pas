@@ -407,6 +407,7 @@ type
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
     procedure MergePublisherSeries(const OldIDs: TArray<Integer>; TargetID: Integer;
       const Title: string; const CheckCanceled: TProc);
+    procedure MergePublishers(const KeysJSON, Name: string);
 
     function CollectionID: Integer;
     function CollectionCode: COLLECTION_TYPE;

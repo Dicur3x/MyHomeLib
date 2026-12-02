@@ -296,6 +296,7 @@ type
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
     procedure MergePublisherSeries(const OldIDs: TArray<Integer>; TargetID: Integer;
       const Title: string; const CheckCanceled: TProc);
+    procedure MergePublishers(const KeysJSON, Name: string);
 
     procedure SetProperty(const PropID: TPropertyID; const Value: Variant); virtual;
     function GetProperty(const PropID: TPropertyID): Variant; override;
@@ -3583,6 +3584,14 @@ begin
     FDatabase.ExecSQL('UPDATE PublisherSeries SET SeriesTitle=?,SearchSeriesTitle=MHL_UPPER(?) WHERE SeriesID=?',
       [Title,Title,TargetID]);
   end;
+end;
+
+procedure TBookCollection_SQLite.MergePublishers(const KeysJSON, Name: string);
+begin
+  if not InBulkOperation or (PublisherSearchKey(Name) = '') then
+    raise EInvalidOperation.Create('Для объединения издательств нужен действующий план изменений.');
+  FDatabase.ExecSQL('UPDATE Books AS b SET Publisher=? WHERE b.Publisher<>'''' AND b.Publisher COLLATE BINARY<>? ' +
+    'AND ' + SQL_PUBLISHER_KEY + ' IN (SELECT value FROM json_each(?))', [Name, Name, KeysJSON]);
 end;
 
 procedure TBookCollection_SQLite.SetBookPublisherSeries(

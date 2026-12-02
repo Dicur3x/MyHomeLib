@@ -10,14 +10,17 @@ var
   BeforeData, PresetHash: string;
   Reopened: TSearchPresets;
 
-  function DataSnapshot: string;
+  function DataSnapshot(IncludePublisher: Boolean = True): string;
   var DB: TSQLiteDatabase; Rows: TSQLiteQuery;
   begin
     Result := '';
     DB := TSQLiteDatabase.CreateReadOnly(SystemDB.GetCollectionInfo(OneID).DBFileName);
     try
-      Rows := DB.NewQuery('SELECT BookID,quote(LibID),quote(Title),quote(Publisher),quote(Ext),' +
-        'Rate,Progress,hex(Review),IsDeleted,IsLocal,BookSize FROM Books ORDER BY BookID');
+      var PublisherColumn := '';
+      if IncludePublisher then PublisherColumn := 'quote(Publisher),';
+      Rows := DB.NewQuery('SELECT BookID,quote(LibID),quote(Title),'+PublisherColumn+'quote(Ext),' +
+        'Rate,Progress,hex(Review),IsDeleted,IsLocal,BookSize,Folder,FileName,InsideNo,ISBN,City,PubYear ' +
+        'FROM Books ORDER BY BookID');
       try
         Rows.Open;
         while not Rows.Eof do
@@ -127,6 +130,9 @@ var
   procedure CheckLargePublisherSort;
   var View: TPublisherSeriesView; DB: TSQLiteDatabase; List: TVirtualStringTree;
     FileName: string; Deadline, Started: UInt64;
+    Bitmap: TBitmap;
+    SavedDark: Boolean;
+    HeaderEdge, HeaderHeight: Integer;
   begin
     FileName := Settings.AppPath + 'publishers-scale.sqlite';
     DB := TSQLiteDatabase.Create(FileName);
@@ -168,11 +174,103 @@ var
         'Reversing the large publisher sort gave the wrong results');
       Require(GetTickCount64 - Started < 1500, 'Sorting 30000 publishers blocked the window');
       Writeln('PASS 30000 publishers sorted twice in ', GetTickCount64 - Started, ' ms');
+      SavedDark := MHLThemeDark;
+      Bitmap := TBitmap.Create;
+      try
+        SetMHLTheme(True);
+        Application.ProcessMessages;
+        Require(MHLThemeDark and (GetWindowLong(List.Handle,GWL_STYLE) and WS_VSCROLL <> 0),
+          'Publisher theme test needs the dark style and a vertical scrollbar');
+        HeaderEdge := List.Header.Columns.TotalWidth;
+        HeaderHeight := List.Header.Height;
+        Bitmap.SetSize(List.Width, HeaderHeight);
+        List.Header.Columns.PaintHeader(Bitmap.Canvas, Rect(0,0,List.Width,HeaderHeight), Point(0,0));
+        Require((HeaderEdge<List.Width-2) and
+          (Bitmap.Canvas.Pixels[HeaderEdge+1,HeaderHeight div 2] = ColorToRGB(MHLThemeBackground)),
+          'The gap above the publisher scrollbar ignored the dark palette');
+        Writeln('PASS publisher header corner uses the dark palette beside a vertical scrollbar');
+      finally Bitmap.Free; SetMHLTheme(SavedDark); end;
     finally
       frmMain.pgControl.ActivePage := PreviousPage;
       View.PublisherList.Invalidate;
       TFile.Delete(FileName);
     end;
+  end;
+
+  procedure CheckPublisherMerge;
+  const FinalName = 'ЁЖИК PRESS';
+  var View: TPublisherSeriesView; List: TVirtualStringTree; Plan: TSeriesAliasPlan;
+    Book: TBookRecord; BeforeMerge, BeforeOtherFields, Backup: string;
+    DB: TSQLiteDatabase; Deadline: UInt64; Rejected, Applying: Boolean;
+    Selection: TArray<string>;
+  begin
+    View := nil;
+    for var Index := 0 to frmMain.pgControl.PageCount-1 do
+      if frmMain.pgControl.Pages[Index].Tag = PAGE_PUBLISHERS then
+        View := frmMain.pgControl.Pages[Index].Owner as TPublisherSeriesView;
+    Require(Assigned(View),'Publisher merge requires the production tab');
+    List := View.PublisherList.List;
+    One.GetBookRecord(CreateBookKey(IDs[7],OneID), Book, True);
+    Book.Publisher := 'Ежик Press — серия';
+    One.UpdateBook(Book);
+    frmMain.pgControl.ActivePage := View.Tab;
+    frmMain.pgControlChange(nil);
+    View.Search.Text := 'ежик';
+    Deadline := GetTickCount64+10000;
+    repeat Application.ProcessMessages; Sleep(10);
+    until ((List.RootNodeCount=2) and (View.Books.TotalCount>0)) or (GetTickCount64>=Deadline);
+    Require((List.RootNodeCount=2) and (toMultiSelect in List.TreeOptions.SelectionOptions) and
+      Assigned(List.PopupMenu), 'The publisher list is missing multi-selection or its popup');
+    var MergeItem := frmMain.FindComponent('miMergeCatalogNames') as TMenuItem;
+    List.PopupMenu.OnPopup(List.PopupMenu);
+    Require(MergeItem.Visible and not MergeItem.Enabled, 'Merge must require more than one selected publisher');
+    List.Selected[List.GetLast] := True;
+    List.Selected[List.GetFirst] := True;
+    List.PopupMenu.OnPopup(List.PopupMenu);
+    Require(MergeItem.Visible and MergeItem.Enabled and string(MergeItem.Caption).Contains('издательства'),
+      'The selected publishers have no merge command');
+    Selection := View.PublisherList.SelectedNames;
+    BeforeMerge := DataSnapshot;
+    BeforeOtherFields := DataSnapshot(False);
+    Plan := TSeriesAliasPlan.Create(One,SystemDB);
+    try
+      Rejected := False;
+      try Plan.PreviewPublishers(Selection,'ÉLAN Éditions');
+      except on E: Exception do Rejected := E.Message.Contains('уже есть'); end;
+      Require(Rejected and (BeforeMerge=DataSnapshot), 'Merge preview consumed an unselected publisher');
+      Plan.PreviewPublishers(Selection,FinalName);
+      Require((Plan.Count=1) and (Plan.PublisherBooks=4) and (BeforeMerge=DataSnapshot),
+        'Publisher preview lost a hidden book or changed the catalog');
+      Applying := False;
+      Rejected := False;
+      try
+        Plan.Apply('',
+          procedure(const Stage: string; Current, Total: Integer)
+          begin Applying := Stage='Объединение записей коллекции'; end,
+          function: Boolean begin Result:=Applying; end);
+      except on E: EAbort do Rejected:=True; end;
+      Require(Rejected and (BeforeMerge=DataSnapshot), 'Canceled publisher merge changed catalog data');
+      Plan.PreviewPublishers(Selection,FinalName);
+      Backup := TPath.Combine(Settings.TempPath,'publisher-merge-test-'+TGUID.NewGuid.ToString);
+      Plan.Apply(Backup,nil,nil);
+      Require((BeforeOtherFields=DataSnapshot(False)) and
+        (ReadCollectionBackupInfo(Backup).Operation=cboPublishers) and
+        TFile.Exists(TPath.Combine(Backup,'publishers.txt')), 'Merge changed other fields or omitted its backup report');
+      DB := TSQLiteDatabase.CreateReadOnly(TPath.Combine(Backup,'destination.hlc2'));
+      try
+        Require(DB.QuerySingleString('SELECT Publisher FROM Books WHERE BookID=?',[IDs[0]])<>FinalName,
+          'Publisher merge backup does not represent the previous catalog');
+      finally DB.Free; end;
+      for var Index in [0,1,4,7] do
+      begin
+        One.GetBookRecord(CreateBookKey(IDs[Index],OneID),Book,True);
+        Require(Book.Publisher=FinalName,'Publisher merge left a selected book under the old name');
+      end;
+      ExpectSearch(FinalName,['Publisher Cyrillic FB2','Publisher Cyrillic EPUB','Publisher prefix TXT',
+        'Publisher deleted fixture'],True);
+      ExpectSearch('Ежик Press — серия',[],True);
+    finally Plan.Free; end;
+    Writeln('PASS publisher merge combines selected names including hidden books, rolls back cancellation and preserves other fields');
   end;
 
   function PublisherColumn(Tree: TBookTree): Integer;
@@ -329,4 +427,6 @@ begin
   CheckAnnotationLayout;
   Require(DataSnapshot = BeforeData, 'Search layout/preset/column operations changed source or personal data');
   Writeln('PASS expanded annotation remains visible at 100%, 150% and 200% and larger caption fonts while collapsed sections stay collapsed');
+  frmMain.ScaleForPPI(OriginalPPI);
+  CheckPublisherMerge;
 end;

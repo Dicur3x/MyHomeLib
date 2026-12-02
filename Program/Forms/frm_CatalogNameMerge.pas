@@ -29,12 +29,14 @@ type
     procedure Apply(Sender: TObject);
     procedure RunWorker(Worker: TSeriesAliasWorker; const Title: string);
     function GetTargetID: Integer;
+    function GetTargetName: string;
   protected
     procedure DoShow; override;
   public
     constructor CreateFor(AOwner: TCustomForm; const Collection: IBookCollection;
-      Kind: TCatalogNameKind; const IDs: TArray<Integer>);
+      Kind: TCatalogNameKind; const IDs: TArray<Integer>; const PublisherNames: TArray<string> = nil);
     property TargetID: Integer read GetTargetID;
+    property TargetName: string read GetTargetName;
   end;
 
 implementation
@@ -49,10 +51,10 @@ const
   BooksJoin: array[TCatalogNameKind] of string = (
     ' FROM Author_List r JOIN Books b ON b.BookID=r.BookID WHERE r.AuthorID=?',
     ' FROM Series_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?',
-    ' FROM PublisherSeries_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?');
+    ' FROM PublisherSeries_List r JOIN Books b ON b.BookID=r.BookID WHERE r.SeriesID=?', '');
 
 constructor TfrmCatalogNameMerge.CreateFor(AOwner: TCustomForm; const Collection: IBookCollection;
-  Kind: TCatalogNameKind; const IDs: TArray<Integer>);
+  Kind: TCatalogNameKind; const IDs: TArray<Integer>; const PublisherNames: TArray<string>);
 var Header, Footer: TPanel; DB: TSQLiteDatabase; Q: TSQLiteQuery;
   Query, Display: string; Row: Integer;
 
@@ -88,11 +90,16 @@ begin
   FCollection:=Collection;
   FKind:=Kind;
   FIDs:=Copy(IDs);
-  if Length(FIDs)<2 then raise EArgumentException.Create('Выберите хотя бы две записи.');
+  if Kind=cnPublishers then
+  begin
+    if Length(PublisherNames)<2 then raise EArgumentException.Create('Выберите хотя бы два издательства.');
+  end
+  else if Length(FIDs)<2 then raise EArgumentException.Create('Выберите хотя бы две записи.');
   case Kind of
     cnAuthors: Caption:='Объединить выбранных авторов';
     cnSeries: Caption:='Объединить выбранные серии';
     cnPublisherSeries: Caption:='Объединить выбранные книжные серии';
+    cnPublishers: Caption:='Объединить выбранные издательства';
   end;
   Position:=poOwnerFormCenter; PopupMode:=pmExplicit; PopupParent:=AOwner;
   BorderStyle:=bsSizeable; Font.Name:='Segoe UI'; Font.Size:=9;
@@ -100,8 +107,13 @@ begin
   Constraints.MinWidth:=670; Constraints.MinHeight:=350;
   Header:=TPanel.Create(Self); Header.Parent:=Self; Header.Align:=alTop;
   Header.Height:=114; Header.BevelOuter:=bvNone;
-  FSource:=AddCombo('Книги выбранной записи',12,332);
-  FTarget:=AddCombo('Запись, которую оставляем',356,348);
+  if Kind=cnPublishers then FTarget:=AddCombo('Издательство, которое оставляем',12,692)
+  else
+  begin
+    FSource:=AddCombo('Книги выбранной записи',12,332);
+    FTarget:=AddCombo('Запись, которую оставляем',356,348);
+  end;
+  FTarget.Name:='MergeTarget';
   FTarget.Anchors:=[akLeft,akTop,akRight];
   if Kind=cnAuthors then
   begin
@@ -112,9 +124,12 @@ begin
   end
   else
   begin
-    FLast:=AddEdit('Итоговое название серии',12,692,512);
+    if Kind=cnPublishers then Display:='Итоговое название издательства'
+    else Display:='Итоговое название серии';
+    FLast:=AddEdit(Display,12,692,512);
     FLast.Anchors:=[akLeft,akTop,akRight];
   end;
+  FLast.Name:='MergeName';
 
   Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
   Footer.Height:=82; Footer.BevelOuter:=bvNone;
@@ -125,11 +140,12 @@ begin
   FBackup:=TCheckBox.Create(Self); FBackup.Parent:=Footer;
   FBackup.SetBounds(12,48,342,19); FBackup.Caption:='Сохранить резервную копию и отчёт';
   FApply:=AddButton('Объединить…',466,43,129,Apply); FApply.Anchors:=[akTop,akRight];
+  FApply.Name:='MergeApply';
   FClose:=AddButton('Отмена',606,43,98,nil); FClose.Anchors:=[akTop,akRight];
   FClose.Cancel:=True; FClose.ModalResult:=mrCancel;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Footer,'catalog-name-merge','Как объединить записи в каталоге',
-    'Через список слева посмотрите, какие книги относятся к каждой записи. Справа выберите запись, которую хотите оставить.',
-    'При необходимости поправьте итоговое имя автора или название серии. Книги всех выбранных записей будут связаны с итоговой записью, а файлы останутся на месте.'+
+    'Выберите запись, которую хотите оставить. При необходимости поправьте итоговое имя или название.',
+    'Книги всех выбранных записей будут связаны с итоговой записью в каталоге. Файлы книг остаются на месте.'+
     sLineBreak+sLineBreak+'Нажмите «Объединить…», проверьте итоговое имя и подтвердите. Если нужна отдельная копия каталога, заранее отметьте «Сохранить резервную копию и отчёт».',
     117,'catalog-name-merge');
   FToolGuide.HelpButton.Anchors:=[akRight,akTop];
@@ -137,6 +153,23 @@ begin
   FBooks:=TMemo.Create(Self); FBooks.Parent:=Self; FBooks.Align:=alClient;
   FBooks.AlignWithMargins:=True; FBooks.Margins.SetBounds(12,0,12,0);
   FBooks.ReadOnly:=True; FBooks.ScrollBars:=ssVertical;
+  if Kind=cnPublishers then
+  begin
+    FPrevious.Visible:=False; FNext.Visible:=False;
+    FPageInfo.Left:=12;
+    FPageInfo.Caption:=Format('Выбрано издательств: %d',[Length(PublisherNames)]);
+    FBooks.Hint:='Список выбранных издательств'; FBooks.ShowHint:=True;
+    for var Name in PublisherNames do
+    begin
+      FTarget.Items.Add(Name);
+      FBooks.Lines.Add(Name);
+    end;
+    FTarget.ItemIndex:=0;
+    FTarget.OnChange:=TargetChanged;
+    TargetChanged(nil);
+    if AOwner<>nil then ScaleForPPI(AOwner.CurrentPPI);
+    Exit;
+  end;
   FBooks.Hint:='Список книг выбранного автора или серии'; FBooks.ShowHint:=True;
 
   DB:=TSQLiteDatabase.CreateReadOnly(Settings.ExpandCollectionFileName(VarToStr(Collection.GetProperty(PROP_DATAFILE))));
@@ -182,6 +215,11 @@ end;
 function TfrmCatalogNameMerge.GetTargetID: Integer;
 begin
   Result:=FIDs[FTarget.ItemIndex];
+end;
+
+function TfrmCatalogNameMerge.GetTargetName: string;
+begin
+  Result:=string(FLast.Text).Trim([#9,#10,#13,' ',#$00A0]);
 end;
 
 procedure TfrmCatalogNameMerge.TargetChanged(Sender: TObject);
@@ -275,10 +313,14 @@ begin
     end
     else if FKind=cnPublisherSeries then
       Confirmation:='Объединить книжные серии под названием «'+Trim(FLast.Text)+'»?'
+    else if FKind=cnPublishers then
+      Confirmation:='Объединить издательства под названием «'+TargetName+'»?'
     else Confirmation:='Объединить серии под названием «'+Trim(FLast.Text)+'»?';
     Plan:=nil;
     try
-      Worker:=TSeriesAliasWorker.CreateSelection(FCollection.CollectionID,FKind,FIDs,TargetID,Author,FLast.Text);
+      if FKind=cnPublishers then
+        Worker:=TSeriesAliasWorker.CreatePublisherSelection(FCollection.CollectionID,FTarget.Items.ToStringArray,TargetName)
+      else Worker:=TSeriesAliasWorker.CreateSelection(FCollection.CollectionID,FKind,FIDs,TargetID,Author,FLast.Text);
       try
         RunWorker(Worker,'Проверка выбранных записей');
         if not Worker.Success then
@@ -286,6 +328,8 @@ begin
         Plan:=Worker.TakePlan;
       finally Worker.Free; end;
       if Plan.NumberConflicts>0 then Confirmation:=Confirmation+sLineBreak+sLineBreak+Plan.Report[0];
+      if FKind=cnPublishers then Confirmation:=Confirmation+sLineBreak+sLineBreak+
+        Format('Книг в выбранных издательствах: %d. Изменится поле «Издательство» в каталоге.',[Plan.PublisherBooks]);
       if MessageDlg(Confirmation,mtConfirmation,[mbYes,mbNo],0,mbNo)<>mrYes then Exit;
       Backup:='';
       if FBackup.Checked then

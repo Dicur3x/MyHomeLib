@@ -50,10 +50,6 @@ type
     procedure ItemFocused(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex);
     procedure FitColumns(Sender: TObject);
     procedure SortColumn(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
-    procedure HeaderPaintElements(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
-      var Elements: THeaderPaintElements);
-    procedure PaintHeader(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
-      const Elements: THeaderPaintElements);
     procedure FilterKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     function GetSelectedName: string;
   public
@@ -62,6 +58,7 @@ type
     procedure Load(const FileName: string; HideDeleted, LocalOnly: Boolean);
     procedure Invalidate;
     procedure Reset;
+    function SelectedNames: TArray<string>;
     property Ready: Boolean read FReady;
     property SelectedName: string read GetSelectedName;
     property PreferredKey: string read FPreferredKey write FPreferredKey;
@@ -72,7 +69,7 @@ type
 implementation
 
 uses
-  Winapi.Windows, Vcl.Graphics, System.SysUtils, System.Math, System.SyncObjs, System.Generics.Collections,
+  Winapi.Windows, System.SysUtils, System.Math, System.SyncObjs, System.Generics.Collections,
   System.Generics.Defaults, SQLiteWrap, unit_SearchUtils, unit_Diagnostics;
 
 constructor TPublisherListWorker.Create(const FileName: string; HideDeleted, LocalOnly: Boolean);
@@ -175,10 +172,8 @@ begin
   FList.Align := alClient;
   FList.Header.Options := FList.Header.Options +
     [hoAutoResize, hoVisible, hoHotTrack, hoShowSortGlyphs, hoColumnResize, hoOwnerDraw];
-  FList.OnHeaderDrawQueryElements := HeaderPaintElements;
-  FList.OnAdvancedHeaderDraw := PaintHeader;
   FList.TreeOptions.PaintOptions := FList.TreeOptions.PaintOptions - [toShowRoot, toShowTreeLines, toShowButtons];
-  FList.TreeOptions.SelectionOptions := [toFullRowSelect];
+  FList.TreeOptions.SelectionOptions := [toFullRowSelect, toRightClickSelect];
   FList.TreeOptions.MiscOptions := FList.TreeOptions.MiscOptions - [toEditable];
   FList.OnHeaderClick := SortColumn;
   FList.OnGetText := ReadRow;
@@ -310,23 +305,6 @@ begin
   FilterRows(FQuery);
 end;
 
-procedure TPublisherList.HeaderPaintElements(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
-  var Elements: THeaderPaintElements);
-begin
-  if not Assigned(PaintInfo.Column) then Include(Elements, hpeBackground);
-end;
-
-procedure TPublisherList.PaintHeader(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
-  const Elements: THeaderPaintElements);
-begin
-  if hpeBackground in Elements then
-  begin
-    PaintInfo.TargetCanvas.Brush.Color := Sender.Background;
-    PaintInfo.TargetCanvas.Brush.Style := bsSolid;
-    PaintInfo.TargetCanvas.FillRect(PaintInfo.PaintRectangle);
-  end;
-end;
-
 procedure TPublisherList.ReadRow(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex;
   TextType: TVSTTextType; var CellText: string);
 begin
@@ -343,6 +321,26 @@ begin
   Node := FList.FocusedNode;
   if FReady and Assigned(Node) and (Node.Index < Cardinal(Length(FMatches))) then
     Result := FRows[FMatches[Node.Index]].Name;
+end;
+
+function TPublisherList.SelectedNames: TArray<string>;
+var Node: PVirtualNode; Count: Integer;
+begin
+  Result := nil;
+  if not FReady then Exit;
+  SetLength(Result, FList.SelectedCount);
+  Count := 0;
+  Node := FList.GetFirstSelected;
+  while Assigned(Node) do
+  begin
+    if Node.Index < Cardinal(Length(FMatches)) then
+    begin
+      Result[Count] := FRows[FMatches[Node.Index]].Name;
+      Inc(Count);
+    end;
+    Node := FList.GetNextSelected(Node);
+  end;
+  SetLength(Result, Count);
 end;
 
 procedure TPublisherList.ItemFocused(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex);
