@@ -110,7 +110,8 @@ type
       const RootFolder: string;
       const DBFileName: string;
       CollectionType: COLLECTION_TYPE;
-      const GenresFileName: string
+      const GenresFileName: string;
+      PreserveGenreList: Boolean = False
     ): Integer;
 
     function RegisterCollection(
@@ -775,7 +776,8 @@ function TSystemData_SQLite.CreateCollection(
   const RootFolder: string;
   const DBFileName: string;
   CollectionType: COLLECTION_TYPE;
-  const GenresFileName: string
+  const GenresFileName: string;
+  PreserveGenreList: Boolean
   ): Integer;
 const
   SQL_INSERT =
@@ -789,7 +791,7 @@ var
 begin
   absDBFileName := Settings.ExpandCollectionFileName(DBFileName);
 
-  TBookCollection_SQLite.CreateCollection(Self, absDBFileName, CollectionType, GenresFileName);
+  TBookCollection_SQLite.CreateCollection(Self, absDBFileName, CollectionType, GenresFileName, '', PreserveGenreList);
 
   try
     storedFileName := DBFileName;

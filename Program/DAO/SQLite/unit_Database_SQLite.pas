@@ -192,7 +192,8 @@ type
       const DBFileName: string;
       CollectionType: COLLECTION_TYPE;
       const GenresFileName: string;
-      const TempDirectory: string = ''
+      const TempDirectory: string = '';
+      PreserveGenreList: Boolean = False
     );
 
     class function IsValidCollection(
@@ -426,7 +427,8 @@ class procedure TBookCollection_SQLite.CreateCollection(
   const DBFileName: string;
   CollectionType: COLLECTION_TYPE;
   const GenresFileName: string;
-  const TempDirectory: string
+  const TempDirectory: string;
+  PreserveGenreList: Boolean
 );
 var
   ADatabase: TSQLiteDatabase;
@@ -466,6 +468,8 @@ begin
 
     BookCollection.LoadGenres(GenresFileName);
     BookCollection.SetProperty(PROP_GENRE_FILE, ExtractFileName(GenresFileName));
+    if PreserveGenreList then
+      BookCollection.SetProperty(PROP_SOURCE_GENRES, True);
 
     BookCollection.EndBulkOperation(True);
   except

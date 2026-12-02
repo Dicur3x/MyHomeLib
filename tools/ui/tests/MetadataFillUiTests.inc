@@ -38,10 +38,10 @@ type
   end;
 
 procedure TMetadataWizardAccess.StartPreparedCollection;
-begin ShowPage(7); end;
+begin ShowPage(6); end;
 
 procedure TMetadataWizardAccess.ShowUncommittedFinish;
-begin ShowPage(8); end;
+begin ShowPage(7); end;
 
 procedure TMetadataWizardParamsAccess.Prepare(const Root, DatabaseFile, IndexFile: string; Online: Boolean);
 begin
@@ -55,8 +55,8 @@ begin
   FPParams^.CollectionRoot:=Root; FPParams^.CollectionFile:=DatabaseFile;
   FPParams^.INPXFile:=IndexFile;
   FPParams^.DisplayName:='Wizard metadata '+ChangeFileExt(ExtractFileName(ExcludeTrailingPathDelimiter(DatabaseFile)),'');
-  FPParams^.FileTypes:=ftFB2; FPParams^.DefaultGenres:=True;
-  FPParams^.GenreFile:=Settings.SystemFileName[sfGenresFB2]; FPParams^.AutoImport:=False;
+  FPParams^.DefaultGenres:=True;
+  FPParams^.GenreFile:=Settings.SystemFileName[sfGenresFB2];
 end;
 
 procedure TMetadataWizardProbe.Tick(Sender: TObject);

@@ -29,11 +29,12 @@ uses
 
 type
   TframeNCWFinish = class(TDecorativePageBase)
+    btnAddFiles: TButton;
     btnMetadataFill: TButton;
     lblMetadataFill: TLabel;
   private
   public
-    procedure SetMetadataFillAvailable(const Value: Boolean);
+    procedure SetFinishActions(const NewLocal, Available: Boolean);
     function PageButtons: TWizardButtons; override;
   end;
 
@@ -45,9 +46,13 @@ implementation
 {$R *.dfm}
 
 
-procedure TframeNCWFinish.SetMetadataFillAvailable(const Value: Boolean);
+procedure TframeNCWFinish.SetFinishActions(const NewLocal, Available: Boolean);
 begin
-  btnMetadataFill.Enabled := Value;
+  btnAddFiles.Visible := NewLocal;
+  btnAddFiles.Enabled := Available;
+  btnMetadataFill.Visible := not NewLocal;
+  lblMetadataFill.Visible := not NewLocal;
+  btnMetadataFill.Enabled := Available;
 end;
 
 function TframeNCWFinish.PageButtons: TWizardButtons;

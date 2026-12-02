@@ -862,6 +862,7 @@ type
       State: TDragState; Pt: TPoint; Mode: TDropMode; var Effect: Integer; var Accept: Boolean);
     procedure ExplorerFilesDragDrop(Sender: TBaseVirtualTree; Source: TObject; DataObject: TVTDragDataObject;
       Formats: TFormatArray; Shift: TShiftState; Pt: TPoint; var Effect: Integer; Mode: TDropMode);
+    procedure SelectFilesForCollectionImport(CollectionID: Integer);
     procedure ImportBooksFromFiles(const FileNames: TArray<string>; CollectionID: Integer);
     procedure StopBookDeletion(Sender: TObject);
     procedure ConfirmArchiveDeletion(AllRemaining: Boolean);
@@ -3488,7 +3489,7 @@ function TfrmMain.ShowNCWizard(const PreparedIndex: string): Boolean;
 var
   frmNCWizard: TNewCollectionWizard;
   WizardResult, CreatedCollectionID: Integer;
-  ImportCommitted, MetadataRequested, MetadataChanged, WasBusy: Boolean;
+  MetadataRequested, MetadataChanged, WasBusy: Boolean;
   CreatedCollectionInfo: TCollectionInfo;
   Required: string;
 begin
@@ -3508,18 +3509,11 @@ begin
     begin
       Settings.ActiveCollection := CreatedCollectionID;
       InitCollection;
-      if frmNCWizard.Autoimport and IsFB2 then
-      begin
-        Assert(Assigned(FCollection));
-        unit_Import.ImportFB2(FCollection.CollectionID, afZip, ImportCommitted);
-        if ImportCommitted then NotifyFavoriteCatalogChanged(TArray<Integer>.Create(FCollection.CollectionID));
-        InitCollection;
-      end;
-
       Result := True;
-      // The finish button records a request only. Initialize the exact created
-      // collection (and any existing optional import) before opening the same
-      // explicit preview/fill dialog used by Collection and Sources commands.
+      if frmNCWizard.RequestedFileImport then
+        SelectFilesForCollectionImport(CreatedCollectionID);
+
+      // Finish actions use the same commands as the active collection.
       if MetadataRequested and frmNCWizard.CommittedChanges and
         (FSystemData.FindFirstExistingCollectionID(CreatedCollectionID) = CreatedCollectionID) then
       begin
@@ -12006,11 +12000,16 @@ begin
 end;
 
 procedure TfrmMain.ImportSelectedBookExecute(Sender: TObject);
-var
-  Dialog: TOpenDialog;
 begin
   ImportSelectedBookUpdate(acImportSelectedBook);
-  if not acImportSelectedBook.Enabled then Exit;
+  if acImportSelectedBook.Enabled then
+    SelectFilesForCollectionImport(FCollection.CollectionID);
+end;
+
+procedure TfrmMain.SelectFilesForCollectionImport(CollectionID: Integer);
+var Dialog: TOpenDialog;
+begin
+  if not Assigned(FCollection) or (FCollection.CollectionID <> CollectionID) then Exit;
   if IsPackedCollectionCatalog(FCollection.GetProperty(PROP_DATAFILE)) then
   begin
     MHLShowInfo('Добавление отдельных файлов доступно для обычных локальных коллекций.');
@@ -12023,7 +12022,7 @@ begin
     Dialog.Filter := 'Книги и документы|*.fb2;*.fb2.zip;*.epub;*.pdf;*.djvu;*.doc;*.docx;*.txt;*.htm;*.html;*.xhtml;*.zip;*.7z|Все файлы|*.*';
     Dialog.Options := [ofFileMustExist,ofPathMustExist,ofNoChangeDir,ofEnableSizing,ofAllowMultiSelect];
     if not Dialog.Execute(Handle) then Exit;
-    ImportBooksFromFiles(Dialog.Files.ToStringArray, FCollection.CollectionID);
+    ImportBooksFromFiles(Dialog.Files.ToStringArray, CollectionID);
   finally
     Dialog.Free;
   end;
@@ -12201,7 +12200,7 @@ begin
   Assert(Sender is TAction);
 
   Action := Sender as TAction;
-  Action.Visible := IsPrivate and (IsFB2 or Settings.AllowMixed);
+  Action.Visible := IsPrivate;
   Action.Enabled := Action.Visible;
 end;
 
@@ -14908,7 +14907,7 @@ begin
   Assert(Sender is TAction);
 
   Action := Sender as TAction;
-  Action.Visible := IsPrivate and IsNonFB2;
+  Action.Visible := IsPrivate;
   Action.Enabled := Action.Visible;
 end;
 

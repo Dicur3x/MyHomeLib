@@ -39,16 +39,10 @@ type
     ltExternalOnlineAny
   );
 
-  TNCWFileTypes = (
-    ftFB2,
-    ftAny
-  );
-
   PNCWParams = ^TNCWParams;
   TNCWParams = record
     Operation: TNCWOperation;
     CollectionType: TNCWCollectionType;
-    FileTypes: TNCWFileTypes;
     DefaultGenres: Boolean;
     GenreFile: string;
 
@@ -58,7 +52,6 @@ type
 
     INPXFile: string;
 
-    AutoImport: boolean;
 
     INPXUrl: string;
 

@@ -253,7 +253,8 @@ type
       const RootFolder: string;
       const DBFileName: string;
       CollectionType: COLLECTION_TYPE;
-      const GenresFileName: string
+      const GenresFileName: string;
+      PreserveGenreList: Boolean = False
     ): Integer;
 
     function RegisterCollection(

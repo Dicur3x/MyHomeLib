@@ -47,7 +47,7 @@ implementation
 uses unit_Helpers;
 
 resourcestring
-rstrStandartGenres = 'Использовать файл описания жанров, поставляемый с программой.';
+rstrStandartGenres = 'Использовать стандартные жанры HomeLibre. В коллекцию можно добавлять книги любых поддерживаемых форматов.';
    rstrUserGenres = 'Использовать собственный файл описания жанров.';
 
 

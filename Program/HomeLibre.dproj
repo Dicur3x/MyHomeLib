@@ -286,10 +286,6 @@
             <DesignClass>TFrame</DesignClass>
         </DCCReference>
         <DCCReference Include="Wizards\NewCollection\unit_NCWParams.pas"/>
-        <DCCReference Include="Wizards\NewCollection\frame_NCWCollectionFileTypes.pas">
-            <Form>frameNCWCollectionFileTypes</Form>
-            <DesignClass>TFrame</DesignClass>
-        </DCCReference>
         <DCCReference Include="UtilsImpl\unit_fb2ToText.pas"/>
         <DCCReference Include="UtilsImpl\unit_SyncFoldersThread.pas"/>
         <DCCReference Include="UtilsImpl\unit_libupdateThread.pas"/>

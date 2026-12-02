@@ -27,13 +27,13 @@ inherited frameNCWSelectGenreFile: TframeNCWSelectGenreFile
     ExplicitHeight = 58
     inherited lblTitle: TLabel
       Width = 432
-      Caption = #1060#1072#1081#1083' '#1086#1087#1080#1089#1072#1085#1080#1103' '#1078#1072#1085#1088#1086#1074
+      Caption = #1046#1072#1085#1088#1099#32#1082#1086#1083#1083#1077#1082#1094#1080#1080
       StyleElements = [seFont, seClient, seBorder]
       ExplicitWidth = 134
     end
     inherited lblSubTitle: TLabel
       Width = 425
-      Caption = #1059#1082#1072#1078#1080#1090#1077' '#1092#1072#1081#1083' '#1086#1087#1080#1089#1072#1085#1080#1103' '#1078#1072#1085#1088#1086#1074' '#1076#1083#1103' '#1082#1086#1083#1083#1077#1082#1094#1080#1080
+      Caption = #1057#1090#1072#1085#1076#1072#1088#1090#1085#1099#1081#32#1080#1083#1080#32#1089#1086#1073#1089#1090#1074#1077#1085#1085#1099#1081#32#1089#1087#1080#1089#1086#1082
       StyleElements = [seFont, seClient, seBorder]
       ExplicitWidth = 264
     end

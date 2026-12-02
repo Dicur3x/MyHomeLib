@@ -244,7 +244,6 @@ uses
   frame_NCWProgress in 'Wizards\NewCollection\frame_NCWProgress.pas' {frameNCWProgress: TFrame},
   frame_WizardPageBase in 'Wizards\Base\frame_WizardPageBase.pas' {WizardPageBase: TFrame},
   unit_NCWParams in 'Wizards\NewCollection\unit_NCWParams.pas',
-  frame_NCWCollectionFileTypes in 'Wizards\NewCollection\frame_NCWCollectionFileTypes.pas' {frameNCWCollectionFileTypes: TFrame},
   unit_fb2ToText in 'UtilsImpl\unit_fb2ToText.pas',
   unit_SyncFoldersThread in 'UtilsImpl\unit_SyncFoldersThread.pas',
   unit_libupdateThread in 'UtilsImpl\unit_libupdateThread.pas',

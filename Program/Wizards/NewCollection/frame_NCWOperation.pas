@@ -52,7 +52,7 @@ var
 implementation
 
 resourcestring
-   rstrCreateNew = 'Выберите этот пункт для создания пустых коллекций';
+   rstrCreateNew = 'Создайте пустую коллекцию. Позже в неё можно добавить книги, папки и готовые каталоги.';
    rstrAddExists = 'Подключить ранее созданную коллекцию. Требуется файл коллекции *.hlc2';
    rstrInpxBased = 'Создать коллекцию из имеющегося файла inpx (коллекции lib.rus.ec, Flibusta, Traum)';
    rstrMetabibBased = 'Создать коллекцию из каталога metabib (*.jsonl, *.jsonl.zst) — нового формата списков Flibusta/Librusec';
@@ -103,6 +103,7 @@ begin
   begin
     FPParams^.Operation := otNew;
     FPParams^.CollectionType := ltUser;
+    FPParams^.CollectionCode := 0;
   end
   else if rbExisting.Checked then
     FPParams^.Operation := otExisting

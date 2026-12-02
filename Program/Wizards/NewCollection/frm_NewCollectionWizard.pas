@@ -38,7 +38,6 @@ uses
   frame_NCWInpxSource,
   frame_NCWDownload,
   frame_NCWCollectionNameAndLocation,
-  frame_NCWCollectionFileTypes,
   frame_NCWSelectGenreFile,
   frame_NCWProgress,
   frame_NCWFinish,
@@ -52,10 +51,9 @@ type
     INPXSOURCE_PAGE_ID = 2;
     DOWNLOAD_PAGE_ID = 3;
     NAMEANDLOCATION_PAGE_ID = 4;
-    FILETYPES_PAGE_ID = 5;
-    GENREFILE_PAGE_ID = 6;
-    PROGRESS_PAGE_ID = 7;
-    FINISH_PAGE_ID = 8;
+    GENREFILE_PAGE_ID = 5;
+    PROGRESS_PAGE_ID = 6;
+    FINISH_PAGE_ID = 7;
 
   private
     FWelcomPage: TframeNCWWelcom;
@@ -63,7 +61,6 @@ type
     FInpxSourcePage: TframeNCWInpxSource;
     FDownloadPage: TframeNCWDownload;
     FNameAndLocationPage: TframeNCWNameAndLocation;
-    FFileTypesPage: TframeNCWCollectionFileTypes;
     FSelectGenreFilePage: TframeNCWSelectGenreFile;
     FProgressPage: TframeNCWProgress;
     FFinishPage: TframeNCWFinish;
@@ -71,14 +68,16 @@ type
     FParams: TNCWParams;
     FWorker: TWorker;
 
-    FAutoImport: boolean;
+    FRequestedFileImport: Boolean;
     FOperationSucceeded: Boolean;
     FCollectionCommittedChanges: Boolean;
     FRequestedMetadataFill: Boolean;
     FPreparedIndex: Boolean;
     FToolGuide:TContextToolGuide;
 
-    function CanRequestMetadataFill: Boolean;
+    function IsNewLocalCollection: Boolean;
+    function CreatedLocalCollectionAvailable: Boolean;
+    procedure RequestFileImport(Sender: TObject);
     procedure RequestMetadataFill(Sender: TObject);
     procedure CorrectParams;
     function CreateCollection: Boolean;
@@ -105,7 +104,7 @@ type
 
     function UsePreparedIndex(const FileName: string): Boolean;
     function NewCollectionID: Integer; inline;
-    property AutoImport:boolean  read FAutoImport;
+    property RequestedFileImport: Boolean read FRequestedFileImport;
     property OperationSucceeded: Boolean read FOperationSucceeded;
     property CommittedChanges: Boolean read FCollectionCommittedChanges;
     property RequestedMetadataFill: Boolean read FRequestedMetadataFill;
@@ -117,7 +116,6 @@ var
 implementation
 
 uses
-  Math,
   unit_MHL_strings,
   unit_Consts,
   unit_Globals,
@@ -169,7 +167,6 @@ var
 begin
   FParams.Operation := otNew;
   FParams.CollectionType := ltUser;
-  FParams.FileTypes := ftFB2;
   FParams.DefaultGenres := True;
 
   FWelcomPage := AddPage(TframeNCWWelcom) as TframeNCWWelcom;
@@ -177,7 +174,6 @@ begin
   FInpxSourcePage := AddPage(TframeNCWInpxSource) as TframeNCWInpxSource;
   FDownloadPage := AddPage(TframeNCWDownload) as TframeNCWDownload;
   FNameAndLocationPage := AddPage(TframeNCWNameAndLocation) as TframeNCWNameAndLocation;
-  FFileTypesPage := AddPage(TframeNCWCollectionFileTypes) as TframeNCWCollectionFileTypes;
   FSelectGenreFilePage := AddPage(TframeNCWSelectGenreFile) as TframeNCWSelectGenreFile;
   FProgressPage := AddPage(TframeNCWProgress) as TframeNCWProgress;
   FFinishPage := AddPage(TframeNCWFinish) as TframeNCWFinish;
@@ -187,10 +183,11 @@ begin
 
   FFinishPage.lblPageHint.Caption := '';
   FFinishPage.btnMetadataFill.OnClick := RequestMetadataFill;
+  FFinishPage.btnAddFiles.OnClick := RequestFileImport;
 
   FToolGuide:=TContextToolGuide.CreateForTool(Self,pnButtons,'new-collection','Как создать коллекцию',
-    'Для собственных файлов выберите локальную коллекцию и укажите папку с книгами. Для скачанной библиотеки с готовым списком выберите создание из INPX.',
-    'Укажите папку, где лежат файлы книг и архивы. Индекс INPX содержит каталог библиотеки. После создания можно проверить несколько книг и запустить импорт, если выбрали собственную папку.',
+    'Создайте пустую коллекцию для своих книг или начните с готового каталога INPX. Свои книги разных форматов можно добавлять в любую локальную коллекцию.',
+    'После создания выберите файлы. Живые папки и дополнительные INPX можно подключить из меню «Коллекция». Набор жанров задаёт рубрики каталога.',
     HelpContext,'');
   FToolGuide.Name:='NewCollectionContextGuide';
   FToolGuide.HelpButton.Left:=12;
@@ -228,11 +225,8 @@ begin
     NAMEANDLOCATION_PAGE_ID:
       Result := True;
 
-    FILETYPES_PAGE_ID:
-      Result := (FParams.Operation = otNew);
-
     GENREFILE_PAGE_ID:
-      Result := (FParams.Operation = otNew) and (FParams.FileTypes = ftAny);
+      Result := IsNewLocalCollection;
 
     PROGRESS_PAGE_ID:
       Result := True;
@@ -245,7 +239,12 @@ begin
   end;
 end;
 
-function TNewCollectionWizard.CanRequestMetadataFill: Boolean;
+function TNewCollectionWizard.IsNewLocalCollection: Boolean;
+begin
+  Result := (FParams.Operation = otNew) and (FParams.CollectionType = ltUser);
+end;
+
+function TNewCollectionWizard.CreatedLocalCollectionAvailable: Boolean;
 var Info: TCollectionInfo;
 begin
   Result := False;
@@ -256,16 +255,24 @@ begin
     Result := (Info.ID = FParams.CollectionID) and not isOnlineCollection(Info.CollectionType) and
       (Trim(Info.RootFolder) <> '') and DirectoryExists(Info.RootFolder);
   except
-    // The finish action cannot turn a vanished/unavailable collection into a
-    // successful metadata request. No files or book descriptions are opened.
+    // A vanished or unavailable collection cannot accept a further operation.
     Result := False;
   end;
 end;
 
+procedure TNewCollectionWizard.RequestFileImport(Sender: TObject);
+begin
+  if (FCurrentPage <> FINISH_PAGE_ID) or not IsNewLocalCollection then Exit;
+  FFinishPage.SetFinishActions(True, CreatedLocalCollectionAvailable);
+  if not FFinishPage.btnAddFiles.Enabled then Exit;
+  FRequestedFileImport := True;
+  ModalResult := mrOk;
+end;
+
 procedure TNewCollectionWizard.RequestMetadataFill(Sender: TObject);
 begin
-  if FCurrentPage <> FINISH_PAGE_ID then Exit;
-  FFinishPage.SetMetadataFillAvailable(CanRequestMetadataFill);
+  if (FCurrentPage <> FINISH_PAGE_ID) or IsNewLocalCollection then Exit;
+  FFinishPage.SetFinishActions(False, CreatedLocalCollectionAvailable);
   if not FFinishPage.btnMetadataFill.Enabled then Exit;
   FRequestedMetadataFill := True;
   ModalResult := mrOk;
@@ -318,7 +325,7 @@ begin
     end;
   end
   else if FINISH_PAGE_ID = FCurrentPage then
-    FFinishPage.SetMetadataFillAvailable(CanRequestMetadataFill);
+    FFinishPage.SetFinishActions(IsNewLocalCollection, CreatedLocalCollectionAvailable);
 end;
 
 function TNewCollectionWizard.CanCloseWizard: Boolean;
@@ -336,6 +343,7 @@ end;
 procedure TNewCollectionWizard.CancelWizard;
 begin
   FRequestedMetadataFill := False;
+  FRequestedFileImport := False;
   if DOWNLOAD_PAGE_ID = FCurrentPage then
   begin
     FDownloadPage.Stop;
@@ -352,51 +360,24 @@ end;
 
 procedure TNewCollectionWizard.CorrectParams;
 begin
+  if FParams.Operation = otExisting then Exit;
+
   if FParams.CollectionCode = 0 then
-  begin
     case FParams.CollectionType of
-      ltUser:              FParams.CollectionCode := IfThen(FParams.FileTypes = ftFB2, CT_PRIVATE_FB, CT_PRIVATE_NONFB);
-      ltUserFB:            FParams.CollectionCode := CT_PRIVATE_FB;
-      ltUserAny:           FParams.CollectionCode := CT_PRIVATE_NONFB;
-      ltExternalLocalFB:   FParams.CollectionCode := CT_EXTERNAL_LOCAL_FB;
-      ltExternalOnlineFB:  FParams.CollectionCode := CT_EXTERNAL_ONLINE_FB;
-      ltExternalLocalAny:  FParams.CollectionCode := CT_EXTERNAL_LOCAL_NONFB;
-      ltExternalOnlineAny: FParams.CollectionCode := CT_EXTERNAL_ONLINE_NONFB;
-    end;
-  end;
-
-  case FParams.CollectionType of
-    ltUser: ;
-
-    ltUserFB, ltExternalLocalFB, ltExternalOnlineFB:
-    begin
-      FParams.DefaultGenres := True;
-      FParams.FileTypes := ftFB2;
-      FParams.GenreFile := Settings.SystemFileName[sfGenresFB2]
+      ltUser, ltUserFB:     FParams.CollectionCode := CT_PRIVATE_FB;
+      ltUserAny:            FParams.CollectionCode := CT_PRIVATE_NONFB;
+      ltExternalLocalFB:    FParams.CollectionCode := CT_EXTERNAL_LOCAL_FB;
+      ltExternalOnlineFB:   FParams.CollectionCode := CT_EXTERNAL_ONLINE_FB;
+      ltExternalLocalAny:   FParams.CollectionCode := CT_EXTERNAL_LOCAL_NONFB;
+      ltExternalOnlineAny:  FParams.CollectionCode := CT_EXTERNAL_ONLINE_NONFB;
     end;
 
-    ltUserAny, ltExternalOnlineAny:
-    begin
-      FParams.FileTypes := ftAny;
-      FParams.GenreFile := Settings.SystemFileName[sfGenresNonFB2];
-    end;
-
-    ltExternalLocalAny:
-    begin
-      FParams.GenreFile := Settings.SystemFileName[sfGenresFB2];
-      FParams.FileTypes := ftAny;
-    end;
-  end;
-
-  if not FParams.DefaultGenres then
-    FParams.GenreFile := ExpandFileName(FParams.GenreFile)
-  else if FParams.GenreFile = '' then
-  begin
-    if FParams.FileTypes = ftFB2 then
-      FParams.GenreFile := Settings.SystemFileName[sfGenresFB2]
-    else
-      FParams.GenreFile := Settings.SystemFileName[sfGenresNonFB2];
-  end;
+  if IsNewLocalCollection and not FParams.DefaultGenres then
+    FParams.GenreFile := ExpandFileName(Trim(FParams.GenreFile))
+  else if FParams.CollectionType in [ltUserAny, ltExternalOnlineAny] then
+    FParams.GenreFile := Settings.SystemFileName[sfGenresNonFB2]
+  else
+    FParams.GenreFile := Settings.SystemFileName[sfGenresFB2];
 
   Assert(FileExists(FParams.GenreFile));
 end;
@@ -409,6 +390,7 @@ begin
   FOperationSucceeded := False;
   FCollectionCommittedChanges := False;
   FRequestedMetadataFill := False;
+  FRequestedFileImport := False;
 
   FProgressPage.OpenProgress;
   FProgressPage.SetComment(rstrCreationCollection);
@@ -431,13 +413,13 @@ begin
         FParams.CollectionRoot,
         FParams.CollectionFile,
         FParams.CollectionCode,
-        FParams.GenreFile
+        FParams.GenreFile,
+        IsNewLocalCollection and not FParams.DefaultGenres
       );
     end;
 
     FProgressPage.ShowProgress(100);
 
-    FAutoImport := FParams.AutoImport;
     FCollectionCommittedChanges := True;
 
     Result := True;

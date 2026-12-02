@@ -21,6 +21,22 @@
       ExplicitWidth = 284
       ExplicitHeight = 30
     end
+    object btnAddFiles: TButton
+      AlignWithMargins = True
+      Left = 14
+      Top = 100
+      Width = 286
+      Height = 36
+      Margins.Left = 14
+      Margins.Top = 14
+      Margins.Right = 7
+      Margins.Bottom = 0
+      Align = alTop
+      Caption = #1044#1086#1073#1072#1074#1080#1090#1100#32#1092#1072#1081#1083#1099#8230
+      Enabled = False
+      TabOrder = 0
+      Visible = False
+    end
     object btnMetadataFill: TButton
       AlignWithMargins = True
       Left = 14
@@ -34,7 +50,7 @@
       Align = alTop
       Caption = 'Заполнить сведения из книг…'
       Enabled = False
-      TabOrder = 0
+      TabOrder = 1
     end
     object lblMetadataFill: TLabel
       AlignWithMargins = True

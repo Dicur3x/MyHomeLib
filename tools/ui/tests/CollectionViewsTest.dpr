@@ -53,7 +53,7 @@ uses
   unit_ReaderAssociations, frm_ReaderAssociations, System.Win.Registry,
   frm_ProgramUpdate, frm_settings, frm_ReaderCacheSettings, frm_ReaderHost, unit_ProgramUpdates, unit_ComponentUpdates, unit_ProgramUpdateInstaller, unit_UpdateAuthenticity, unit_IBKRuntime,
   frm_ImportProgressFormEx, frm_UpdateFromFile, unit_IndexPublisherSeriesThread, unit_ImportInpxThread, frm_NewCollectionWizard,
-  frame_NCWCollectionNameAndLocation, frame_NCWCollectionFileTypes, frame_NCWInpxSource,
+  frame_NCWCollectionNameAndLocation, frame_NCWSelectGenreFile, frame_NCWInpxSource,
   frame_NCWFinish, frame_WizardPageBase, frm_ConverToFBD, unit_FileMutex,
   unit_CollectionPacking in '..\..\..\Program\Units\unit_CollectionPacking.pas',
   unit_LibraryUpdateContinuation in '..\..\..\Program\Units\unit_LibraryUpdateContinuation.pas',
@@ -219,14 +219,16 @@ end;
 type
   TFirstRunDriver = class
     Step: Integer;
-    Finished: Boolean;
+    GenreStepSeen, Finished: Boolean;
     Timer: TTimer;
     procedure Tick(Sender: TObject);
   end;
 
 procedure TFirstRunDriver.Tick(Sender: TObject);
 var I: Integer; Wizard: TNewCollectionWizard; Page: TWizardPageBase;
-  Names: TframeNCWNameAndLocation; Files: TframeNCWCollectionFileTypes;
+  Names: TframeNCWNameAndLocation;
+  Genres: TframeNCWSelectGenreFile;
+  Finish: TframeNCWFinish;
 begin
   Wizard := nil;
   for I := 0 to Screen.FormCount - 1 do
@@ -254,21 +256,37 @@ begin
     Names.edCollectionRoot.Text := Settings.AppPath + 'first-run-books';
     ForceDirectories(Names.edCollectionRoot.Text);
     Names.edCollectionFile.Text := Settings.DataDir + 'first-run.hlc2';
+    TFile.WriteAllText(TPath.Combine(Names.edCollectionRoot.Text,'deferred.txt'),'Owned book fixture');
   end;
-  if Page is TframeNCWCollectionFileTypes then
+  if Page is TframeNCWSelectGenreFile then
   begin
-    Files := TframeNCWCollectionFileTypes(Page);
-    Files.cbAutoImport.Checked := False;
+    GenreStepSeen := True;
+    Genres := TframeNCWSelectGenreFile(Page);
+    Require(Genres.rbDefaultGenreFile.Checked,'Expected the supplied HomeLibre genres by default');
+    if ParamStr(1) = 'first-run-custom-genres' then
+    begin
+      Genres.rbSpecialGenreFile.Checked := True;
+      Genres.edGenreList.Text := Settings.AppPath+'owned-custom.glst';
+      TFile.WriteAllText(Genres.edGenreList.Text,
+        '0.1 Полка проверки'+sLineBreak+'0.1.1 user_fixture;Пользовательская рубрика',TEncoding.UTF8);
+    end;
   end;
   Inc(Step); Require(Step <= 8, 'First-run wizard did not advance');
   Writeln('TRACE wizard page ', Page.ClassName); Flush(Output);
   if Page is TframeNCWFinish then
   begin
+    Finish := TframeNCWFinish(Page);
+    Require(GenreStepSeen and (Step=5) and Finish.btnAddFiles.Visible and Finish.btnAddFiles.Enabled,
+      'The first-run wizard has a format gate or lacks file import at Finish');
+    Require(not Finish.btnMetadataFill.Visible and not Wizard.RequestedFileImport,
+      'An empty collection offered metadata fill or requested file import automatically');
     Finished := True; Timer.Enabled := False; Wizard.OnCancel(Wizard.btnCancel);
   end
   else
     Wizard.DoChangePage(Wizard.btnForward);
 end;
+
+procedure CheckNewMixedCollection(CollectionID: Integer); forward;
 
 procedure RunFirstRunRegression;
 var Driver: TFirstRunDriver; Started: UInt64; Collection: IBookCollection;
@@ -310,8 +328,30 @@ begin
       Require(Assigned(Collection) and (Collection.CollectionDisplayName = 'First launch regression'),
         'First-run collection name was not saved');
       Require(not Application.Terminated and frmMain.Visible, 'Main window did not remain visible');
+      var DB := TSQLiteDatabase.CreateReadOnly(SystemDB.GetCollectionInfo(Settings.ActiveCollection).DBFileName);
+      try
+        Require(DB.QuerySingleInt('SELECT count(*) FROM Books')=0,
+          'Creating a collection indexed a file present in its root');
+        Require(FileExists(Settings.AppPath+'first-run-books\deferred.txt'),
+          'Creating a collection changed a file present in its root');
+        if ParamStr(1) = 'first-run-custom-genres' then
+        begin
+          Require(VarToStr(Collection.GetProperty(PROP_GENRE_FILE))='owned-custom.glst',
+            'Opening the collection replaced the selected genre list');
+          Require(DB.QuerySingleInt('SELECT count(*) FROM Genres WHERE FB2Code=?',['user_fixture'])=1,
+            'The selected custom genre was not stored');
+          Writeln('PASS custom genre file survives opening the new mixed collection');
+        end;
+      finally DB.Free; end;
+      frmMain.ImportSelectedBookUpdate(frmMain.acImportSelectedBook);
+      frmMain.ImportFb2Update(frmMain.acImportFb2);
+      frmMain.ImportNonFB2Update(frmMain.acImportFBD);
+      Require(frmMain.acImportSelectedBook.Enabled and frmMain.acImportFb2.Enabled and frmMain.acImportFBD.Enabled,
+        'The new collection hides a compatible importer');
       Writeln('PASS visible first-run wizard creates an empty collection without indexing');
       Collection := nil;
+      if ParamStr(1) = 'first-run' then
+        CheckNewMixedCollection(Settings.ActiveCollection);
     end;
     frmGenreTree.Free; frmGenreTree := nil;
     frmMain.Free; frmMain := nil;
@@ -6481,6 +6521,77 @@ end;
 {$I PackedPlaceholderIdsTests.inc}
 {$I FB2EncodingTests.inc}
 {$I LocalBookImportTests.inc}
+
+procedure CheckNewMixedCollection(CollectionID: Integer);
+const FB2 = '<?xml version="1.0" encoding="UTF-8"?>'+
+  '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info>'+
+  '<genre>prose_contemporary</genre><author><last-name>Writer</last-name></author>'+
+  '<book-title>Owned first-run FB2</book-title><lang>en</lang></title-info></description>'+
+  '<body><section><p>A complete owned book.</p></section></body></FictionBook>';
+var Root, PlainText, BookFile, Archive, TextHash, Fb2Hash: string;
+  Source: TCatalogSource; Zip: TZipFile; Importer: TLocalImportProbe;
+  Refresh: TCatalogRefreshWorker; Worker: TCatalogMergeWorker; Plan: TCollectionMergePlan;
+  Collection: IBookCollection; Cursor: IBookIterator; Book: TBookRecord; Formats: TArray<string>;
+begin
+  Root := Settings.AppPath+'first-run-books\';
+  PlainText := Root+'deferred.txt'; BookFile := Root+'local.fb2';
+  TFile.WriteAllText(BookFile,FB2,TEncoding.UTF8);
+  TextHash := THashSHA2.GetHashStringFromFile(PlainText);
+  Fb2Hash := THashSHA2.GetHashStringFromFile(BookFile);
+  Importer := TLocalImportProbe.Create(CollectionID,[PlainText,BookFile],True);
+  try
+    Importer.Profile := Settings.SystemFileName[sfSystemDB];
+    TOORun(Importer);
+    Require(Importer.Success and Importer.CommittedChanges,'Mixed file import failed in the new collection');
+  finally Importer.Free; end;
+
+  Source := Default(TCatalogSource);
+  Source.ID := TCatalogSource.NewID; Source.Name := 'First-run external books';
+  Source.Root := Settings.AppPath+'first-run-external\'; ForceDirectories(Source.Root);
+  Source.INPXFile := Source.Root+'owned.inpx';
+  Source.CollectionID := INVALID_COLLECTION_ID;
+  Archive := Source.Root+'remote.zip';
+  Zip := TZipFile.Create;
+  try
+    Zip.Open(Archive,zmWrite);
+    Zip.Add(TEncoding.UTF8.GetBytes(FB2),'remote.fb2');
+    Zip.Close;
+    Zip.Open(Source.INPXFile,zmWrite);
+    Zip.Add(TEncoding.UTF8.GetBytes('AUTHOR;GENRE;TITLE;SERIES;SERNO;FILE;SIZE;LIBID;DEL;EXT;DATE;LANG'),'structure.info');
+    Zip.Add(TEncoding.UTF8.GetBytes('Writer,Test:'#4'prose_contemporary:'#4'Indexed first-run book'#4#4#4+
+      'remote'#4'100'#4'206'#4'0'#4'fb2'#4'2026-10-08'#4'en'),'remote.inp');
+  finally Zip.Free; end;
+  Refresh := TCatalogRefreshWorker.Create(Source);
+  try Refresh.Start; Refresh.WaitFor;
+    Require(Refresh.Success,'The additional INPX failed to load: '+Refresh.Error);
+  finally Refresh.Free; end;
+  Collection := SystemDB.GetCollection(CollectionID,True);
+  SaveCatalogSources(Collection,[Source]);
+  Worker := TCatalogMergeWorker.CreatePreview(CollectionID,[Source]);
+  try Worker.Start; Worker.WaitFor;
+    Require(Worker.Success,'The new mixed collection rejected an INPX preview: '+Worker.Error);
+    Plan := Worker.TakePlan;
+  finally Worker.Free; end;
+  try
+    Require(Plan.NewBooks=1,'The mixed collection did not find the new indexed book');
+    Worker := TCatalogMergeWorker.CreateApply(Plan,Settings.AppPath+'first-run-merge-backup');
+    try Worker.Start; Worker.WaitFor;
+      Require(Worker.Success,'The new mixed collection rejected the INPX merge: '+Worker.Error);
+    finally Worker.Free; end;
+  finally Plan.Free; end;
+  Collection := SystemDB.GetCollection(CollectionID,True);
+  Cursor := Collection.GetBookIterator(bmAll,True);
+  var Indexed := False;
+  while Cursor.Next(Book) do
+    if Book.Title='Indexed first-run book' then Indexed:=SameFileName(Book.GetBookContainer,Archive)
+    else Formats:=Formats+[Book.FileExt];
+  Require(Indexed and (Length(Formats)=2) and (IndexText('.txt',Formats)>=0) and
+    (IndexText('.fb2',Formats)>=0),'Mixed files and separate source did not coexist at their original locations');
+  Require((THashSHA2.GetHashStringFromFile(PlainText)=TextHash) and
+    (THashSHA2.GetHashStringFromFile(BookFile)=Fb2Hash),'Import changed the original files');
+  Writeln('PASS new mixed collection keeps loose FB2 and TXT alongside a separately rooted INPX book');
+end;
+
 {$I FavoriteAuthorUiTests.inc}
 {$I ReaderCopyIdentityTests.inc}
 {$I ReaderMainFilterTests.inc}
@@ -6762,7 +6873,8 @@ begin
       end;
       if ParamStr(1) = 'merge-scale' then begin BenchmarkMergeScale; Halt(0); end;
       if ParamStr(1) = 'existing-merge' then begin BenchmarkExistingMerge; Halt(0); end;
-      if (ParamStr(1) = 'first-run') or (ParamStr(1) = 'first-run-cancel') then
+      if (ParamStr(1) = 'first-run') or (ParamStr(1) = 'first-run-cancel') or
+        (ParamStr(1) = 'first-run-custom-genres') then
       begin
         RunFirstRunRegression;
         Flush(Output);

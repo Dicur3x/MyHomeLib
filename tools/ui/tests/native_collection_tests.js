@@ -85,7 +85,7 @@ for (const exe of tests) if (exe!==null && machine(exe) !== architecture) throw 
 if (machine(path.join(runtime, "sqlite3.dll")) !== architecture) throw new Error("SQLite DLL architecture does not match tests.");
 let post530Fixtures;
 const modes = ["book-deletion", "sqlite-mapping", "reader-open-choice", "reader-host-session", "reader-session-context", "reader-cache-settings", "reader-packages", "reader-components", "minimal-first-install", "post530", "update-mounts", "reader-spread", "reader-scroll", "optional-components", "feedback529", "view-sessions", "startup-deferred", "startup-deferred-publisher", "startup-deferred-fallback", "startup-deferred-close", "reader-resource-idle", "post525-update", "update-repair", "reader-cache-performance", "compact-book-views", "release23-filters", "metadata-book-columns", "author-display-setting", "export-results-audit", "search-query-modes", "legacy-import-preview", "inp-streaming", "inp-streaming-memory", "reader-notes-proposals", "update-keyboard-accessibility", "update-source-failures", "reader-conversion-audit", "settings-workflow-audit", "catalog-audit", "export-preparation", "feedback22", "feedback21", "metadata-archive-codecs", "feedback20-main", "update-form-notifier", "book-preview-layout", "metadata-fill-layout", "metadata-fill-ui", "collection-metadata-sync", "metabib-size","reader-pipeline-cache","conversion-menu","publisher-metadata-index","main-toolbar-states", "main-publisher-index-cache", "feedback19-main","catalog-sources-workflow","search-startup-layout","queue-serialization","queue-persistence","queue-load-negative","queue-load-truncated","queue-load-zero","search-preset-transfer","external-reader-names","metadata-prefix-bounds","ordinary-book-export-identity","atomic-ini","group-book-identity","reader-copy-identity","favorite-ui","update-outcomes","system-remap","favorite-columns","author-favorites","favorite-dao","publisher-search","publisher-columns","filter-captions","deleted-filter","cache-presets","search-presets","builtin-export","series-stream","fbd-editor-save","update-theme","bulk-writes","query-batch","oct11-ui","merge-scale","audit-new","persistent-cache","feedback14","book-preview","large-inpx","genre-order", "", "language-isolation", "favorites-add", "genre-link", "source-genres", "publisher-selection", "adjacent-series", "publisher-startup", "publisher-links", "publisher-error-log", "reader-compatibility", "builtin-reader", "loose-archive", "book-gallery", "book-information", "book-information-external", "column-filters", "list-performance", "collection-merge", "catalog-sources", "read-folder-cleanup", "temp-exit-cleanup", "program-update-ui", "first-run", "first-run-cancel"];
-modes.push('book-deletion-space', 'missing-record-selection');
+modes.push('book-deletion-space', 'missing-record-selection', 'first-run-custom-genres');
 modes.push('catalogue-placement-shutdown');
 modes.push('statistics-theme', 'catalogue-palettes', 'catalogue-source-index');
 modes.push('reader-following-comic','favorite-book-menu','reader-catalogue-recent','reader-catalogue-volume','catalogue-description','flibrary-real-deletion','book-deletion-lifecycle','book-deletion-filtered','selector-book-deletion','grouped-book-deletion','book-deletion-batch','local-book-import','fb2-encoding','archive-member-engines','archive-deletion-owner','book-deletion-preparation','book-deletion-identity','zip-member-deletion','flibrary-deletion','reader-small-fb2', 'reader-session-process', 'book-preview-adaptive', 'book-preview-reviews', 'review-preview-http', 'review-http', 'review-deadline', 'compact-search-filters');
@@ -132,7 +132,7 @@ modes.push('export-cache-lifecycle');
 modes.push('save-settings-sync');
 modes.push('script-export-paths');
 modes.push('catalog-metadata-editor');
-const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides'];
+const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "missing-record-selection": ["PASS owner-data missing book preview enables Delete for a native Shift range"],
@@ -284,7 +284,9 @@ const requiredViews = {
   "cancel-interactive": ["PASS real mouse cancels running SQLite without a frozen white window"],
   "book-preview": ["PASS asynchronous book preview keeps latest selection", "PASS missing metadata shows explicit explanations"],
   "large-inpx": ["PASS full INPX production import and heavy native lists"],
-  "first-run": ["PASS visible first-run wizard creates an empty collection without indexing"],
+  "first-run": ["PASS visible first-run wizard creates an empty collection without indexing", "PASS new mixed collection keeps loose FB2 and TXT alongside a separately rooted INPX book"],
+  "first-run-custom-genres": ["PASS visible first-run wizard creates an empty collection without indexing",
+    "PASS custom genre file survives opening the new mixed collection"],
   "first-run-cancel": ["PASS visible first-run wizard cancellation exits cleanly"],
   "genre-order": ["PASS Unsorted is last"],
   "": ["PASS unopened genre filter", "PASS first series visit", "PASS changed deletion filter", "PASS visible genre view", "PASS first group visit", "PASS empty author selection"],
@@ -362,6 +364,10 @@ function filterCaptionPasses(subcase) {
     `PASS annotation caption complete theme=${dark}`];
 }
 function requiredPasses(executable, mode) {
+  if (mode==='inpx-local-source') return [
+    'PASS local INPX source without server selected download missing file and backwards navigation',
+    'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
+    'PASS local INPX wizard finds nested archives and imports version.inf'];
   if (mode==='catalog-metadata-editor') return ['PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];
   if (mode === 'reading-progress-column') return ['PASS reading progress from catalogue and group sorts numerically and restores optional column', ...[96,144,192].map(dpi => `PASS compact reading progress fits 100% and reloads at DPI ${dpi}`)];
