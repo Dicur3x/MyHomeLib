@@ -30,6 +30,7 @@ class ScanExport:
         self.codec = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.codec)
         self.storage = self.codec.image_storage(context['target'],context.get('container'))
         self.pending = []; self.done = 0; self.total = 0; self.chosen = False
+        self.bilevel_pages = {}
         self.illustrations = {}
         self.illustration_paths = {}
         self.unsplit = set()
@@ -48,7 +49,9 @@ class ScanExport:
         if not self.tool.is_file(): book.require('ImageProcessing', 'Для обработки сканов нужен модуль HomeLibre Images.')
         context['handled'] = True
 
-    def add(self, data, number, total, *, preview=False):
+    def add(self, data, number, total, *, preview=False, bilevel=None):
+        if bilevel is not None:
+            self.bilevel_pages[number] = bilevel
         section = None if preview else self.book.scan_section(number)
         self.pending.append((data, section, number)); self.total = max(self.total, total or number)
         # The first sample and each later batch fit within a small memory budget.
@@ -112,6 +115,20 @@ class ScanExport:
             if isinstance(data, Path) and source not in self.book.resources:
                 data.unlink()
 
+    def prefer_bilevel(self, encoded, pending):
+        if not self.bilevel_pages or 'maximum' not in encoded:
+            return
+        maximum = encoded['maximum']
+        cost_index = 0 if self.storage == 'raw' else 1
+        for index, (_, _, number) in enumerate(pending):
+            candidate = self.bilevel_pages.get(number)
+            pages = maximum[index]
+            # Split pages still use their cropped raster. A smaller source
+            # mask is appropriate only for a complete, proven bilevel page.
+            if candidate is not None and len(pages) == 1 and candidate is not pages[0]:
+                if self.image_cost(candidate)[cost_index] < self.image_cost(pages[0])[cost_index]:
+                    maximum[index] = [candidate]
+
     def encode_estimates(self, directory, pictures, progress):
         kept = self.codec.run(self.book.c,self.tool,pictures,directory,'estimate-maximum',progress,'keep',self.storage,check=self.check,grayscale=self.grayscale)
         # The decoder has validated these PNGs. Portrait/square pages cannot
@@ -131,6 +148,8 @@ class ScanExport:
         if self.profile != 'ask':
             self.chosen = True; return None
         estimates = self.encode_estimates(directory,pictures,self.book.progress)
+        for encoded in estimates.values():
+            self.prefer_bilevel(encoded, self.pending)
         total = len(pictures) if complete else max(len(pictures),self.total)
         target = self.context['target']
         def size(pages):
@@ -167,8 +186,8 @@ class ScanExport:
     def offer_sampled_scan_choice(self, samples, groups, page_count):
         estimator = ScanExport(self.book, dict(self.context, measure_scans=True, sample_groups=groups,
                                                preview_choice=True))
-        for number, image in samples:
-            estimator.add(image, number, page_count, preview=True)
+        for number, image, bilevel in samples:
+            estimator.add(image, number, page_count, preview=True, bilevel=bilevel)
         if not estimator.can_use_samples():
             return
         options = estimator.measurement_options()
@@ -204,7 +223,10 @@ class ScanExport:
     def measure_batch(self, directory):
         def encode(batch, folder):
             pictures = [data for data, _section, _number in batch]
-            return self.encode_estimates(folder, pictures, lambda *_: None)
+            result = self.encode_estimates(folder, pictures, lambda *_: None)
+            for encoded in result.values():
+                self.prefer_bilevel(encoded, batch)
+            return result
 
         if self.sample_costs is not None and len(self.pending)>1:
             # A short representative sample can encode two small batches
@@ -419,7 +441,7 @@ class ScanExport:
             directory=Path(temporary); encoded=None
             if self.measure_only:
                 self.measure_batch(directory)
-                self.done += len(self.pending); self.pending.clear()
+                self.done += len(self.pending); self.pending.clear(); self.bilevel_pages.clear()
                 if self.context.get('preview_choice'):
                     self.book.progress('scan-estimates', self.done, len(self.context['sample_groups']))
                 else:
@@ -433,6 +455,7 @@ class ScanExport:
                     if not indices: continue
                     result=self.codec.run(self.book.c,self.tool,[self.pending[i][0] for i in indices],directory,
                                           self.profile,lambda *_: None,layout,self.storage,check=self.check,grayscale=self.grayscale)
+                    self.prefer_bilevel(result, [self.pending[i] for i in indices])
                     self.unsplit.update(self.pending[indices[i]][2] for i in result['_unsplit'])
                     for i,pages in zip(indices,result[self.profile]): encoded[i]=pages
             for (_data,section,number),pages in zip(self.pending,encoded):
@@ -441,7 +464,7 @@ class ScanExport:
                     image=self.book.image(data)
                     image.set('alt','Страница '+str(number)+(' · '+('левая' if half==0 else 'правая') if len(pages)==2 else ''))
                     paragraph.append(image)
-            self.done+=len(self.pending); self.pending.clear()
+            self.done+=len(self.pending); self.pending.clear(); self.bilevel_pages.clear()
             self.book.progress('scan-images',self.done,max(self.done,self.total))
 
     def finish(self):

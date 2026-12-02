@@ -209,7 +209,7 @@ class Book:
                 return self.scan_processor().add_illustration(data)
         return self.image(data)
 
-    def scan_page(self, data, number, total=0):
+    def scan_page(self, data, number, total=0, *, bilevel=None):
         if self.image_export:
             if (self.image_export['profile'] in {'original','high'} and self.image_export.get('layout','keep')=='keep'
                     and not self.image_export.get('grayscale', False)):
@@ -217,7 +217,7 @@ class Book:
                 # Keeping it untouched requires no separate image processor.
                 self.image_export['handled']=True
             else:
-                return self.scan_processor().add(data,number,total)
+                return self.scan_processor().add(data, number, total, bilevel=bilevel)
         picture=self.image(data)
         section = self.scan_section(number)
         paragraph=self.el('p');section.append(paragraph)

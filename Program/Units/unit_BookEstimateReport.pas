@@ -94,6 +94,7 @@ begin
         [Books[I].BookKey.BookID,Books[I].BookKey.DatabaseID,Books[I].LibID]));
       var Target:=BookSaveTargetLabel(Entry.TargetExtension,Plan.Mode);
       Text.AppendLine('Формат: '+UpperCase(Entry.SourceExtension.TrimLeft(['.']))+' → '+Target);
+      if Books[I].Size>0 then Text.AppendLine('Размер исходного файла: '+BookEstimateSizeText(Books[I].Size));
       Layout:=0; if Entry.Options.ScanPages then Layout:=EnsureRange(ScanLayout,0,2);
       for var Q:=0 to High(BOOK_IMAGE_PROFILES) do
       begin

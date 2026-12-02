@@ -46,9 +46,11 @@ def png_up(samples, stride):
     return compressed
 
 
+def png_chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+
 def png(rgb, width, height, *, alpha=None):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
     gray = rgb[::3]
     if alpha is not None:
         color_type = 6
@@ -71,7 +73,8 @@ def png(rgb, width, height, *, alpha=None):
             predicted = png_up(rgb, stride)
             if len(predicted) < len(compressed):
                 compressed = predicted
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color_type, 0, 0, 0)) + chunk(b'IDAT', compressed) + chunk(b'IEND', b'')
+    return (b'\x89PNG\r\n\x1a\n' + png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color_type, 0, 0, 0))
+            + png_chunk(b'IDAT', compressed) + png_chunk(b'IEND', b''))
 
 
 def readable(text, plain_text=False):
@@ -203,7 +206,7 @@ def original_scan_line(book, rgb, width, height, page_width, page_height, box, n
 
 def emit_page(book, number, lines, rgb, width, height, page_width, page_height, *,
               missing_raster=False, saved_source_lines=None, djvu_control_pages=None,
-              source_format='PDF', preserve_line_order=False):
+              source_format='PDF', preserve_line_order=False, bilevel=None):
     lines = [n for n in lines if n['text'].strip(' \t\r\n')]
     text = '\n'.join(n['text'] for n in lines)
     # A missing or unusable OCR layer is not a reason to discard a readable
@@ -219,7 +222,7 @@ def emit_page(book, number, lines, rgb, width, height, page_width, page_height, 
             book.body.append(section)
             book.missing_text_pages = getattr(book, 'missing_text_pages', 0) + 1
             return 0
-        book.scan_page(png(rgb,width,height),number,getattr(book,'page_count',number))
+        book.scan_page(png(rgb, width, height), number, getattr(book, 'page_count', number), bilevel=bilevel)
         book.fixed_image_pages=getattr(book,'fixed_image_pages',0)+1
         book.warnings.add('Страницы без пригодного текстового слоя сохранены изображениями. Поиск и изменение размера текста на этих страницах недоступны; для текста требуется OCR.')
         return 0
@@ -1097,6 +1100,51 @@ def djvu_bundled_scan_pages(dump, count):
     return pages if [number for number, _ in pages] == list(range(1, count + 1)) else []
 
 
+def djvu_bundled_bilevel_pages(dump, count):
+    if not djvu_bundled_scan_pages(dump, count):
+        return set()
+    allowed = {b'INFO', b'INCL', b'Sjbz', b'Djbz', b'ANTa', b'ANTz'}
+    result, chunks = set(), set()
+    page, indent = None, 0
+    for line in (*dump.splitlines(), b''):
+        level = len(line) - len(line.lstrip(b' \t'))
+        if page is not None and level <= indent:
+            if b'Sjbz' in chunks and not (chunks - allowed):
+                result.add(page)
+            page = None
+        header = re.fullmatch(rb'FORM:DJVU \[\d+\].* \[P(\d+)\][ \t]*', line.lstrip())
+        if header:
+            page, indent = int(header[1]), level
+            chunks.clear()
+        elif page is not None and level > indent:
+            chunks.add(line.lstrip().split(b' ', 1)[0])
+    return result
+
+
+_PBM_HEADER = re.compile(rb'P4[ \t\r\n]+([0-9]{1,4})[ \t\r\n]+([0-9]{1,4})(?:\r\n|[ \t\r\n])')
+_PBM_INVERT = bytes(range(255, -1, -1))
+
+
+def pbm_png_page(data, offset):
+    match = _PBM_HEADER.match(data, offset)
+    if not match:
+        raise ValueError('Invalid DjVu bitmap header')
+    width, height = map(int, match.groups())
+    if not 0 < width <= 1600 or not 0 < height <= 1600:
+        raise ValueError('Invalid DjVu bitmap dimensions')
+    stride = (width + 7) // 8
+    start, end = match.end(), match.end() + stride * height
+    if end > len(data):
+        raise ValueError('Incomplete DjVu bitmap')
+    # PBM stores black as 1, grayscale PNG stores black as 0.
+    samples = data[start:end].translate(_PBM_INVERT)
+    rows = b''.join(b'\0' + samples[at:at + stride] for at in range(0, len(samples), stride))
+    compressed = min((zlib.compress(rows), png_up(samples, stride)), key=len)
+    image = (b'\x89PNG\r\n\x1a\n' + png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 1, 0, 0, 0, 0))
+             + png_chunk(b'IDAT', compressed) + png_chunk(b'IEND', b''))
+    return image, end
+
+
 def djvu_raster_sample_groups(pages):
     count = len(pages)
     groups = []
@@ -1228,6 +1276,24 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                    pages * maximum_frame, timeout=40 * pages, step=step, retry_individually=pages > 1,
                    allow_damaged_page=pages==1)
 
+    def render_bilevel(numbers):
+        numbers = [number for number in numbers if number in bilevel_pages]
+        if not numbers:
+            return {}
+        selection = ','.join(map(str, numbers))
+        try:
+            raw = run([renderer, '-format=pbm', '-mode=mask', f'-page={selection}', '-size=1600x1600', source],
+                      len(numbers) * (1600 * 200 + 1024), timeout=12*len(numbers),
+                      step='чёрно-белый слой сканов', retry_individually=True)
+            if raw is None:
+                return {}
+            bitmaps, offset = {}, 0
+            for number in numbers:
+                bitmaps[number], offset = pbm_png_page(raw, offset)
+            return bitmaps if offset == len(raw) else {}
+        except (book.c.ConversionError, ValueError):
+            return {}  # Always fall back to the full composite render.
+
     def preview_raster_pages(groups):
         for start in range(0, len(groups), 4):
             numbers = [number for number, _ in groups[start:start+4]]
@@ -1236,10 +1302,11 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                 frames = render(selection, len(numbers), 'образцы страниц для оценки размера')
                 if frames is None:
                     return
+                bitmaps = render_bilevel(numbers)
                 decoded, offset = [], 0
                 for number in numbers:
                     rgb, width, height, offset = ppm_page(frames, book.fail, offset)
-                    decoded.append((number, png(rgb, width, height)))
+                    decoded.append((number, png(rgb, width, height), bitmaps.get(number)))
                 if offset != len(frames):
                     return
             except book.c.ConversionError:
@@ -1262,6 +1329,9 @@ def read_djvu_pages(book, used, renderer, source, recovered):
 
     context = book.image_export
     scan_pages = djvu_bundled_scan_pages(document_dump(), count) if count >= 128 and not recovered else []
+    bilevel_pages = set()
+    if context and context['profile'] in {'ask', 'maximum'} and not recovered and not book.omit_images:
+        bilevel_pages = djvu_bundled_bilevel_pages(document_dump(), count)
     if scan_pages and book.omit_images:
         check_content(book, 0, 'DjVu')
     if scan_pages and context and context['profile'] == 'ask':
@@ -1375,6 +1445,8 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                    if lines and (any(page[1:3]) or page[3] <= 0 or page[4] <= 0 or i in legacy_pages)]
         geometry = page_dimensions(missing) if missing else {}
         raster = render(f'{first+1}-{last}', batch_size, f'изображения сканов {first+1}–{last}')
+        profile = book.scan_export.profile if book.scan_export is not None else (context or {}).get('profile')
+        bitmaps = render_bilevel(range(first+1, last+1)) if profile in {'ask', 'maximum'} else {}
         offset = 0
         for i, (page, lines) in enumerate(zip(roots, page_lines), first):
             pw, ph = (page[3], page[4]) if page is not None else (0, 0)
@@ -1408,7 +1480,7 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                 (unreadable_rasters if saved else unreadable).append(i + 1)
                 letters += saved
             else:
-                letters += emit_page(book, i + 1, lines, rgb, w, h, pw, ph, **layout)
+                letters += emit_page(book, i + 1, lines, rgb, w, h, pw, ph, bilevel=bitmaps.get(i + 1), **layout)
             book.progress('pages', i + 1, count)
         if raster is not None and offset != len(raster): book.fail('Число растровых страниц DjVu не совпало с запрошенным.')
     check_content(book, letters, 'DjVu')

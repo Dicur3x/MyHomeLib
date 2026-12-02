@@ -221,7 +221,10 @@ begin
           Detail.Caption:='Чёткие изображения с умеренным сжатием. Рекомендуется.'; end;
         2: begin
           Detail.Caption:='Компактные сканы для чтения. Текстовые страницы и цветные иллюстрации сжимаются по-разному.'; end;
-        BOOK_QUALITY_MAXIMUM: Detail.Caption:='Самые компактные изображения. Мелкие детали могут стать менее чёткими.';
+        BOOK_QUALITY_MAXIMUM:
+          if Options.ScanPages then
+            Detail.Caption:='Страницы сохранятся картинками. Книга может весить больше исходного скана.'
+          else Detail.Caption:='Самые компактные изображения. Мелкие детали могут стать менее чёткими.';
         BOOK_QUALITY_NONE: begin
           if Options.ScanPages or (Options.NoImagesBytes<=0) then
             Detail.Caption:='Изображения содержат сами страницы. Без них книга станет пустой; сначала нужно распознать текст.'

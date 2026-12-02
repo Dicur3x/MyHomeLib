@@ -1097,6 +1097,26 @@ class LegacyFixed(unittest.TestCase):
                 self.assertEqual(sum(c.tag(node) == 'img' for node in book.body.iter()), total)
                 self.assertEqual('Last page text' in c.plain(book.body), has_text)
 
+    def test_djvu_bilevel_masks_require_complete_uncoloured_pages(self):
+        dump = (b'    DIRM [22]   Document directory (bundled, 4 files 4 pages)\n'
+                b'    FORM:DJVU [100] {a.djvu} [P1]\n      INFO [10]\n      Sjbz [10]\n'
+                b'    FORM:DJVU [100] {b.djvu} [P2]\n      INFO [10]\n      Djbz [10]\n      Sjbz [10]\n'
+                b'    FORM:DJVU [100] {c.djvu} [P3]\n      INFO [10]\n      Sjbz [10]\n      BG44 [10]\n'
+                b'    FORM:DJVU [100] {d.djvu} [P4]\n      INFO [10]\n      FGbz [10]\n      Sjbz [10]\n')
+        self.assertEqual(fixed.djvu_bundled_bilevel_pages(dump, 4), {1, 2})
+        self.assertEqual(fixed.djvu_bundled_bilevel_pages(dump, 5), set())
+        self.assertEqual(fixed.djvu_bundled_bilevel_pages(dump + b'      TXTz [10]\n', 4), set())
+        first = b'P4\n8 1\n\xc0'
+        second = b'P4\n8 1\n\x0f'
+        image, offset = fixed.pbm_png_page(first + second, 0)
+        self.assertEqual(offset, len(first))
+        self.assertEqual(struct.unpack_from('>IIBB', image, 16), (8, 1, 1, 0))
+        length = struct.unpack_from('>I', image, 33)[0]
+        self.assertEqual(zlib.decompress(image[41:41+length])[1], 0x3f)
+        self.assertEqual(fixed.pbm_png_page(first + second, offset)[1], len(first + second))
+        with self.assertRaises(ValueError):
+            fixed.pbm_png_page(first[:-1], 0)
+
     def test_djvu_catalogue_dimensions_require_ordered_page_headers(self):
         directory = b'    DIRM [921] Document directory (bundled, 4 files 3 pages)\r\n'
         pages = [f'    FORM:DJVU [200] {{scaled-{i}.djvu}} [P{i}]\r\n'
@@ -1853,7 +1873,10 @@ Path(sys.argv[2]).write_bytes(bytes.fromhex(sys.argv[3]))
         progress = []
         with patch.object(c, 'MAX_TOTAL', 64):
             c.convert_book(source, output, tools_root=TOOLS, progress=lambda *step: progress.append(step))
-        book = c.xml(output.read_bytes())
+        document = output.read_bytes()
+        self.assertIn(b'xmlns:xlink="http://www.w3.org/1999/xlink"', document)
+        self.assertEqual(document.count(b'xlink:href="#image_1"'), 2)
+        book = c.xml(document)
         c.validate_fb2_output(book)
         binary, = c.children(book, 'binary')
         self.assertGreater(len(base64.b64decode(binary.text)), 64)

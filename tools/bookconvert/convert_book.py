@@ -46,6 +46,9 @@ runtime_file = _runtime_names.runtime_file
 
 FB = 'http://www.gribuser.ru/xml/fictionbook/2.0'
 XL = 'http://www.w3.org/1999/xlink'
+# Some FB2 readers (including the MuPDF engine in SumatraPDF) look
+# up image references by the literal xlink:href attribute name.
+ET.register_namespace('xlink', XL)
 XH = 'http://www.w3.org/1999/xhtml'
 SVG = 'http://www.w3.org/2000/svg'
 EP = 'http://www.idpf.org/2007/ops'
