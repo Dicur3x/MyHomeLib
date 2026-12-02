@@ -103,6 +103,7 @@ type
   PAuthorData = ^TAuthorData;
   TAuthorData = record
     AuthorID: Integer;
+    BookCount: Int64;
     FFirstName: string;
     FMiddleName: string;
     FLastName: string;
@@ -141,6 +142,7 @@ type
   TSeriesData = record
     SeriesID: Integer;
     SeriesTitle: string;
+    BookCount: Int64;
   end;
 
   TBookSeriesData = record
@@ -983,6 +985,7 @@ end;
 procedure TAuthorData.Clear;
 begin
   AuthorID := 0;
+  BookCount := 0;
   FFirstName := '';
   FMiddleName := '';
   FLastName := rstrUnknownAuthor;

@@ -2800,6 +2800,76 @@ begin
   Require(Result > 0, 'Fixture book was not inserted');
 end;
 
+procedure ChangeCollection(ID: Integer); forward;
+procedure ShowPage(Index: Integer); forward;
+
+procedure TestSelectorCounts(const Collection: IBookCollection; OtherID: Integer);
+var Hit: TVTHeaderHitInfo;
+
+  function FindCount(Tree: TVirtualStringTree; const Name: string): string;
+  var Node: PVirtualNode;
+  begin
+    Node := Tree.GetFirst;
+    while Assigned(Node) do
+    begin
+      if Pos(Name,Tree.Text[Node,0])=1 then Exit(Tree.Text[Node,1]);
+      Node := Tree.GetNext(Node);
+    end;
+    raise Exception.Create('Name is absent from the selector: '+Name);
+  end;
+
+  procedure CheckSort(Tree: TVirtualStringTree; const TopName: string);
+  var PreviousCount: Int64; Cursor: PVirtualNode;
+  begin
+    Require((Tree.Header.Columns.Count=2) and (Tree.Header.Columns[1].Text='Книг'),
+      'Selector is missing its book count column');
+    Hit := Default(TVTHeaderHitInfo);
+    Hit.Column := 1;
+    Hit.Button := mbLeft;
+    Tree.OnHeaderClick(Tree.Header,Hit);
+    Require((Tree.Header.SortDirection=sdDescending) and
+      (Pos(TopName,Tree.Text[Tree.GetFirst,0])=1), 'Descending book count is not sorted numerically');
+    Tree.OnHeaderClick(Tree.Header,Hit);
+    Require(Tree.Header.SortDirection=sdAscending,'Second click did not reverse the book count');
+    PreviousCount := 0;
+    Cursor := Tree.GetFirst;
+    while Assigned(Cursor) do
+    begin
+      var Count := StrToInt64(Tree.Text[Cursor,1]);
+      Require(Count>=PreviousCount,'Ascending book count is not sorted numerically');
+      PreviousCount := Count;
+      Cursor := Tree.GetNext(Cursor);
+    end;
+  end;
+
+begin
+  RequireIsolatedRegression;
+  for var I:=1 to 12 do
+    AddBook(Collection,'Count large '+IntToStr(I),'A Large','ru','A Large shelf','prose_contemporary');
+  for var I:=1 to 2 do
+    AddBook(Collection,'Count small '+IntToStr(I),'A Small','ru','A Small shelf','prose_contemporary');
+  AddBook(Collection,'Count deleted','A Large','ru','A Large shelf','prose_contemporary',True);
+
+  ChangeCollection(OtherID);
+  ChangeCollection(Collection.CollectionID);
+  if not Settings.HideDeletedBooks then frmMain.HideDeletedBooksExecute(nil);
+  ShowPage(PAGE_AUTHORS);
+  Require((FindCount(frmMain.tvAuthors,'A Large')='12') and
+    (FindCount(frmMain.tvAuthors,'A Small')='2'),'Author counts include a hidden book or omit an available book');
+  CheckSort(frmMain.tvAuthors,'A Large');
+  ShowPage(PAGE_SERIES);
+  Require((FindCount(frmMain.tvSeries,'A Large shelf')='12') and
+    (FindCount(frmMain.tvSeries,'A Small shelf')='2'),'Series counts include a hidden book or omit an available book');
+  CheckSort(frmMain.tvSeries,'A Large shelf');
+  frmMain.HideDeletedBooksExecute(nil);
+  Require((FindCount(frmMain.tvSeries,'A Large shelf')='13') and
+    (frmMain.tvSeries.Header.SortDirection=sdAscending),'Series count or sort was lost when showing deleted books');
+  ShowPage(PAGE_AUTHORS);
+  Require((FindCount(frmMain.tvAuthors,'A Large')='13') and
+    (frmMain.tvAuthors.Header.SortDirection=sdAscending),'Inactive author count or sort was lost when showing deleted books');
+  Writeln('PASS author and series book counts sort numerically and follow the catalog visibility setting');
+end;
+
 procedure TestCatalogMetadataEditor(const Collection: IBookCollection; BookID: Integer);
 var Key: TBookKey; Before, After: TBookRecord; Cycles, Automatic: TBookSeries;
 begin
@@ -7238,6 +7308,7 @@ begin
       else if ParamStr(1) = 'export-results-audit' then TestExportResultsAudit
       else if ParamStr(1) = 'search-query-modes' then TestCatalogSearchModes(One, FirstBook)
       else if ParamStr(1) = 'author-display-setting' then TestAuthorDisplaySetting
+      else if ParamStr(1) = 'selector-counts' then TestSelectorCounts(One,TwoID)
       else if ParamStr(1) = 'metadata-book-columns' then TestMetadataBookColumns(One)
       else if ParamStr(1) = 'reading-progress-column' then TestReadingProgressColumn(One)
       else if ParamStr(1) = 'metadata-book-columns-visual' then TestMetadataBookColumnsVisual(One)

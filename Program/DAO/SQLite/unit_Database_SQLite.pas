@@ -1784,6 +1784,8 @@ begin
     AuthorData.LastName := FAuthors.FieldAsString(1);
     AuthorData.FirstName := FAuthors.FieldAsString(2);
     AuthorData.MiddleName := FAuthors.FieldAsString(3);
+    AuthorData.BookCount := 0;
+    if FAuthors.ColCount > 4 then AuthorData.BookCount := FAuthors.FieldAsInt(4);
 
     FAuthors.Next;
   end;
@@ -1804,8 +1806,7 @@ var
   Where: string;
   SQLRows: string;
   SQLCount: string;
-  NeedBookJoin: Boolean;
-  BookWhere: string;
+  VisibleLinks: string;
 
   procedure SetParams(query: TSQLiteQuery; const Mode: TAuthorIteratorMode);
   begin
@@ -1852,17 +1853,18 @@ begin
 
     amFullFilter:
       begin
-        NeedBookJoin := FCollection.GetHideDeleted or FCollection.GetShowLocalOnly;
-        BookWhere := '';
+        VisibleLinks := ' FROM Author_List al';
+        if FCollection.GetHideDeleted or FCollection.GetShowLocalOnly then
+          VisibleLinks := VisibleLinks + ' JOIN Books b ON b.BookID = al.BookID';
+        VisibleLinks := VisibleLinks + ' WHERE al.AuthorID = a.AuthorID';
+        if FCollection.GetHideDeleted then
+          VisibleLinks := VisibleLinks + ' AND b.IsDeleted = :IsDeleted';
+        if FCollection.GetShowLocalOnly then
+          VisibleLinks := VisibleLinks + ' AND b.IsLocal = :IsLocal';
 
         if FRestrictAuthorIDs then
           AddToWhere(Where, 'a.AuthorID IN (' + SQLIntegerIDs(FRestrictedAuthorIDs) + ')');
 
-        if FCollection.GetHideDeleted then
-          AddToWhere(BookWhere, ' b.IsDeleted = :IsDeleted ');
-
-        if FCollection.GetShowLocalOnly then
-          AddToWhere(BookWhere, ' b.IsLocal = :IsLocal ');
 
         if FCollection.GetAuthorFilterType = ALPHA_FILTER_NON_ALPHA then
         begin
@@ -1884,16 +1886,10 @@ begin
         FromList := 'Authors a ';
         // Start with the filtered names and stop at the first eligible book.
         // A DISTINCT join otherwise expands every author's entire bibliography.
-        if NeedBookJoin then
-          AddToWhere(Where, 'EXISTS (SELECT 1 FROM Author_List al ' +
-            'INNER JOIN Books b ON b.BookID=al.BookID ' +
-            BookWhere + ' AND al.AuthorID=a.AuthorID)')
-        else
-          AddToWhere(Where,
-            'EXISTS (SELECT 1 FROM Author_List al WHERE al.AuthorID=a.AuthorID)');
+        AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
         SQLCount := 'SELECT COUNT(*) FROM ' + FromList + Where;
-        SQLRows := 'SELECT a.AuthorID, a.LastName, a.FirstName, a.MiddleName FROM ' +
-          FromList + Where + ' ORDER BY a.LastName, a.FirstName, a.MiddleName ';
+        SQLRows := 'SELECT a.AuthorID, a.LastName, a.FirstName, a.MiddleName, (SELECT COUNT(*)' +
+          VisibleLinks + ') FROM ' + FromList + Where + ' ORDER BY a.LastName, a.FirstName, a.MiddleName ';
 
 
       end;
@@ -2063,6 +2059,9 @@ begin
   begin
     SeriesData.SeriesID := FSeries.FieldAsInt(0);
     SeriesData.SeriesTitle := FSeries.FieldAsString(1);
+    SeriesData.BookCount := 0;
+    if FSeries.ColCount > 2 then SeriesData.BookCount := FSeries.FieldAsInt(2);
+
     FSeries.Next;
   end;
 end;
@@ -2136,7 +2135,7 @@ procedure TBookCollection_SQLite.TSeriesIteratorImpl.PrepareData(const Mode: TSe
 var
   Where: string;
   SQLRows: string;
-  SQLCount, VisibleBook: string;
+  SQLCount, VisibleLinks: string;
 
   procedure SetParams(query: TSQLiteQuery; const Mode: TSeriesIteratorMode);
   begin
@@ -2169,19 +2168,15 @@ begin
 
     smFullFilter:
     begin
-      SQLRows := 'SELECT s.SeriesID, s.SeriesTitle FROM Series s ';
+      VisibleLinks := ' FROM Series_List sl';
       if FCollection.GetHideDeleted or FCollection.GetShowLocalOnly then
-      begin
-        // The selector needs one visible book per series.
-        VisibleBook := 'EXISTS (SELECT 1 FROM Series_List sl JOIN Books b ON b.BookID = sl.BookID '+
-          'WHERE sl.SeriesID = s.SeriesID';
-        if FCollection.GetHideDeleted then
-          VisibleBook := VisibleBook + ' AND b.IsDeleted = :IsDeleted';
-
-        if FCollection.GetShowLocalOnly then
-          VisibleBook := VisibleBook + ' AND b.IsLocal = :IsLocal';
-        AddToWhere(Where, VisibleBook + ')');
-      end;
+        VisibleLinks := VisibleLinks + ' JOIN Books b ON b.BookID = sl.BookID';
+      VisibleLinks := VisibleLinks + ' WHERE sl.SeriesID = s.SeriesID';
+      if FCollection.GetHideDeleted then VisibleLinks := VisibleLinks + ' AND b.IsDeleted = :IsDeleted';
+      if FCollection.GetShowLocalOnly then VisibleLinks := VisibleLinks + ' AND b.IsLocal = :IsLocal';
+      if FCollection.GetHideDeleted or FCollection.GetShowLocalOnly then
+        AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
+      SQLRows := 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks + ') FROM Series s ';
 
       if FCollection.GetSeriesFilterType <> '' then
       begin

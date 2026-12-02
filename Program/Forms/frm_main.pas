@@ -564,6 +564,8 @@ type
     procedure tvGroupsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 
     procedure tvBooksTreeHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
+    procedure SelectorHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
+    procedure ConfigureSelectorHeader(Tree: TVirtualStringTree; const NameCaption: string);
     procedure tvBooksTreeMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure tvBooksTreeKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure tvBooksTreeChange(Sender: TBaseVirtualTree; Node: PVirtualNode);
@@ -4392,6 +4394,8 @@ begin
 
   FController.ConnectAuthorsTree(tvAuthors);
   FController.ConnectSeriesTree(tvSeries);
+  ConfigureSelectorHeader(tvAuthors, 'Автор');
+  ConfigureSelectorHeader(tvSeries, 'Серия');
   FController.ConnectGenresTree(tvGenres);
   FController.ConnectGroupsTree(tvGroups);
 
@@ -7214,6 +7218,44 @@ begin
     FBookListLoading := False; Dec(FBookInfoUpdateCount); Screen.Cursor := SavedCursor;
   end;
   Tree.Invalidate;
+end;
+
+procedure TfrmMain.ConfigureSelectorHeader(Tree: TVirtualStringTree; const NameCaption: string);
+var Column: TVirtualTreeColumn;
+begin
+  Column := Tree.Header.Columns.Add;
+  Column.Text := NameCaption;
+  Column.Width := MulDiv(156, Tree.CurrentPPI, 96);
+  Column := Tree.Header.Columns.Add;
+  Column.Text := 'Книг';
+  Column.Width := MulDiv(64, Tree.CurrentPPI, 96);
+  Column.Alignment := taRightJustify;
+  Tree.Header.MainColumn := 0;
+  Tree.Header.AutoSizeIndex := 0;
+  Tree.Header.SortColumn := NoColumn;
+  Tree.Header.Options := Tree.Header.Options +
+    [hoAutoResize, hoVisible, hoHotTrack, hoShowSortGlyphs] - [hoDrag];
+  Tree.OnHeaderClick := SelectorHeaderClick;
+end;
+
+procedure TfrmMain.SelectorHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
+var Tree: TVirtualStringTree;
+begin
+  if (HitInfo.Button <> mbLeft) or (HitInfo.Column < 0) then Exit;
+  Tree := Sender.Treeview as TVirtualStringTree;
+  if Sender.SortColumn = HitInfo.Column then
+  begin
+    if Sender.SortDirection = sdAscending then Sender.SortDirection := sdDescending
+    else Sender.SortDirection := sdAscending;
+  end
+  else
+  begin
+    Sender.SortColumn := HitInfo.Column;
+    if HitInfo.Column = 1 then Sender.SortDirection := sdDescending
+    else Sender.SortDirection := sdAscending;
+  end;
+  Tree.SortTree(Sender.SortColumn, Sender.SortDirection);
+  if Assigned(Tree.FocusedNode) then Tree.ScrollIntoView(Tree.FocusedNode, True);
 end;
 
 procedure TfrmMain.tvBooksTreeHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
@@ -13124,6 +13166,7 @@ procedure TfrmMain.FavoriteAuthorGetText(Sender: TBaseVirtualTree; Node: PVirtua
 var Data: PAuthorData; Count: Integer; Personal: TAuthorPersonalEntry;
 begin
   if Assigned(FFavoriteOriginalGetText) then FFavoriteOriginalGetText(Sender, Node, Column, TextType, CellText);
+  if Column = 1 then Exit;
   Data := Sender.GetNodeData(Node);
   if Settings.AuthorInitials and Assigned(Data) then CellText := Data^.GetFullName(True);
   if not Assigned(FFavoriteStore) then Exit;

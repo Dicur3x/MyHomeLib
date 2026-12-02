@@ -217,6 +217,7 @@ begin
           SelectedNode := Node;
       end;
 
+      if Tree.Header.SortColumn >= 0 then Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
       SafeSelectNode(Tree, SelectedNode);
     finally
       Tree.EndUpdate;
@@ -254,6 +255,7 @@ begin
           SelectedNode := Node;
       end;
 
+      if Tree.Header.SortColumn >= 0 then Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
       SafeSelectNode(Tree, SelectedNode);
     finally
       Tree.EndUpdate;
