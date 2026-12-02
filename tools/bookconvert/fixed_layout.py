@@ -1256,7 +1256,9 @@ def read_djvu_pages(book, used, renderer, source, recovered):
     count = int(run([used, '-n', '-e', 'n', source], 1024).decode('utf-8-sig').strip())
     if not 0 < count <= 5000: book.fail('Недопустимое число страниц DjVu (предел 5000).')
     book.page_count=count
-    if not book.omit_images:
+    context = book.image_export
+    quick_estimate = bool(context and context.get('quick_scan_estimate'))
+    if not book.omit_images and not quick_estimate:
         book.page_outline = djvu_page_outline(book, run, used, count, source=source)
     book.progress('pages', 0, count)
     letters = 0
@@ -1327,8 +1329,6 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                 dump = b''
         return dump
 
-    context = book.image_export
-    quick_estimate = context and context.get('quick_scan_estimate')
     scan_pages = djvu_bundled_scan_pages(document_dump(), count) if (quick_estimate or count >= 128) and not recovered else []
     bilevel_pages = set()
     if context and context['profile'] in {'ask', 'maximum'} and not recovered and not book.omit_images:
@@ -1344,6 +1344,9 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         else:
             groups = djvu_raster_sample_groups(scan_pages)
         book.scan_processor().offer_sampled_scan_choice(preview_raster_pages(groups), groups, count)
+
+    if quick_estimate and not book.omit_images:
+        book.page_outline = djvu_page_outline(book, run, used, count, source=source)
 
     def extract_text(start, end, *, report_damage=True):
         script = '; '.join(f'select {number}; print-txt' for number in range(start, end + 1))

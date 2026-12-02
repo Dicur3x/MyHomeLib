@@ -1060,6 +1060,43 @@ class LegacyFixed(unittest.TestCase):
                            directory + b''.join(pages[1:]), dump.replace(b'bundled', b'indirect')):
             self.assertEqual(fixed.djvu_bundled_scan_pages(incomplete, total), [])
 
+    def test_quick_djvu_estimate_renders_one_representative_page(self):
+        total = 20
+        source = self.root / 'scans.djvu'
+        directory = b'    DIRM [921] Document directory (bundled, 20 files 20 pages)\n'
+        catalogue = directory + b''.join(f'    FORM:DJVU [{100*n}] {{p{n}.djvu}} [P{n}]\n'.encode()
+                                         for n in range(1, total + 1))
+        book = text_inputs.Book(c, source, set(),
+                                image_export={'profile': 'ask', 'quick_scan_estimate': True})
+
+        class SampleReady(Exception):
+            pass
+
+        def run(args, stdout, **_options):
+            command = args[args.index('-e') + 1] if '-e' in args else ''
+            if command == 'n':
+                stdout.write(str(total).encode())
+            elif command == 'dump':
+                stdout.write(catalogue)
+            else:
+                self.assertEqual(command, '')
+                self.assertIn('-page=11', args)
+                stdout.write(b'P6\n1 1\n255\n\x10\x20\x30')
+            return subprocess.CompletedProcess(args, 0, b'', b'')
+
+        def check_sample(samples, groups, page_count):
+            self.assertEqual(page_count, total)
+            self.assertEqual(groups, [(11, total)])
+            self.assertEqual([number for number, _, _ in samples], [11])
+            raise SampleReady
+
+        with patch.object(fixed.subprocess, 'run', side_effect=run) as commands, \
+             patch.object(book, 'scan_processor') as processor:
+            processor.return_value.offer_sampled_scan_choice.side_effect = check_sample
+            with self.assertRaises(SampleReady):
+                fixed.read_djvu_pages(book, Path('djvused.exe'), Path('ddjvu.exe'), source, False)
+        self.assertEqual(commands.call_count, 3)
+
     def test_large_djvu_skips_text_requests_only_for_proven_image_only_bundle(self):
         total = 132
         source = self.root / 'scans.djvu'
