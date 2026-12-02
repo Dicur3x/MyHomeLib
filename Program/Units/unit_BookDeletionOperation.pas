@@ -11,16 +11,18 @@ type
     CollectionName: string;
     CollectionIndex, CollectionCount: Integer;
     DuplicateBatch, SelectedDuplicates, SkippedDuplicates, SkippedArchiveCopies, SkippedArchiveRelatedRecords: Integer;
+    SharedArchiveBooks: Integer;
     Done, Total: Int64;
     MoveBytes, JournalBytes: Int64;
     CompanionCount: Integer;
     ArchiveIndex, ArchiveCount, CompletedBooks, CompletedCopies: Integer;
     Stopping, Finished, AwaitingArchiveConfirmation: Boolean;
     AffectedCollections: TArray<Integer>;
-    SkippedDuplicateDetails, SkippedArchiveDetails: TArray<string>;
+    SkippedDuplicateDetails, SkippedArchiveDetails, SharedArchiveDetails: TArray<string>;
     SpaceByVolume: TArray<TDeletionVolumeSpace>;
     function CatalogueChanged: Boolean;
     function DuplicateSkipReport: string;
+    function SharedArchiveSkipReport: string;
     function AffectsCollection(CollectionID: Integer): Boolean;
   end;
 
@@ -111,6 +113,14 @@ begin
       [SkippedArchiveCopies])+sLineBreak+string.Join(sLineBreak,SkippedArchiveDetails);
   if SkippedArchiveRelatedRecords>0 then
     Result:=Result+sLineBreak+Format('Сохранено карточек этих книг: %d.',[SkippedArchiveRelatedRecords]);
+end;
+
+function TBookDeletionOperationStatus.SharedArchiveSkipReport: string;
+begin
+  if SharedArchiveBooks=0 then Exit('');
+  Result:=Format('Сохранено книг из общих архивов: %d.',[SharedArchiveBooks]);
+  if Length(SharedArchiveDetails)>0 then
+    Result:=Result+sLineBreak+string.Join(sLineBreak,SharedArchiveDetails);
 end;
 
 function TBookDeletionOperationStatus.AffectsCollection(CollectionID: Integer): Boolean;
@@ -709,7 +719,7 @@ procedure TBookDeletionOperation.RunRemoval(const User:ISystemData);
 var Archives,Loose,Absent,Linked:TList<Integer>; Preparation:TBookDeletionPreparation;
   Progress:TBookDeletionPreparationStatus; Tasks:TArray<TArchiveDeletionTask>;
   Queue:TArchiveDeletionQueue; Review:TArchiveDeletionReview;
-  Info:TCollectionInfo;
+  Info:TCollectionInfo; ArchiveConflict:TProc<TArchiveDeletionTask,string>;
 begin
   Report('Проверка выбранных книг','',0,0);
   if Stopping then Exit;
@@ -773,9 +783,23 @@ begin
       finally Preparation.Free; end;
 
       Report('Проверка других записей в этих архивах','',0,Length(Tasks));
+      ArchiveConflict:=nil;
+      if (Length(Tasks)>1) and not FDuplicateCleanup and not FBinding.RemovesCopies then
+        ArchiveConflict:=procedure(Task:TArchiveDeletionTask; Reason:string)
+        var Binding:TBookDeletionBinding;
+        begin
+          Binding:=TBookDeletionBinding.Parse(Task.CatalogueBinding);
+          TMonitor.Enter(FLock);
+          try
+            Inc(FState.SharedArchiveBooks,Length(Binding.ExpectedBooks));
+            if Length(FState.SharedArchiveDetails)<12 then
+              FState.SharedArchiveDetails:=FState.SharedArchiveDetails+[Task.Archive+' — '+Reason];
+          finally TMonitor.Exit(FLock); end;
+        end;
       CheckArchiveDeletionReferences(User,Tasks,function:Boolean begin Result:=Stopping; end,
         procedure(CheckedRows:Int64)
-        begin Report('Проверка других записей в этих архивах','',0,Length(Tasks),CheckedRows,0); end);
+        begin Report('Проверка других записей в этих архивах','',0,Length(Tasks),CheckedRows,0); end,
+        ArchiveConflict);
       Review:=nil;
       if FReviewArchives then
       begin

@@ -6,7 +6,8 @@ uses unit_Interfaces, unit_ArchiveDeletionQueue, unit_Globals, System.SysUtils;
 
 procedure CheckArchiveDeletionReferences(const User: ISystemData;
   var Tasks: TArray<TArchiveDeletionTask>; const Cancelled: TFunc<Boolean>;
-  const Progress: TProc<Int64>);
+  const Progress: TProc<Int64>;
+  const OnConflict: TProc<TArchiveDeletionTask,string> = nil);
 procedure CheckLooseDuplicateReferences(const User: ISystemData; CollectionID: Integer;
   const Removed: TArray<TBookRecord>; const Cancelled: TFunc<Boolean>);
 procedure CheckLinkedLooseReferences(const User: ISystemData; const Removed: TArray<TBookRecord>;
@@ -22,6 +23,7 @@ type
   TCheckedArchive = class
     Task: TArchiveDeletionTask;
     Binding: TBookDeletionBinding;
+    Conflict: string;
     SelectedIDs: TDictionary<Integer,Byte>;
     SelectedCopies: TDictionary<string,Byte>;
     RemovedNames, RetainedNames: TDictionary<string,Byte>;
@@ -227,7 +229,8 @@ begin
 end;
 
 procedure CheckArchiveDeletionReferences(const User:ISystemData;
-  var Tasks:TArray<TArchiveDeletionTask>; const Cancelled:TFunc<Boolean>; const Progress:TProc<Int64>);
+  var Tasks:TArray<TArchiveDeletionTask>; const Cancelled:TFunc<Boolean>; const Progress:TProc<Int64>;
+  const OnConflict:TProc<TArchiveDeletionTask,string>);
 var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,string>;
   ImageOwners:TDictionary<string,string>; LooseNames:TDictionary<string,Byte>;
   Collections:ICollectionInfoIterator; Info:TCollectionInfo; InventoryChars, CheckedRows:Int64;
@@ -311,7 +314,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
             LastRoot:=Book.CollectionRoot; LastKey:=Key;
           end;
         end;
-        if Targets.TryGetValue(Key,Target) then
+        if Targets.TryGetValue(Key,Target) and (Target.Conflict='') then
         begin
           if HasRoot then CopyKey:=Query.FieldAsString(6);
           if not IsLink and Target.IsSelected(CID,Query.FieldAsInt(0),HasRoot,CopyKey) then
@@ -331,8 +334,11 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
           if WholeSource or Target.Task.WholeSource or Descriptor or
             not Target.RetainedNames.ContainsKey(NormalName(Member)) then
-            raise EInOutError.CreateFmt('Файл ещё нужен другой записи или его нельзя определить точно: %s. Удаление не началось.',
-              [ExtractFileName(Target.Task.Archive)]);
+          begin
+            Target.Conflict:='Файл используется другой записью или точный путь к нему не удалось проверить.';
+            if not Assigned(OnConflict) then
+              raise EInOutError.Create(ExtractFileName(Target.Task.Archive)+' — '+Target.Conflict);
+          end;
         end;
         Query.Next;
       end;
@@ -431,18 +437,28 @@ begin
       finally DB.Free; end;
     end;
     if Assigned(Progress) then Progress(CheckedRows);
+    var RetainedTasks:=0;
     for var I:=0 to High(Tasks) do
     begin
-      var Count:=0;
-      for var J:=0 to High(Tasks[I].Companions) do
+      var Task:=Tasks[I];
+      var Conflict:=Targets[Copy(Task.SourceIdentity,1,25)].Conflict;
+      if Conflict<>'' then
       begin
-        var Image:=Tasks[I].Companions[J];
+        OnConflict(Task,Conflict);
+        Continue;
+      end;
+      var Count:=0;
+      for var Image in Task.Companions do
+      begin
         var Owner:string;
         if not ImageOwners.TryGetValue(Copy(Image.SourceIdentity,1,25),Owner) or (Owner='') then Continue;
-        Tasks[I].Companions[Count]:=Image; Inc(Count);
+        Task.Companions[Count]:=Image; Inc(Count);
       end;
-      SetLength(Tasks[I].Companions,Count);
+      SetLength(Task.Companions,Count);
+      Tasks[RetainedTasks]:=Task;
+      Inc(RetainedTasks);
     end;
+    SetLength(Tasks,RetainedTasks);
   finally LooseNames.Free; ImageOwners.Free; Paths.Free; Targets.Free; end;
 end;
 

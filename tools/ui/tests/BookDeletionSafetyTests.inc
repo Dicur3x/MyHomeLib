@@ -23,7 +23,8 @@ begin
       try
         Require(frmMain.Enabled and IsWindowEnabled(frmMain.Handle),'Deletion report blocked the catalogue');
         LastReport:=TMemo(Form.FindComponent('BookDeletionReportText')).Text;
-        Require(LastReport.Contains('Не удалось завершить удаление.'),
+        Require(LastReport.Contains('Не удалось завершить удаление.') or
+          LastReport.Contains('Сохранено книг из общих архивов:'),
           'Deletion report did not explain the failure');
       except on E:Exception do Failure:=E.Message; end;
       Form.Close;
@@ -1153,11 +1154,24 @@ begin
     try
       Insert('Book from another collection','shared-reference-alias.zip','chosen','.fb2');
     finally Collection:=MainCollection; MainCollection:=nil; end;
-    Rows([ArchiveID,RawID]); Execute(True,False,2,1,1);
-    Require(Exists(ArchiveID) and Exists(RawID) and (THashSHA2.GetHashStringFromFile(RawPath)=BeforeRaw),
-      'A blocked archive batch changed unrelated selected sources or rows');
+    var IndependentArchive:=Root+'independent.zip';
+    WriteZip(IndependentArchive,['chosen.djvu','unselected.pdf']);
+    var IndependentID:=Insert('Independent selected scan','independent.zip','chosen','.djvu');
+    var IndependentKept:=Insert('Independent neighbour','independent.zip','unselected','.pdf');
+    Rows([ArchiveID,IndependentID,RawID]);
+    Execute(True,False,3,2,1,nil,20000,nil,1);
+    Require(Exists(ArchiveID) and not Exists(IndependentID) and Exists(IndependentKept) and
+      not Exists(RawID) and not FileExists(RawPath),'One shared archive blocked independent deletion targets');
+    var IndependentZip:=TZipFile.Create;
+    try
+      IndependentZip.Open(IndependentArchive,zmRead);
+      Require((IndependentZip.FileCount=1) and (IndependentZip.FileNames[0]='unselected.pdf'),
+        'Independent archive lost a retained PDF or kept the selected DjVu');
+    finally IndependentZip.Free; end;
+    Require(Probe.LastReport.Contains('Сохранено книг из общих архивов: 1'),
+      'The report did not explain the retained selection');
     ProtectedArchive;
-    Writeln('PASS Main refuses physical deletion through a shared archive alias in another collection'); Flush(Output);
+    Writeln('PASS Main protects shared archive aliases and continues removing independent selected books'); Flush(Output);
 
     Trace('delete safety database failure');
     Sources('rejected-write'); FailID := RawID;

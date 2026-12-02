@@ -10363,6 +10363,7 @@ begin
     else if State.CompletedBooks>0 then
       Detail:=Detail+sLineBreak+Format('До остановки обработано книг: %d.',[State.CompletedBooks]);
     if State.SkippedDuplicates>0 then Detail:=Detail+sLineBreak+sLineBreak+State.DuplicateSkipReport;
+    if State.SharedArchiveBooks>0 then Detail:=Detail+sLineBreak+sLineBreak+State.SharedArchiveSkipReport;
     if Length(State.SpaceByVolume)>0 then Detail:=Detail+sLineBreak+sLineBreak+
       BookDeletionSpaceSummary(State)+sLineBreak+BookDeletionSpaceDetails(State);
     if FBookDeletionNeedsRecovery then
@@ -10392,6 +10393,13 @@ begin
     end;
     StatusMessage:=Summary.Replace(sLineBreak,' ');
     ShowBookDeletionReport(Self,Summary,Details);
+  end
+  else if State.SharedArchiveBooks>0 then
+  begin
+    StatusMessage:=Format('Обработано книг: %d. Сохранено из общих архивов: %d.',
+      [State.CompletedBooks,State.SharedArchiveBooks]);
+    if State.Stopping then StatusMessage:='Удаление остановлено. '+StatusMessage;
+    ShowBookDeletionReport(Self,StatusMessage,State.SharedArchiveSkipReport);
   end
   else if State.CompletedCopies>0 then
   begin
