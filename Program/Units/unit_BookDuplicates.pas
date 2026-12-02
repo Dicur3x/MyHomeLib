@@ -134,6 +134,8 @@ type
     property Ready:Boolean read FReady;
   end;
 
+const LOCAL_DUPLICATE_KEY_PREFIX = 'local-metadata:';
+
 function DuplicateCandidateKey(const Book: TBookRecord; const LibraryNamespace: string): string;
 
 implementation
@@ -295,7 +297,7 @@ begin
 end;
 
 procedure TBookDuplicatePlan.Preview(const Canceled: TMergeCanceled; const Progress: TMergeProgress);
-var Q, Insert, Protected, ReaderKey: TSQLiteQuery; Book: TBookRecord;
+var Q, Insert, Protected, ReaderKey, AuthorKey: TSQLiteQuery; Book: TBookRecord;
   Key, SourceName, SourceID: string; Previous: TSQLiteCancelCallback;
   SourceNames: TDictionary<string,string>; JSON: TJSONValue;
   RootsByName: TDictionary<string,TArray<string>>;
@@ -305,6 +307,21 @@ var Q, Insert, Protected, ReaderKey: TSQLiteQuery; Book: TBookRecord;
   ProtectedBook, HasReaderKeys: Boolean; Separator: Integer;
   procedure Check;
   begin if Assigned(Canceled) and Canceled() then Abort; end;
+
+  function LocalKey(const Book: TBookRecord; const FoldedTitle: string): string;
+  var Authors: string;
+  begin
+    Result:='';
+    if (bpIsDeleted in Book.BookProps) or (Book.Size<=0) or (Book.FileExt='') or
+       (Trim(FoldedTitle)='') or (Length(FoldedTitle)>1024) or (Pos(#1,FoldedTitle)<>0) then Exit;
+    AuthorKey.Reset;
+    AuthorKey.SetParam(0,Book.BookKey.BookID);
+    AuthorKey.SetParam(1,rstrUnknownAuthor);
+    AuthorKey.Open;
+    try Authors:=AuthorKey.FieldAsString(0); finally AuthorKey.Reset; end;
+    if Authors<>'' then
+      Result:=LOCAL_DUPLICATE_KEY_PREFIX+FoldedTitle.Trim+#1+LowerCase(Trim(Book.Lang))+#1+Authors;
+  end;
 
   procedure AddRoot(const Name, Folder: string);
   begin
@@ -389,13 +406,15 @@ begin
     finally JSON.Free; end;
     HasReaderKeys:=FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM ReaderKeys)')<>0;
     Protected:=FStage.NewQuery('SELECT BookID FROM ProtectedBooks ORDER BY BookID');
-    ReaderKey:=nil;
+    ReaderKey:=nil; AuthorKey:=nil;
     try
     Protected.Open;
     ReaderKey:=FStage.NewQuery('SELECT EXISTS(SELECT 1 FROM ReaderKeys WHERE Identity=?)');
+    AuthorKey:=FSource.NewQuery('SELECT group_concat(id,'','') FROM (SELECT al.AuthorID AS id '+
+      'FROM Author_List al JOIN Authors a USING(AuthorID) WHERE al.BookID=? AND trim(a.LastName) NOT IN ('''',?) ORDER BY al.AuthorID)');
     FStage.Start; FStage.BeginQueryBatch;
     Q:=FSource.NewQuery('SELECT b.BookID,b.LibID,b.Title,b.Lang,b.Ext,b.BookSize,b.IsDeleted,b.Folder,'+
-      'b.FileName,b.InsideNo,b.Rate,b.Progress,length(CAST(b.Review AS BLOB)),p.SourceName '+
+      'b.FileName,b.InsideNo,b.Rate,b.Progress,length(CAST(b.Review AS BLOB)),p.SourceName,b.IsLocal,b.SearchTitle '+
       'FROM Books b LEFT JOIN CatalogPreferredSource p ON p.BookID=b.BookID ORDER BY b.BookID');
     try
       Insert:=FStage.NewQuery('INSERT INTO Candidates VALUES(?,?,?,?,?)');
@@ -408,6 +427,9 @@ begin
           Book.Lang:=Q.FieldAsString(3); Book.FileExt:=Q.FieldAsString(4); Book.Size:=Q.FieldAsInt(5);
           Book.Folder:=Q.FieldAsString(7); if Q.FieldAsInt(6)<>0 then Include(Book.BookProps,bpIsDeleted);
           Key:=DuplicateCandidateKey(Book,FNamespace);
+          if (Key='') and (Q.FieldAsInt(14)<>0) and
+             ((FNamespace='') or IsLocalBookID(Book.LibID) or IsLinkedLocalBookID(Book.LibID)) then
+            Key:=LocalKey(Book,Q.FieldAsString(15));
           if Key<>'' then
           begin
             SourceName:=Q.FieldAsString(13);
@@ -439,7 +461,7 @@ begin
         end;
       finally Insert.Free; end;
     finally Q.Free; FStage.EndQueryBatch; end;
-    finally ReaderKey.Free; Protected.Free; end;
+    finally AuthorKey.Free; ReaderKey.Free; Protected.Free; end;
     Check; FStage.Commit;
     FStage.ExecSQL('CREATE INDEX CandidateIdentity ON Candidates(Identity,BookID)'); Check;
     FStage.ExecSQL('CREATE TABLE DuplicateGroups(GroupID INTEGER PRIMARY KEY,Identity TEXT UNIQUE,Count INTEGER,KeepID INTEGER,'+
@@ -810,6 +832,7 @@ begin
       FStage.ExecSQL('INSERT INTO SourceChoices '+
         'SELECT g.GroupID,min(CASE WHEN c.SourceName=? COLLATE BINARY THEN c.BookID END) FROM DuplicateGroups g '+
         'JOIN Candidates c USING(Identity) WHERE g.Selected=0 AND g.Manual=0 AND g.Count=2 '+
+        'AND g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'' '+
         'GROUP BY g.GroupID HAVING '+
         'sum(c.SourceName=? COLLATE BINARY)=1 AND '+
         'sum(c.SourceName='''')=0 AND count(DISTINCT c.SourceName)=2 AND '+
@@ -871,7 +894,7 @@ begin
     'FROM DuplicateGroups g '+
     'JOIN Candidates c USING(Identity) LEFT JOIN RegularSourceChoices s USING(SourceID) '+
     'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption '+
-    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000), Winners AS MATERIALIZED ('+
+    'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000 AND g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%''), Winners AS MATERIALIZED ('+
     'SELECT GroupID,max(CASE WHEN Position=Best THEN BookID END) AS KeepID FROM RankedCards GROUP BY GroupID '+
     'HAVING count(Position)=count(*) AND sum(Position=Best)=1 '+
     'AND sum(CASE WHEN Protected<>0 AND Position<>Best THEN 1 ELSE 0 END)=0) '+
@@ -1031,7 +1054,8 @@ begin
     Transfer(LinkedStage,FStage,'SELECT BookID FROM LinkedGroups','INSERT INTO temp.LinkedOwners VALUES(?)',1);
     FStage.ExecSQL('CREATE TEMP TABLE MixedGroups(GroupID INTEGER PRIMARY KEY)');
     FStage.ExecSQL('INSERT OR IGNORE INTO temp.MixedGroups SELECT g.GroupID FROM temp.LinkedOwners o '+
-      'JOIN Candidates c USING(BookID) JOIN DuplicateGroups g USING(Identity)');
+      'JOIN Candidates c USING(BookID) JOIN DuplicateGroups g USING(Identity) '+
+      'WHERE g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%''');
     LinkedStage.ExecSQL('CREATE TEMP TABLE MixedCards(BookID INTEGER PRIMARY KEY,GroupID INTEGER NOT NULL,'+
       'SourceName TEXT NOT NULL,PriorityCaption TEXT NOT NULL,Protected INTEGER NOT NULL,Manual INTEGER NOT NULL)');
     Transfer(FStage,LinkedStage,'SELECT c.BookID,g.GroupID,c.SourceName,coalesce(s.PriorityCaption,''''),c.Protected,g.Manual '+

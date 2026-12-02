@@ -1040,6 +1040,8 @@ var Key: TArray<string>; TitleDiffers, HasLinkedFiles: Boolean; ComparisonTitle,
 begin
   if (Group.ID < 0) or ((Group.Identity = '') and FPlan.LinkedMode) then
     Exit('Копии связаны с одной карточкой книги в каталоге.');
+  if Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) then
+    Exit('Совпали название, авторы и язык. Сверьте издания и форматы, затем выберите копии вручную.');
   Key := Group.Identity.Split([#1]);
   if Length(Key) <> 3 then Exit('');
   if Key[1] <> '' then Language := Key[1] else Language := 'не указан';

@@ -6,7 +6,55 @@ var C: IBookCollection; CID, A, B, D, GroupID, Calls: Integer; Book, Other: TBoo
   Prefer: TButton; SelectGroup: TCheckBox;
   procedure Identity(ID: Integer; const Value: string);
   begin DB.ExecSQL('UPDATE Books SET LibID=? WHERE BookID=?',[Value,ID]); end;
+
+  procedure CheckManualCollection;
+  var Catalog: IBookCollection; Owner, First, Second: Integer;
+    Path: string; Local: TBookDuplicatePlan; Group: TDuplicateGroup;
+
+    function AddLocal(const Author, Language, Format: string): Integer;
+    var Row: TBookRecord;
+    begin
+      Row.Clear;
+      Row.Title:='Одинаковое название';
+      Row.LibID:=NewLocalBookID(False);
+      Row.FileName:=TGUID.NewGuid.ToString;
+      Row.FileExt:=Format;
+      Row.Lang:=Language;
+      Row.Size:=100;
+      Include(Row.BookProps,bpIsLocal);
+      TAuthorsHelper.Add(Row.Authors,Author,'Alex','');
+      Result:=Catalog.InsertBook(Row,False,False);
+      Require(Result>0,'Local duplicate fixture insert failed');
+    end;
+
+  begin
+    Owner:=SystemDB.CreateCollection('Local duplicate suggestions',Settings.AppPath,'duplicate-local.hlc2',
+      CT_PRIVATE_NONFB,Settings.SystemFileName[sfGenresNonFB2]);
+    Catalog:=SystemDB.GetCollection(Owner);
+    First:=AddLocal('Один автор','ru','.fb2');
+    Second:=AddLocal('Один автор','ru','.epub');
+    AddLocal('Другой автор','ru','.fb2');
+    AddLocal('Один автор','en','.fb2');
+    Path:=Settings.ExpandCollectionFileName(VarToStr(Catalog.GetProperty(PROP_DATAFILE)));
+    Local:=TBookDuplicatePlan.Create(Path,Settings.AppPath,'',Settings.SystemFileName[sfSystemDB],
+      TPath.Combine(Settings.AppPath,'local-duplicate-reader.ini'),Owner,Settings.WorkPath);
+    try
+      Local.Preview;
+      Require((Local.GroupCount=1) and (Local.Scanned=4),'Local book matching grouped different authors or languages');
+      Group:=Local.Groups(0,1)[0];
+      Require(Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) and (Group.Count=2) and
+        (Group.KeepID=First) and (Local.Books(Group.ID)[1].Book.FileExt='.epub'),
+        'Local FB2 and EPUB with the same title and author were omitted');
+      Require((Local.SelectSourcePriority(['Local duplicate suggestions','Other source'])=0) and
+        (Local.SelectedCount=0),'Metadata candidates were marked without review');
+      Local.Choose(Group.ID,Second,True);
+      Require(Local.SelectedCount=1,'Local suggestions were not available for manual review');
+    finally Local.Free; end;
+    Writeln('PASS local duplicate candidates compare title authors and language across FB2 and EPUB without marking them automatically');
+  end;
+
 begin
+  CheckManualCollection;
   Book:=Default(TBookRecord); Book.Title:='Заголовок'; Book.Size:=100; Book.Lang:='ru'; Book.FileExt:='.fb2';
   Book.LibID:='merged:old:merged:new:flibusta:42';
   Other:=Book; Other.LibID:='flibusta:42'; Other.Title:='Заголовок [litres]'; Other.Size:=300;
