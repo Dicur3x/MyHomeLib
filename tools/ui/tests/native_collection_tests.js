@@ -368,7 +368,7 @@ function requiredPasses(executable, mode) {
     'PASS local INPX source without server selected download missing file and backwards navigation',
     'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
     'PASS local INPX wizard finds nested archives and imports version.inf'];
-  if (mode==='catalog-metadata-editor') return ['PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data'];
+  if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];
   if (mode === 'reading-progress-column') return ['PASS reading progress from catalogue and group sorts numerically and restores optional column', ...[96,144,192].map(dpi => `PASS compact reading progress fits 100% and reloads at DPI ${dpi}`)];
   if (mode==='flibrary-source-preparation' || mode==='packed-pdf-preparation' || mode==='packed-usr-zip') return requiredViews[mode];

@@ -12,7 +12,7 @@ function ReadPackageMetadata(Stream: TStream; const Extension: string;
 
 implementation
 
-uses System.Zip, System.Variants, System.Win.ComObj, Winapi.MSXML, Winapi.ActiveX,
+uses System.Zip, System.Variants, System.Generics.Collections, System.Win.ComObj, Winapi.MSXML, Winapi.ActiveX,
   unit_Fb3Package;
 
 const DC='http://purl.org/dc/elements/1.1/';
@@ -57,6 +57,7 @@ function ReadPackageMetadata(Stream: TStream; const Extension: string;
   const IsCanceled: TFunc<Boolean>): TFB2MetadataStatus;
 var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLDOMNode;
   Path, Name, Value, Role, ID, Refines, SortName: string; I,J,Year: Integer; Values: IXMLDOMNodeList;
+  Subjects: TList<string>;
   function Canceled: Boolean;
   begin Result:=Assigned(IsCanceled) and IsCanceled(); end;
   function Load(const Entry: string; Optional: Boolean = False): IXMLDOMDocument3;
@@ -94,6 +95,7 @@ var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLD
   end;
 begin
   Metadata:=Default(TFB2CatalogMetadata); ErrorText:=''; Result:=fmsInvalid;
+  Subjects:=nil;
   Zip:=TZipFile.Create;
   try
   try
@@ -112,6 +114,7 @@ begin
       if (Path='') or Path.Contains('\') or Path.StartsWith('/') or Path.Contains('../') or Path.Contains(':') then
         raise EReadError.Create('Некорректный путь описания EPUB');
       Document:=Load(Path); Root:=Document.selectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]');
+      Subjects:=TList<string>.Create;
       if not Assigned(Root) then raise EReadError.Create('В EPUB отсутствует раздел metadata');
       for I:=0 to Root.childNodes.length-1 do
       begin
@@ -122,6 +125,7 @@ begin
         else if (Name='language') and (Metadata.Language='') then Metadata.Language:=Value
         else if Name='publisher' then AssignValue(Name,Value)
         else if Name='description' then AssignValue(Name,Value)
+        else if (Name='subject') and (Value<>'') then Subjects.Add(Value)
         else if (Name='date') and (Metadata.PubYear=0) and
           ((Attr(Node,'event')='') or SameText(Attr(Node,'event'),'publication')) then
         begin if TryStrToInt(Copy(Value,1,4),Year) and (Year>0) then Metadata.PubYear:=Year; end
@@ -248,6 +252,7 @@ begin
     end
     else raise ENotSupportedException.Create('Этот формат метаданных пока не поддерживается');
     if Canceled then Exit(fmsCanceled);
+    if Assigned(Subjects) then Metadata.Subjects:=Subjects.ToArray;
     Result:=fmsComplete;
   except
     on E: EAbort do begin Metadata:=Default(TFB2CatalogMetadata); Result:=fmsCanceled; end;
@@ -255,7 +260,10 @@ begin
     on E: EAccessViolation do raise;
     on E: Exception do begin Metadata:=Default(TFB2CatalogMetadata); ErrorText:=E.Message; Result:=fmsInvalid; end;
   end;
-  finally Zip.Free; end;
+  finally
+    Subjects.Free;
+    Zip.Free;
+  end;
 end;
 
 end.

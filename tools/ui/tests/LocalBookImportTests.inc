@@ -607,7 +607,9 @@ begin
       '<rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),'META-INF/container.xml');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'+
       '<dc:title>Мой EPUB</dc:title><dc:creator>Александр Пушкин</dc:creator><dc:creator id="second">Ursula K. Le Guin</dc:creator>'+
-      '<meta property="file-as" refines="#second">Le Guin, Ursula K.</meta><dc:language>ru</dc:language></metadata>'+
+      '<meta property="file-as" refines="#second">Le Guin, Ursula K.</meta><dc:language>ru</dc:language>'+
+      '<dc:subject>Теория цвета &amp; света</dc:subject><dc:subject>Теория цвета &amp; света</dc:subject>'+
+      '<dc:subject>Математика / λ</dc:subject><dc:subject> </dc:subject></metadata>'+
       '<manifest><item id="text" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>'+
       '<spine><itemref idref="text"/></spine></package>'),'book.opf');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Текст EPUB.</p></body></html>'),'book.xhtml');
@@ -618,7 +620,8 @@ begin
   SourceZip:=TZipFile.Create;
   try
     SourceZip.Open(ZipName,zmWrite);
-    SourceZip.Add(TEncoding.UTF8.GetBytes(FB2.Replace('Моя книга','Книга из архива')),'inner/Книга.fb2');
+    SourceZip.Add(TEncoding.UTF8.GetBytes(FB2.Replace('Моя книга','Книга из архива')
+      .Replace('<genre>prose_contemporary</genre>','<genre>Химия растворов</genre>')),'inner/Книга.fb2');
   finally SourceZip.Free; end;
 
   HtmlZip:=Files+'Архив с HTML.zip';
@@ -661,12 +664,23 @@ begin
         LeGuinFound:=LeGuinFound or ((Person.LastName='Le Guin') and (Person.FirstName='Ursula K.'));
       end;
       Require(PushkinFound and LeGuinFound,'EPUB author names were not filed by surname');
+      Require(Entry.Book.GenreCount=2,'EPUB subjects were lost or duplicated');
+      var ColorFound:=False;
+      var MathFound:=False;
+      for var Subject in Entry.Book.Genres do
+      begin
+        ColorFound:=ColorFound or (Subject.GenreAlias='Теория цвета & света');
+        MathFound:=MathFound or (Subject.GenreAlias='Математика / λ');
+      end;
+      Require(ColorFound and MathFound,'EPUB subject spelling or punctuation changed');
       Require(THashSHA2.GetHashStringFromFile(Entry.Book.GetBookFileName)=THashSHA2.GetHashStringFromFile(EPUB),
         'The EPUB copy changed');
     end;
     if Entry.Book.FileExt='.pdf' then Require(Entry.Book.Title='Мой PDF','Missing PDF fallback title');
     if Entry.Book.Title='Книга из архива' then
     begin
+      Require((Entry.Book.GenreCount=1) and (Entry.Book.Genres[0].GenreAlias='Химия растворов'),
+        'A nonstandard FB2 genre was lost from an archived import');
       Member:=Entry.Book.GetBookStream(False,False);
       try Require(Assigned(Member) and (Member.Size>0),'The selected ZIP member cannot be read by name');
       finally Member.Free; end;

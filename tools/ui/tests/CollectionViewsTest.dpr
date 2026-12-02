@@ -2817,6 +2817,28 @@ begin
       Editor:=TfrmEditBookInfo(Screen.ActiveForm);
       Require(Editor.edT.Text=Before.Title,'The editor loaded another book');
       Require(Editor.sgCycles.Cells[0,1]='Alpha series','An existing series is missing from the editor');
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          Require(Screen.ActiveForm=frmGenreTree,'The editor did not open its genre picker');
+          TEdit(frmGenreTree.FindComponent('CustomGenreName')).Text:='Отменённый жанр';
+          TButton(frmGenreTree.FindComponent('AddCustomGenre')).Click;
+          frmGenreTree.btnCancel.Click;
+        end);
+      Editor.btnGenres.Click;
+      Require(Pos('Отменённый жанр',Editor.lblGenre.Text)=0,'Cancel changed the genre draft');
+      TThread.ForceQueue(nil,
+        procedure
+        begin
+          var Input := TEdit(frmGenreTree.FindComponent('CustomGenreName'));
+          Require(Input.Visible and (Input.Text=''),'Custom genre input is hidden or contains a previous title');
+          Input.Text:='Оптика / спектроскопия';
+          TButton(frmGenreTree.FindComponent('AddCustomGenre')).Click;
+          Input.Text:='оптика / спектроскопия';
+          frmGenreTree.btnOk.Click;
+        end);
+      Editor.btnGenres.Click;
+      Require(Pos('Оптика / спектроскопия',Editor.lblGenre.Text)>0,'Custom genre was not added to the draft');
       Editor.edT.Text:='Corrected title';
       Editor.edPublisher.Text:='Corrected publisher';
       Editor.edCity.Text:='Corrected city';
@@ -2842,6 +2864,18 @@ begin
   frmMain.acEditBookMetadata.Execute;
   Collection.GetBookRecord(Key,After,True);
   Cycles:=Collection.GetBookSeries(Key);
+  var Picker := Collection.GetGenreIterator(gmAll);
+  var Item: TGenreData;
+  var CustomCount := 0;
+  while Picker.Next(Item) do
+  begin
+    Require(Item.GenreAlias<>'Отменённый жанр','Cancel created a genre in the database');
+    if SameText(Item.GenreAlias,'Оптика / спектроскопия') then Inc(CustomCount);
+  end;
+  Picker := nil;
+  Require((CustomCount=1) and TGenresHelper.GetList(After.Genres).Contains('Оптика / спектроскопия'),
+    'Custom genre was duplicated or not linked to the saved book');
+  Writeln('PASS custom genre accepts arbitrary text, reuses names and saves only with the catalog card');
   Require((After.Title='Corrected title') and (After.Publisher='Corrected publisher') and
     (After.City='Corrected city') and (After.PubYear=1899) and (After.ISBN='978-0123456789') and
     (After.Translators='Один переводчик') and (After.KeyWords='Исправленные ключевые слова') and

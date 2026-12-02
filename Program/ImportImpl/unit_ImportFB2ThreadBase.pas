@@ -180,7 +180,12 @@ begin
     end;
 
     for i := 0 to Genre.Count - 1 do
-      TGenresHelper.Add(R.Genres, '', '', Genre[i]);
+    begin
+      var SourceCode := Trim(Genre[i]);
+      if SourceCode = '' then Continue;
+      TGenresHelper.Add(R.Genres, '', SourceCode, SourceCode);
+      R.Genres[High(R.Genres)].Origin := goFB2;
+    end;
 
     R.Lang := Lang;
     R.KeyWords := KeyWords.Text;

@@ -166,6 +166,7 @@ type
       const LiteralTitles: Boolean = False): string;
   end;
 
+  TGenreOrigin = (goCatalog, goFB2, goEpubSubject, goUser);
   PGenreData = ^TGenreData;
   TGenreData = record
     GenreCode: string;
@@ -173,6 +174,7 @@ type
     FB2GenreCode: string;
     GenreAlias: string;
     HasSubgenres: Boolean;
+    Origin: TGenreOrigin;
 
     procedure Clear;
   end;
@@ -1127,6 +1129,7 @@ begin
   FB2GenreCode := '';
   GenreAlias := '';
   HasSubgenres := False;
+  Origin := goCatalog;
 end;
 
 { TGenresHelper }

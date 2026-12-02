@@ -347,6 +347,7 @@ type
     function BookDisplaySource(const LibID: string; const DefaultName: string): string;
 
     procedure InternalLoadGenres;
+    function ResolveGenreDraft(const Genre: TGenreData): TGenreData;
     procedure InternalUpdateField(const BookID: Integer; const UpdateSQL: string; const NewValue: string);
     function GetSeriesTitle(SeriesID: Integer): string;
     function GetRootGenre(const GenreCode: string): TGenreData;
@@ -382,6 +383,7 @@ uses
   Math,
   StrUtils,
   System.JSON,
+  System.Hash,
   IOUtils,
   unit_Consts,
   unit_MHLArchiveHelpers,
@@ -3086,6 +3088,32 @@ begin
   end;
 end;
 
+function TBookCollection_SQLite.ResolveGenreDraft(const Genre: TGenreData): TGenreData;
+var
+  Code, Category: string;
+begin
+  case Genre.Origin of
+    goFB2:
+      begin
+        Code := Genre.FB2GenreCode;
+        if FGenreCache.TryGetByFB2Code(Code, Result) then Exit;
+        Category := 'Жанры из FB2';
+      end;
+    goEpubSubject:
+      begin
+        Code := 'homelibre_epub_' + THashSHA2.GetHashString(Char.ToUpper(Genre.GenreAlias));
+        Category := 'Темы из EPUB';
+      end;
+    goUser:
+      begin
+        Code := 'homelibre_custom_' + THashSHA2.GetHashString(Char.ToUpper(Genre.GenreAlias));
+        Category := 'Мои жанры';
+      end;
+    else Exit(Genre);
+  end;
+  Result := EnsureGenre(Code, Genre.GenreAlias, Category);
+end;
+
 function TBookCollection_SQLite.InsertBook(BookRecord: TBookRecord;
   const CheckFileName, FullCheck: Boolean): Integer;
 begin
@@ -3144,21 +3172,21 @@ begin
   for i := 0 to BookRecord.AuthorCount - 1 do
     BookRecord.Authors[i].AuthorID := InsertAuthorIfMissing(BookRecord.Authors[i], Cache);
 
-  Assert(BookRecord.GenreCount > 0);
-  for i := 0 to BookRecord.GenreCount - 1 do
-  begin
-    if BookRecord.Genres[i].FB2GenreCode <> '' then
-      BookRecord.Genres[i] := FGenreCache.ByFB2Code[BookRecord.Genres[i].FB2GenreCode]
-    else
-      BookRecord.Genres[i] := FGenreCache[BookRecord.Genres[i].GenreCode];
-  end;
-
   BookRecord.SeriesID := FindOrCreateSeries(BookRecord.Series, Cache);
 
   NameConflict := CheckFileName and IsFileNameConflict(BookRecord, FullCheck);
-
   if not NameConflict then
   begin
+    Assert(BookRecord.GenreCount > 0);
+    for i := 0 to BookRecord.GenreCount - 1 do
+    begin
+      if BookRecord.Genres[i].Origin <> goCatalog then
+        BookRecord.Genres[i] := ResolveGenreDraft(BookRecord.Genres[i])
+      else if BookRecord.Genres[i].FB2GenreCode <> '' then
+        BookRecord.Genres[i] := FGenreCache.ByFB2Code[BookRecord.Genres[i].FB2GenreCode]
+      else
+        BookRecord.Genres[i] := FGenreCache[BookRecord.Genres[i].GenreCode];
+    end;
     if BookRecord.SeqNumber > 5000 then
       BookRecord.SeqNumber := 0;
 
@@ -4144,7 +4172,13 @@ begin
     AuthorsChanged:=not SameAuthors(Original.Authors,Edited.Authors);
     GenresChanged:=not SameGenres(Original.Genres,Edited.Genres);
     if AuthorsChanged then Updated.Authors:=Copy(Edited.Authors);
-    if GenresChanged then Updated.Genres:=Copy(Edited.Genres);
+    if GenresChanged then
+    begin
+      Updated.Genres:=Copy(Edited.Genres);
+      for var I:=0 to High(Updated.Genres) do
+        if Updated.Genres[I].Origin<>goCatalog then
+          Updated.Genres[I]:=ResolveGenreDraft(Updated.Genres[I]);
+    end;
     Updated.Normalize;
     UpdateBookMetadataDelta(Current,Updated,False);
     if AuthorsChanged then

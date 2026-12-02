@@ -266,9 +266,9 @@ end;
 
 procedure TfrmEditBookInfo.btnGenresClick(Sender: TObject);
 begin
-  if frmGenreTree.ShowModal = mrOk then
+  FillGenresTree(frmGenreTree.tvGenresTree, FCollection.GetGenreIterator(gmAll));
+  if frmGenreTree.EditBookGenres(FBookRecord) then
   begin
-    frmGenreTree.GetSelectedGenres(FBookRecord);
     lblGenre.Text := TGenresHelper.GetList(FBookRecord.Genres);
     FChanged := True;
   end;

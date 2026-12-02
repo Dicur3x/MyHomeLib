@@ -257,8 +257,15 @@ begin
     if Metadata.Title <> '' then Book.Title := Metadata.Title;
     Book.Lang := Copy(Metadata.Language, 1, 2);
     if MetadataFormat = '.epub' then
+    begin
       for var I := 0 to High(Metadata.Authors) do
-        AddEpubAuthor(Book.Authors, Metadata.Authors[I], Metadata.AuthorSortNames[I])
+        AddEpubAuthor(Book.Authors, Metadata.Authors[I], Metadata.AuthorSortNames[I]);
+      for var Subject in Metadata.Subjects do
+      begin
+        TGenresHelper.Add(Book.Genres, '', Subject, '');
+        Book.Genres[High(Book.Genres)].Origin := goEpubSubject;
+      end;
+    end
     else
       for var Author in Metadata.Authors do TAuthorsHelper.Add(Book.Authors, Author, '', '');
     Book.Publisher := Metadata.Publisher;
