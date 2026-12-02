@@ -84,6 +84,7 @@ type
   private
     FCollection: IBookCollection;
     FToolGuide: TContextToolGuide;
+    FSaveFileCopy: TButton;
     FOriginal, FBookRecord: TBookRecord;
     FCycles: TBookSeries;
     FChanged, FSavedChanges, FCyclesChanged, FPublisherSeriesChanged: Boolean;
@@ -97,7 +98,9 @@ type
     procedure PrepareForm;
     procedure LoadSeries(Grid: TStringGrid; const Series: TBookSeries);
     function ReadSeries(Grid: TStringGrid; out Series: TBookSeries): Boolean;
+    function ReadBookEdits(out Book: TBookRecord; out Cycles: TBookSeries): Boolean;
     function SaveData: Boolean;
+    procedure SaveMetadataCopyClick(Sender: TObject);
     procedure DoNextBook(const MoveForward: Boolean);
 
   protected
@@ -124,6 +127,8 @@ uses
   frm_genre_tree,
   frm_edit_author,
   unit_TreeUtils,
+  unit_BookMetadataFile,
+  unit_BookOutput,
   VirtualTrees,
   unit_Consts,
   unit_Localization;
@@ -134,6 +139,15 @@ resourcestring
    rstrInvalidEditionYear = 'Введите год издания от 1 до 9999 или оставьте поле пустым.';
    rstrInvalidSeriesNumber = 'Введите номер в серии от 1 до 5000 или оставьте ячейку пустой.';
    rstrRepeatedSeries = 'Укажите каждую серию один раз.';
+
+function SameSeries(const Left, Right: TBookSeries): Boolean;
+begin
+  if Length(Left)<>Length(Right) then Exit(False);
+  for var Index:=0 to High(Left) do
+    if (Left[Index].SeriesTitle<>Right[Index].SeriesTitle) or
+      (Left[Index].SeqNumber<>Right[Index].SeqNumber) then Exit(False);
+  Result:=True;
+end;
 
 {$R *.dfm}
 
@@ -156,6 +170,16 @@ begin
   FToolGuide.HelpButton.Anchors:=[akLeft,akTop];
   FToolGuide.HelpButton.SetBounds(btnNextBook.Left+btnNextBook.Width+MulDiv(10,CurrentPPI,96),
     btnNextBook.Top,MulDiv(28,CurrentPPI,96),btnNextBook.Height);
+  FSaveFileCopy := TButton.Create(Self);
+  FSaveFileCopy.Name := 'SaveBookMetadataFileCopy';
+  FSaveFileCopy.Parent := pnButtons;
+  FSaveFileCopy.Caption := 'Сохранить копию…';
+  FSaveFileCopy.Hint := 'Записать правки в новый файл книги.';
+  FSaveFileCopy.ShowHint := True;
+  FSaveFileCopy.Visible := False;
+  FSaveFileCopy.SetBounds(FToolGuide.HelpButton.Left+FToolGuide.HelpButton.Width+MulDiv(12,CurrentPPI,96),
+    btnNextBook.Top,MulDiv(158,CurrentPPI,96),btnNextBook.Height);
+  FSaveFileCopy.OnClick := SaveMetadataCopyClick;
 end;
 
 procedure TfrmEditBookInfo.FormShow(Sender: TObject);
@@ -174,6 +198,7 @@ begin
   Assert(Assigned(FOnGetBook));
   FOnGetBook(FBookRecord);
   FOriginal:=FBookRecord;
+  FSaveFileCopy.Visible := SupportsBookMetadataCopy(FOriginal);
 
   lvAuthors.Items.Clear;
   for Author in FBookRecord.Authors do
@@ -359,24 +384,11 @@ begin
   DoNextBook(False);
 end;
 
-function TfrmEditBookInfo.SaveData: boolean;
+function TfrmEditBookInfo.ReadBookEdits(out Book: TBookRecord; out Cycles: TBookSeries): Boolean;
 var
   I, Year: Integer;
-  Cycles, PublisherSeries: TBookSeries;
-  function SameSeries(const Left, Right: TBookSeries): Boolean;
-  begin
-    if Length(Left)<>Length(Right) then Exit(False);
-    for var Index:=0 to High(Left) do
-      if (Left[Index].SeriesTitle<>Right[Index].SeriesTitle) or
-        (Left[Index].SeqNumber<>Right[Index].SeqNumber) then Exit(False);
-    Result:=True;
-  end;
+  PublisherSeries: TBookSeries;
 begin
-  if not FChanged then
-  begin
-    Result := True;
-    Exit;
-  end;
 
   Result := False;
 
@@ -405,23 +417,32 @@ begin
   if FCyclesChanged and not ReadSeries(sgCycles,Cycles) then Exit;
   if FPublisherSeriesChanged and not ReadSeries(sgPublisherSeries,PublisherSeries) then Exit;
 
-  FBookRecord.Title := edT.Text;
-  FBookRecord.ClearAuthors;
-  for i := 0 to lvAuthors.Items.Count - 1 do
-    TAuthorsHelper.Add(FBookRecord.Authors, lvAuthors.Items[i].Caption, lvAuthors.Items[i].SubItems[0], lvAuthors.Items[i].SubItems[1]);
-  FBookRecord.KeyWords := edKeyWords.Text;
-  FBookRecord.Lang := cbLang.Text;
-  FBookRecord.Publisher:=edPublisher.Text;
-  FBookRecord.City:=edCity.Text;
-  FBookRecord.ISBN:=edISBN.Text;
-  FBookRecord.Translators:=edTranslators.Text;
-  FBookRecord.PubYear:=Year;
-  if memAnnotation.Modified then FBookRecord.Annotation:=Trim(memAnnotation.Text);
-  FBookRecord.PublisherSeriesKnown:=not SameSeries(PublisherSeries,FOriginal.PublisherSeries);
-  FBookRecord.PublisherSeries:=PublisherSeries;
+  Book := FBookRecord;
+  Book.Title := edT.Text;
+  Book.ClearAuthors;
+  for I := 0 to lvAuthors.Items.Count - 1 do
+    TAuthorsHelper.Add(Book.Authors,lvAuthors.Items[I].Caption,lvAuthors.Items[I].SubItems[0],lvAuthors.Items[I].SubItems[1]);
+  Book.KeyWords := edKeyWords.Text;
+  Book.Lang := cbLang.Text;
+  Book.Publisher := edPublisher.Text;
+  Book.City := edCity.Text;
+  Book.ISBN := edISBN.Text;
+  Book.Translators := edTranslators.Text;
+  Book.PubYear := Year;
+  if memAnnotation.Modified then Book.Annotation := Trim(memAnnotation.Text);
+  Book.PublisherSeriesKnown := not SameSeries(PublisherSeries,FOriginal.PublisherSeries);
+  Book.PublisherSeries := PublisherSeries;
+  Result := True;
+end;
 
+function TfrmEditBookInfo.SaveData: Boolean;
+var Book: TBookRecord; Cycles: TBookSeries;
+begin
+  if not FChanged then Exit(True);
+  if not ReadBookEdits(Book,Cycles) then Exit(False);
+  Result := False;
   try
-    FOnUpdateBook(FOriginal,FBookRecord,Cycles,not SameSeries(Cycles,FCycles));
+    FOnUpdateBook(FOriginal,Book,Cycles,not SameSeries(Cycles,FCycles));
   except
     on E: Exception do
     begin
@@ -429,10 +450,54 @@ begin
       Exit;
     end;
   end;
+  FBookRecord := Book;
   FSavedChanges:=True;
   FChanged := False;
 
   Result := True;
+end;
+
+procedure TfrmEditBookInfo.SaveMetadataCopyClick(Sender: TObject);
+var
+  Book: TBookRecord;
+  Cycles: TBookSeries;
+  Dialog: TSaveDialog;
+  Cursor: TCursor;
+  Overwrite: Boolean;
+begin
+  if not SupportsBookMetadataCopy(FOriginal) or not ReadBookEdits(Book,Cycles) then Exit;
+  Dialog := TSaveDialog.Create(Self);
+  try
+    Dialog.Title := 'Сохранить копию книги с правками';
+    Dialog.DefaultExt := 'fb2';
+    Dialog.Filter := 'FictionBook (*.fb2)|*.fb2';
+    Dialog.FileName := BookOutputName(ExtractFileName(FOriginal.FileName)+' — копия','.fb2',FOriginal.BookKey.BookID)+'.fb2';
+    Dialog.Options := [ofPathMustExist,ofNoReadOnlyReturn,ofEnableSizing];
+    if not Dialog.Execute then Exit;
+    if SameBookOutputFile(Dialog.FileName,FOriginal.GetBookFileName) then
+    begin
+      MessageDlg('Выберите другое имя для копии книги.',mtWarning,[mbOk],0);
+      Exit;
+    end;
+    Overwrite := BookOutputExists(Dialog.FileName);
+    if Overwrite and
+      (MessageDlg('Этот файл уже существует. Заменить его копией книги?',mtConfirmation,[mbYes,mbNo],0)<>mrYes)
+      then Exit;
+    Cursor := Screen.Cursor;
+    Screen.Cursor := crHourGlass;
+    try
+      try
+        SaveBookMetadataCopy(FOriginal,Book,FCycles,Cycles,Dialog.FileName,Overwrite);
+      except
+        on E: Exception do
+        begin
+          MessageDlg(BookSaveErrorMessage(E),mtError,[mbOk],0);
+          Exit;
+        end;
+      end;
+    finally Screen.Cursor := Cursor; end;
+    MessageDlg('Копия сохранена.'+sLineBreak+Dialog.FileName,mtInformation,[mbOk],0);
+  finally Dialog.Free; end;
 end;
 
 procedure TfrmEditBookInfo.DoNextBook(const MoveForward: Boolean);

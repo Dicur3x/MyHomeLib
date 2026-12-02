@@ -261,6 +261,7 @@ uses
   unit_ReviewParser in 'Units\unit_ReviewParser.pas',
   unit_BookReviewPreview in 'Units\unit_BookReviewPreview.pas',
   unit_WriteFb2Info in 'Units\unit_WriteFb2Info.pas',
+  unit_BookMetadataFile in 'Units\unit_BookMetadataFile.pas',
   unit_ImportFB2Thread in 'ImportImpl\unit_ImportFB2Thread.pas',
   frm_ConverToFBD in 'Forms\frm_ConverToFBD.pas' {frmConvertToFBD},
   frm_author_list in 'Forms\frm_author_list.pas' {frmAuthorList},

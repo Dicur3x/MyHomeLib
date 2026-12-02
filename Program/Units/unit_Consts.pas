@@ -39,6 +39,7 @@ const
   MANUAL_PUBLISHER_SERIES_KEY = 'catalogue-manual';
   FAVORITES_GROUP_ID = 1;
   UNKNOWN_GENRE_CODE = '0.0';
+  FB2_CUSTOM_GENRE_INFO_TYPE = 'HomeLibre.genre';
 
   INPX_FIELD_DELIMITER   = Chr(4);
   INPX_ITEM_DELIMITER    = ':';

@@ -154,12 +154,24 @@ procedure TImportFB2ThreadBase.GetBookInfo(book: IXMLFictionBook; var R: TBookRe
 var
   i: Integer;
   PublisherSequence: TFB2PublisherSeriesItem;
+  CustomGenre: string;
+  HasCustomGenres: Boolean;
 begin
   R.PublisherSeries := nil;
   for PublisherSequence in GetBookPublisherSeriesData(book) do
     TSeriesHelper.Add(R.PublisherSeries, 0, PublisherSequence.Title,
       PublisherSequence.Number, False);
   R.PublisherSeriesKnown := True;
+  HasCustomGenres := False;
+  for i := 0 to book.Description.Custominfo.Count - 1 do
+    if book.Description.Custominfo[i].Infotype = FB2_CUSTOM_GENRE_INFO_TYPE then
+    begin
+      CustomGenre := Trim(book.Description.Custominfo[i].Text);
+      if CustomGenre = '' then Continue;
+      TGenresHelper.Add(R.Genres, '', CustomGenre, '');
+      R.Genres[High(R.Genres)].Origin := goUser;
+      HasCustomGenres := True;
+    end;
 
   // TODO : создать в unit_FB2Utils ф-ию для получения инф-ии о книге из файла и заменить этот метод
   //
@@ -182,7 +194,7 @@ begin
     for i := 0 to Genre.Count - 1 do
     begin
       var SourceCode := Trim(Genre[i]);
-      if SourceCode = '' then Continue;
+      if (SourceCode = '') or (HasCustomGenres and (SourceCode = 'unrecognised')) then Continue;
       TGenresHelper.Add(R.Genres, '', SourceCode, SourceCode);
       R.Genres[High(R.Genres)].Origin := goFB2;
     end;

@@ -34,7 +34,7 @@ uses
   unit_FB2PublisherMetadataReader, unit_PublisherSeriesSource, unit_SevenZipMetadata, unit_PackageBookMetadata, unit_ReaderAnnotations, unit_ReaderNoteBooks,
   unit_Downloader, unit_DownloadBooksThread, unit_DownloadManagerThread, unit_DownloadView, unit_treeController,
   IdHTTPServer, IdCustomHTTPServer, IdContext,
-  unit_FB2MetadataRecovery, unit_FB2Encoding, unit_LibrarySourceID, unit_WriteFb2Info,
+  unit_FB2MetadataRecovery, unit_FB2Encoding, unit_LibrarySourceID, unit_WriteFb2Info, unit_BookMetadataFile,
   unit_BookConversion in '..\..\..\Program\Units\unit_BookConversion.pas', unit_UserData, unit_Templater,
   unit_Diagnostics in '..\..\..\Program\Units\unit_Diagnostics.pas',
   unit_ExportImageQuality in '..\..\..\Program\Units\unit_ExportImageQuality.pas',
@@ -2962,6 +2962,40 @@ begin
     (After.FileName=Before.FileName) and (After.FileExt=Before.FileExt) and (After.Size=Before.Size),
     'Editing metadata rewrote the unrelated progress or book-file location');
   Writeln('PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data');
+
+  var SourceBook := Before;
+  SourceBook.CollectionRoot := Settings.AppPath;
+  SourceBook.Folder := '';
+  SourceBook.FileName := 'file-metadata-source';
+  SourceBook.FileExt := '.fb2';
+  var SourcePath := SourceBook.GetBookFileName;
+  var CopyPath := Settings.AppPath+'file-metadata-copy.fb2';
+  var SourceXML := '<fb:FictionBook xmlns:fb="http://www.gribuser.ru/xml/fictionbook/2.0">'+
+    '<fb:description><fb:title-info><fb:genre>prose_contemporary</fb:genre>'+
+    '<fb:author><fb:last-name>Before</fb:last-name><fb:home-page>https://example.invalid/</fb:home-page></fb:author>'+
+    '<fb:book-title>Source title</fb:book-title><fb:lang>ru</fb:lang></fb:title-info>'+
+    '<fb:document-info><fb:id>preserve-book-id</fb:id></fb:document-info></fb:description>'+
+    '<fb:body><fb:section><fb:p>Untouched book text</fb:p></fb:section></fb:body>'+
+    '<fb:binary id="preserved" content-type="image/png">YWJjZA==</fb:binary></fb:FictionBook>';
+  TFile.WriteAllText(SourcePath,SourceXML,TEncoding.UTF8);
+  var SourceHash := THashSHA2.GetHashStringFromFile(SourcePath);
+  SaveBookMetadataCopy(SourceBook,After,nil,Cycles,CopyPath,False);
+  var Exported := TFile.ReadAllText(CopyPath);
+  for var Expected in TArray<string>.Create('Corrected title','Исправленная фамилия','Исправленная аннотация',
+    'Исправленные ключевые слова','Corrected publisher','Corrected city','1899','978-0123456789',
+    'Один переводчик','A second cycle','A publisher series','Оптика / спектроскопия',
+    'preserve-book-id','Untouched book text','YWJjZA==','https://example.invalid/') do
+    Require(Exported.Contains(Expected),'FB2 metadata copy lost '+Expected);
+  Require(THashSHA2.GetHashStringFromFile(SourcePath)=SourceHash,
+    'Metadata copy changed the original file');
+  var Refused := False;
+  try SaveBookMetadataCopy(SourceBook,After,nil,Cycles,SourcePath,True);
+  except on E: EInOutError do Refused:=True; end;
+  Require(Refused and (THashSHA2.GetHashStringFromFile(SourcePath)=SourceHash),
+    'Metadata copy allowed an overwrite of the original file');
+  Collection.GetBookRecord(Key,After,True);
+  Require((After.Progress=43) and (After.Folder=Before.Folder),'Metadata copy changed the catalog');
+  Writeln('PASS FB2 metadata copy writes edited fields while preserving book content, original file and catalog');
 end;
 
 {$I CollectionTransferReaderHistoryTests.inc}
