@@ -56,7 +56,7 @@ function ReadPackageMetadata(Stream: TStream; const Extension: string;
   out Metadata: TFB2CatalogMetadata; out ErrorText: string; CaptureAnnotation: Boolean;
   const IsCanceled: TFunc<Boolean>): TFB2MetadataStatus;
 var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLDOMNode;
-  Path, Name, Value, Role, ID, Refines: string; I,J,Year: Integer; Values: IXMLDOMNodeList;
+  Path, Name, Value, Role, ID, Refines, SortName: string; I,J,Year: Integer; Values: IXMLDOMNodeList;
   function Canceled: Boolean;
   begin Result:=Assigned(IsCanceled) and IsCanceled(); end;
   function Load(const Entry: string; Optional: Boolean = False): IXMLDOMDocument3;
@@ -144,11 +144,17 @@ begin
         else if (Name='contributor') or (Name='creator') then
         begin
           Role:=Attr(Node,'role'); ID:=Attr(Node,'id');
+          SortName:=Trim(Attr(Node,'file-as'));
           if ID<>'' then
             for J:=0 to Root.childNodes.length-1 do
             begin
               Ref:=Root.childNodes.item[J]; Refines:=Attr(Ref,'refines');
-              if (Ref.baseName='meta') and (Refines='#'+ID) and (Attr(Ref,'property')='role') then Role:=Trim(Ref.text);
+              if (Ref.baseName='meta') and (Refines='#'+ID) then
+              begin
+                var PropertyName:=Attr(Ref,'property');
+                if PropertyName='role' then Role:=Trim(Ref.text)
+                else if (PropertyName='file-as') and (Trim(Ref.text)<>'') then SortName:=Trim(Ref.text);
+              end;
             end;
           if SameText(Role,'trl') and (Value<>'') then
           begin
@@ -159,6 +165,8 @@ begin
           begin
             SetLength(Metadata.Authors,Length(Metadata.Authors)+1);
             Metadata.Authors[High(Metadata.Authors)]:=Value;
+            SetLength(Metadata.AuthorSortNames,Length(Metadata.Authors));
+            Metadata.AuthorSortNames[High(Metadata.AuthorSortNames)]:=SortName;
           end;
         end;
       end;

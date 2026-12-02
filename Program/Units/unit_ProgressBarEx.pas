@@ -61,6 +61,7 @@ type
 
 implementation
 
+uses unit_MHLTheme;
 
 constructor TProgressBar.Create(AOwner: TComponent);
 begin
@@ -213,7 +214,7 @@ begin
     Rgn := CreateRectRgn(ABarRect.Left, ABarRect.Top, AChunkRect.Right, ABarRect.Bottom);
     try
       SelectClipRgn(DC, Rgn);
-      SetTextColor(DC, ColorToRGB(clHighlightText));
+      SetTextColor(DC, ColorToRGB(MHLThemeSelectionText));
       R := ABarRect;
       Winapi.Windows.DrawText(DC, PChar(S), Length(S), R,
         DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
@@ -224,7 +225,7 @@ begin
     Rgn := CreateRectRgn(AChunkRect.Right, ABarRect.Top, ABarRect.Right, ABarRect.Bottom);
     try
       SelectClipRgn(DC, Rgn);
-      SetTextColor(DC, ColorToRGB(clWindowText));
+      SetTextColor(DC, ColorToRGB(MHLThemeText));
       R := ABarRect;
       Winapi.Windows.DrawText(DC, PChar(S), Length(S), R,
         DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);

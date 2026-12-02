@@ -186,10 +186,47 @@ begin
 end;
 
 
+procedure AddEpubAuthor(var Authors: TBookAuthors; const Name, SortName: string);
+var FamilyName, GivenNames, SortKey, MiddleName: string; Separator: Integer;
+begin
+  SortKey := SortName;
+  if Pos(',', SortKey) = 0 then SortKey := Name;
+  Separator := Pos(',', SortKey);
+  if Separator > 1 then
+  begin
+    FamilyName := Trim(Copy(SortKey, 1, Separator - 1));
+    GivenNames := Trim(Copy(SortKey, Separator + 1, MaxInt));
+  end
+  else
+  begin
+    var Parts := Name.Split([' ', #9, #10, #13, #$A0], TStringSplitOptions.ExcludeEmpty);
+    if Length(Parts) < 2 then
+    begin
+      TAuthorsHelper.Add(Authors, Name, '', '');
+      Exit;
+    end;
+    FamilyName := Parts[High(Parts)];
+    GivenNames := string.Join(' ', Parts, 0, High(Parts));
+  end;
+  // A Russian patronymic is stored separately so the key agrees with FB2.
+  var GivenParts := GivenNames.Split([' '], TStringSplitOptions.ExcludeEmpty);
+  if Length(GivenParts) = 2 then
+  begin
+    var Last := LowerCase(GivenParts[1]);
+    if Last.EndsWith('ич') or Last.EndsWith('овна') or Last.EndsWith('евна') or
+       Last.EndsWith('ична') then
+    begin
+      GivenNames := GivenParts[0];
+      MiddleName := GivenParts[1];
+    end;
+  end;
+  TAuthorsHelper.Add(Authors, FamilyName, GivenNames, MiddleName);
+end;
+
 procedure TImportFB2Thread.ReadImportedMetadata(Input: TStream; var Book: TBookRecord);
 var
   Metadata: TFB2CatalogMetadata;
-  Details, Author, MetadataFormat: string;
+  Details, MetadataFormat: string;
   Signature: Cardinal;
   Status: TFB2MetadataStatus;
 begin
@@ -219,7 +256,11 @@ begin
   begin
     if Metadata.Title <> '' then Book.Title := Metadata.Title;
     Book.Lang := Copy(Metadata.Language, 1, 2);
-    for Author in Metadata.Authors do TAuthorsHelper.Add(Book.Authors, Author, '', '');
+    if MetadataFormat = '.epub' then
+      for var I := 0 to High(Metadata.Authors) do
+        AddEpubAuthor(Book.Authors, Metadata.Authors[I], Metadata.AuthorSortNames[I])
+    else
+      for var Author in Metadata.Authors do TAuthorsHelper.Add(Book.Authors, Author, '', '');
     Book.Publisher := Metadata.Publisher;
     Book.City := Metadata.City;
     Book.ISBN := Metadata.ISBN;

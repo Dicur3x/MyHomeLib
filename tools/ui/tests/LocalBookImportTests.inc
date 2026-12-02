@@ -606,7 +606,8 @@ begin
     SourceZip.Add(TEncoding.UTF8.GetBytes('<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'+
       '<rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),'META-INF/container.xml');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'+
-      '<dc:title>Мой EPUB</dc:title><dc:creator>Автор EPUB</dc:creator><dc:language>ru</dc:language></metadata>'+
+      '<dc:title>Мой EPUB</dc:title><dc:creator>Александр Пушкин</dc:creator><dc:creator id="second">Ursula K. Le Guin</dc:creator>'+
+      '<meta property="file-as" refines="#second">Le Guin, Ursula K.</meta><dc:language>ru</dc:language></metadata>'+
       '<manifest><item id="text" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>'+
       '<spine><itemref idref="text"/></spine></package>'),'book.opf');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Текст EPUB.</p></body></html>'),'book.xhtml');
@@ -650,8 +651,16 @@ begin
   begin
     if Entry.Book.FileExt='.epub' then
     begin
-      Require((Entry.Book.Title='Мой EPUB') and (Entry.Book.Authors[0].LastName='Автор EPUB'),
-        'The EPUB title and author were not extracted');
+      Require((Entry.Book.Title='Мой EPUB') and (Entry.Book.AuthorCount=2),
+        'The EPUB title and authors were not extracted');
+      var PushkinFound:=False;
+      var LeGuinFound:=False;
+      for var Person in Entry.Book.Authors do
+      begin
+        PushkinFound:=PushkinFound or ((Person.LastName='Пушкин') and (Person.FirstName='Александр'));
+        LeGuinFound:=LeGuinFound or ((Person.LastName='Le Guin') and (Person.FirstName='Ursula K.'));
+      end;
+      Require(PushkinFound and LeGuinFound,'EPUB author names were not filed by surname');
       Require(THashSHA2.GetHashStringFromFile(Entry.Book.GetBookFileName)=THashSHA2.GetHashStringFromFile(EPUB),
         'The EPUB copy changed');
     end;

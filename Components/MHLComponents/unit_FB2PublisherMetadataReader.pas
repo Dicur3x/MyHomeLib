@@ -17,7 +17,7 @@ type
 
   TFB2CatalogMetadata = record
     Title, Language: string;
-    Authors: TArray<string>;
+    Authors, AuthorSortNames: TArray<string>;
     Publisher, City, ISBN, Translators, Annotation: string;
     PubYear: Integer;
   end;

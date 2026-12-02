@@ -86,6 +86,9 @@ type
     FRemove: TButton;
     procedure ListData(Sender: TObject; Item: TListItem);
     procedure ListSelected(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure ListRangeChanged(Sender: TObject; StartIndex, EndIndex: Integer;
+      OldState, NewState: TItemStates);
+    procedure UpdateSelection;
     procedure RemoveClick(Sender: TObject);
     procedure ShowSkipped(Sender: TObject);
   protected
@@ -131,7 +134,9 @@ begin
   FList.Align := alClient; FList.AlignWithMargins := True; FList.Margins.SetBounds(12, 0, 12, 0);
   FList.ViewStyle := vsReport; FList.ReadOnly := True; FList.MultiSelect := True;
   FList.RowSelect := True; FList.HideSelection := False; FList.OwnerData := True;
-  FList.OnData := ListData; FList.OnSelectItem := ListSelected;
+  FList.OnData := ListData;
+  FList.OnSelectItem := ListSelected;
+  FList.OnDataStateChange := ListRangeChanged;
   with FList.Columns.Add do begin Caption := 'Книга'; Width := 235; end;
   with FList.Columns.Add do begin Caption := 'Ожидаемый путь'; Width := 550; end;
   FList.Items.Count := Length(FEntries);
@@ -169,6 +174,18 @@ begin
 end;
 
 procedure TMissingBookPreview.ListSelected(Sender: TObject; Item: TListItem; Selected: Boolean);
+begin
+  UpdateSelection;
+end;
+
+procedure TMissingBookPreview.ListRangeChanged(Sender: TObject; StartIndex, EndIndex: Integer;
+  OldState, NewState: TItemStates);
+begin
+  if (isSelected in OldState) <> (isSelected in NewState) then
+    UpdateSelection;
+end;
+
+procedure TMissingBookPreview.UpdateSelection;
 begin
   FRemove.Enabled := FList.SelCount > 0;
 end;
