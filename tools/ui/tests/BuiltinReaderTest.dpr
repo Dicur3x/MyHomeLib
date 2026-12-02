@@ -328,6 +328,77 @@ begin
   DMUser.Free; DMUser:=nil;
 end;
 
+procedure AuditDjvuRapidNavigation;
+const
+  FileName = 'navigation.djvu';
+  StartPage = 32;
+  PageTurns = 12;
+var
+  Reader: TfrmBuiltinReader;
+  SourceHash: string;
+
+  procedure WaitWhilePaging(Milliseconds: Integer);
+  var Watch: TStopwatch;
+  begin
+    Watch:=TStopwatch.StartNew;
+    repeat
+      Application.ProcessMessages;
+      Sleep(1);
+    until Watch.ElapsedMilliseconds>=Milliseconds;
+  end;
+
+  procedure TurnPages(Direction, Interval: Integer);
+  var
+    Expected, Shown: Integer;
+    Watch, Settle: TStopwatch;
+  begin
+    Expected:=Reader.TextPosition;
+    Shown:=0;
+    Watch:=TStopwatch.StartNew;
+    for var I:=1 to PageTurns do
+    begin
+      Inc(Expected,Direction);
+      if Direction>0 then Reader.NextPage else Reader.PreviousPage;
+      WaitWhilePaging(Interval);
+      if Reader.TextPosition=Expected then Inc(Shown);
+    end;
+    Settle:=TStopwatch.StartNew;
+    WaitPage(Reader);
+    Require(Reader.TextPosition=Expected,'Rapid DjVu navigation lost a page turn');
+    Require(not string(Reader.ReaderStatus.Caption).Contains('не читается'),'DjVu navigation marked a readable page as damaged');
+    Writeln('PROFILE DjVu turns direction=',Direction,' interval_ms=',Interval,
+      ' presented=',Shown,'/',PageTurns,' elapsed_ms=',Watch.ElapsedMilliseconds,
+      ' final_wait_ms=',Settle.ElapsedMilliseconds);
+  end;
+
+begin
+  SourceHash:=THashSHA2.GetHashStringFromFile(FileName);
+  Application.CreateForm(TDMUser,DMUser);
+  try
+    DMUser.Init;
+    Reader:=TfrmBuiltinReader.Create(nil);
+    try
+      Reader.SetBounds(0,0,1045,1035);
+      Reader.SetPageLayout(rplSingle);
+      Reader.Show;
+      Reader.OpenBook(FileName,'DjVu navigation','djvu-navigation','djvu-navigation.ini','pdfium.dll',nil,StartPage);
+      WaitReady(Reader);
+      WaitPage(Reader);
+      Require((Reader.TextLength>StartPage+PageTurns) and (Reader.TextPosition=StartPage) and
+        string(Reader.ReaderStatus.Caption).StartsWith('DjVu'),'Expected the fitted DjVu reading view');
+      WaitWhilePaging(650);
+      TurnPages(1,145);
+      TurnPages(-1,145);
+      TurnPages(1,90);
+      TurnPages(-1,90);
+      Require(Reader.TextPosition=StartPage,'Returning through DjVu pages did not restore the original position');
+      Reader.Close;
+    finally Reader.Free; end;
+  finally FreeAndNil(DMUser); end;
+  Require(THashSHA2.GetHashStringFromFile(FileName)=SourceHash,'DjVu navigation changed the book file');
+  Writeln('PASS rapid DjVu page turns reach the requested page in both directions');
+end;
+
 procedure AuditReleasePagination;
 var Reader: TfrmBuiltinReader; Files: TStringList; Name, Hash: string;
   Watch: TStopwatch; LoadMS, MaxMS, TotalMS, Count, I, Position: Int64;
@@ -3732,6 +3803,7 @@ begin
       else if ParamStr(1)='footnote-preference' then AuditPersistentFootnotePreference
       else if ParamStr(1)='split-fb2-preview' then AuditSplitFB2Preview
       else if ParamStr(1)='djvu-quality' then AuditDjvuQuality
+      else if ParamStr(1)='djvu-navigation' then AuditDjvuRapidNavigation
       else if ParamStr(1)='loading-preferences' then AuditLoadingPreferences
       else if ParamStr(1)='real-formats' then AuditRealFormats
       else if ParamStr(1)='document-spacing' then AuditDocumentSpacing

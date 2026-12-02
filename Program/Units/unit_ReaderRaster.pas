@@ -317,9 +317,12 @@ begin Result:=True; end;
 
 procedure TReaderRaster.PreparePage(Index: Integer; Prefetch: Boolean; RenderEdge, TargetWidth: Integer);
 var Page, Visible, Old: TReaderRasterPage; Pair: TPair<Integer,TReaderRasterPage>;
-  Oldest, Protected, Budget: Integer; Stamp: Int64;
+  Oldest, Protected, Budget, PageLimit: Integer; Stamp: Int64;
 begin
   Budget:=96*1024*1024;
+  PageLimit:=3;
+  // Keep the DjVu look-ahead previews and recently visited pages together.
+  if Assigned(FNativeDjvu) then PageLimit:=12;
   if TargetWidth<0 then Budget:=2*Budget;
   RenderEdge:=EnsureRange(RenderEdge,200,4000);
   TMonitor.Enter(FCacheLock);
@@ -336,7 +339,7 @@ begin
     if FPageCache.TryGetValue(Index,Old) then
     begin Dec(FCacheBytes,Length(Old.Pixels)); FPageCache.Remove(Index); end;
     if not Prefetch then Protected:=Index;
-    while (FPageCache.Count>=3) or (FCacheBytes+Length(Page.Pixels)>Budget) do
+    while (FPageCache.Count>=PageLimit) or (FCacheBytes+Length(Page.Pixels)>Budget) do
     begin
       Oldest:=-1; Stamp:=High(Int64);
       for Pair in FPageCache do

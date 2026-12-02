@@ -197,6 +197,7 @@ type
     FLastReadableRasterPage: Integer;
     FRequestedPage: Integer;
     FRequestedMoved: Boolean;
+    FRasterNavigationDirection: Integer;
     FPrefetchedForPage: Integer;
     FQualityAttemptPage, FQualityAttemptEdge, FQualityAttemptWidth: Integer;
     FPageTimer: TTimer;
@@ -1952,6 +1953,7 @@ begin
   FreeAndNil(FOpeningCoverImage); FOpeningCoverImageLoaded:=False;
   FPastEndNotified:=False;
   FUnreadablePages.Clear; FLastReadableRasterPage:=-1;
+  FRasterNavigationDirection:=1;
   FMissingFonts.Clear; FFontOfferDeclined:=False; FFontsDownloading:=False; FFontOffer.Visible:=False;
   FSourceWarning:=PreparedDOCWarning(FileName);
   if CanonicalBookCacheName(ExtractFileName(FileName)).StartsWith(BOOK_CACHE_FILE_PREFIX+'epub-recovered-',True) then
@@ -2140,7 +2142,7 @@ begin
   if (FPDF is TReaderRaster) and TReaderRaster(FPDF).NativeDjvu and
     (TextPageCount=1) and not ContinuousReading and not FInspect and (FZoom<=100) then
     // Open the page promptly; the full-size render replaces it when navigation settles.
-    Result:=Min(Result,850);
+    Result:=600;
 end;
 
 function TfrmBuiltinReader.RasterFitsScrollWidth: Boolean;
@@ -2172,7 +2174,18 @@ begin
 end;
 
 procedure TfrmBuiltinReader.PrefetchNextPage;
+const
+  DjvuDetailDelay = 250;
+  DjvuLookAhead = 4;
 var Edge, PreviewEdge, TargetWidth: Integer;
+  function PrefetchPreview(Index: Integer): Boolean;
+  begin
+    Result:=(Index>=0) and (Index<FPDF.PageCount) and
+      not FUnreadablePages.ContainsKey(Index) and not FPDF.IsPageCached(Index,PreviewEdge,TargetWidth);
+    if not Result then Exit;
+    FPageWorker:=TReaderPageThread.Create(FPDF,Index,PreviewEdge,TargetWidth);
+    FPageWorker.Prefetch:=True; FPageTimer.Enabled:=True; FPageWorker.Start;
+  end;
 begin
   if FClosing or not FReady or (not Assigned(FPDF) or not FPDF.AsyncPages) or Assigned(FPageWorker) or
     (FRequestedPage<>FPage) then Exit;
@@ -2190,21 +2203,31 @@ begin
     Exit;
   end;
   PreviewEdge:=NavigationRasterEdge;
-  if (PreviewEdge<Edge) and (FPage+1<FPDF.PageCount) and (FPrefetchedForPage<>FPage) then
+  if PreviewEdge<Edge then
   begin
-    FPrefetchedForPage:=FPage;
-    if not FUnreadablePages.ContainsKey(FPage+1) and not FPDF.IsPageCached(FPage+1,PreviewEdge,TargetWidth) then
-    begin
-      FPageWorker:=TReaderPageThread.Create(FPDF,FPage+1,PreviewEdge,TargetWidth);
-      FPageWorker.Prefetch:=True; FPageTimer.Enabled:=True; FPageWorker.Start; Exit;
-    end;
+    // Keep the nearest pages ready before sharpening the current one.
+    for var Step:=1 to 2 do
+      if PrefetchPreview(FPage+Step*FRasterNavigationDirection) then Exit;
   end;
   if not FUnreadablePages.ContainsKey(FPage) and not FPDF.IsPageCached(FPage,Edge,TargetWidth) and
     ((FQualityAttemptPage<>FPage) or (FQualityAttemptEdge<>Edge) or (FQualityAttemptWidth<>TargetWidth)) then
   begin
+    if (PreviewEdge<Edge) and (GetTickCount64-FLastPageInteraction<DjvuDetailDelay) then
+    begin
+      FPageTimer.Enabled:=True;
+      Exit;
+    end;
     FQualityAttemptPage:=FPage; FQualityAttemptEdge:=Edge; FQualityAttemptWidth:=TargetWidth;
     FPageWorker:=TReaderPageThread.Create(FPDF,FPage,Edge,TargetWidth);
     FPageWorker.Prefetch:=True; FPageTimer.Enabled:=True; FPageWorker.Start; Exit;
+  end;
+  if PreviewEdge<Edge then
+  begin
+    // Retain a quick way back before filling the rest of the reading direction.
+    if PrefetchPreview(FPage-FRasterNavigationDirection) then Exit;
+    for var Step:=3 to DjvuLookAhead do
+      if PrefetchPreview(FPage+Step*FRasterNavigationDirection) then Exit;
+    Exit;
   end;
   if (FPage+1>=FPDF.PageCount) or (FPrefetchedForPage=FPage) then Exit;
   FPrefetchedForPage:=FPage;
@@ -2216,7 +2239,9 @@ end;
 procedure TfrmBuiltinReader.RequestPage(Index: Integer; Moved: Boolean);
 begin
   if not FReady or FClosing or (not Assigned(FPDF) or not FPDF.AsyncPages) then Exit;
-  FRequestedPage:=EnsureRange(Index,0,FPDF.PageCount-1); FRequestedMoved:=Moved;
+  Index:=EnsureRange(Index,0,FPDF.PageCount-1);
+  if Index<>FRequestedPage then FRasterNavigationDirection:=Sign(Index-FRequestedPage);
+  FRequestedPage:=Index; FRequestedMoved:=Moved;
   FPDF.SetVisibleRange(FRequestedPage,Min(RasterPageCount,FPDF.PageCount-FRequestedPage));
   if FRequestedPage=FPage then
   begin
@@ -2260,7 +2285,13 @@ end;
 procedure TfrmBuiltinReader.PageLoaded(Sender: TObject);
 var Index: Integer; Error: string; Moved, Preloaded: Boolean; SavedPan: TPoint;
 begin
-  if not Assigned(FPageWorker) or (WaitForSingleObject(FPageWorker.Handle,0)<>WAIT_OBJECT_0) then Exit;
+  if not Assigned(FPageWorker) then
+  begin
+    FPageTimer.Enabled:=False;
+    PrefetchNextPage;
+    Exit;
+  end;
+  if WaitForSingleObject(FPageWorker.Handle,0)<>WAIT_OBJECT_0 then Exit;
   Index:=FPageWorker.Index; Error:=FPageWorker.Error; Moved:=FPageWorker.Navigated;
   Preloaded:=FPageWorker.Prefetch;
   FreeAndNil(FPageWorker); FPageTimer.Enabled:=False; FreeAndNil(FPageStatus);
