@@ -14,6 +14,26 @@ var Authors: TBookAuthors; Tree: TBookTree; Row, Single, Multiple: PVirtualNode;
     frmMain.pmMain.OnPopup(frmMain.pmMain);
   end;
 
+  procedure ReadPersistedFavorites;
+  var Started: UInt64;
+  begin
+    Started := GetTickCount64;
+    repeat
+      try
+        if Assigned(Store) then Store.Reload
+        else Store := TAuthorFavorites.Create(TPath.Combine(Settings.DataPath,AUTHOR_FAVORITES_FILE_NAME));
+        Exit;
+      except
+        // Saving membership starts a background refresh. The oracle opens a
+        // second handle, so read after the worker releases its short write lock.
+        on E: EAuthorFavoritesBusy do
+          if GetTickCount64 - Started >= 5000 then raise;
+      end;
+      Application.ProcessMessages;
+      Sleep(10);
+    until False;
+  end;
+
 begin
   RequireIsolatedRegression;
   AddBook(Collection,'Favorite menu single','Alpha','ru','','0.1');
@@ -56,7 +76,8 @@ begin
   end;
   Require(Assigned(Coauthor),'Coauthor name lost its escaped ampersand');
   Coauthor.Click;
-  Store:=TAuthorFavorites.Create(TPath.Combine(Settings.DataPath,AUTHOR_FAVORITES_FILE_NAME));
+  Store:=nil;
+  ReadPersistedFavorites;
   try
     Require(Store.IsFavorite('А&Б','Анна','') and not Store.IsFavorite('Миронов','Павел','') and
       not Store.IsFavorite('Alpha','Alex',''),'Clicking one coauthor modified another author');
@@ -83,11 +104,11 @@ begin
     OpenBookMenu(Tree,Point(0,0));
     Require(Menu.Visible and (Menu.Count=0) and (Menu.Caption='Добавить автора в любимые'),
       'Single author did not get the direct add action in the ordinary book list');
-    Menu.Click; Store.Reload;
+    Menu.Click; ReadPersistedFavorites;
     Require(Store.IsFavorite('Alpha','Alex',''),'Direct add did not persist author membership');
     OpenBookMenu(Tree,Point(0,0));
     Require(Menu.Visible and (Menu.Caption='Убрать автора из любимых'),'Single-author removal action is stale');
-    Menu.Click; Store.Reload;
+    Menu.Click; ReadPersistedFavorites;
     Require(not Store.IsFavorite('Alpha','Alex','') and Store.IsFavorite('А&Б','Анна',''),
       'Direct removal also removed a different author');
     OpenBookMenu(Tree,Point(5,Tree.ClientHeight-4));
