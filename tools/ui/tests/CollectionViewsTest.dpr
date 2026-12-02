@@ -6583,7 +6583,18 @@ begin
   Cursor := Collection.GetBookIterator(bmAll,True);
   var Indexed := False;
   while Cursor.Next(Book) do
-    if Book.Title='Indexed first-run book' then Indexed:=SameFileName(Book.GetBookContainer,Archive)
+    if Book.Title='Indexed first-run book' then
+    begin
+      Indexed := SameFileName(Book.GetBookContainer, Archive);
+      var Content := Book.GetBookStream(False, False);
+      try
+        Require(Assigned(Content) and (Content.Size>0), 'The linked book could not be opened');
+        var Bytes: TBytes;
+        SetLength(Bytes, Content.Size);
+        Content.ReadBuffer(Bytes[0], Length(Bytes));
+        Require(TEncoding.UTF8.GetString(Bytes)=FB2, 'The linked archive returned the wrong book');
+      finally Content.Free; end;
+    end
     else Formats:=Formats+[Book.FileExt];
   Require(Indexed and (Length(Formats)=2) and (IndexText('.txt',Formats)>=0) and
     (IndexText('.fb2',Formats)>=0),'Mixed files and separate source did not coexist at their original locations');
