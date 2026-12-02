@@ -122,7 +122,7 @@ begin
       (Int64(Length(Visible.Pixels))+Length(Page.Pixels)>Budget) then Exit;
     if FPages.TryGetValue(Index,Old) then begin Dec(FBytes,Length(Old.Pixels)); FPages.Remove(Index); end;
     if not Prefetch then Protected:=Index;
-    while (FPages.Count>=3) or (FBytes+Length(Page.Pixels)>Budget) do
+    while (FPages.Count>=12) or (FBytes+Length(Page.Pixels)>Budget) do
     begin
       Oldest:=-1; Stamp:=High(UInt64);
       for Pair in FPages do

@@ -20,13 +20,19 @@ p.add_argument('--books-root', type=pathlib.Path, help='Read-only archive direct
 p.add_argument('--headers-json', type=pathlib.Path, help='Selected format header inventory for real-formats')
 p.add_argument('--raster-catalog', type=pathlib.Path, help='Selected DjVu/comic/TIFF archive inventory')
 p.add_argument('--djvu-navigation-book', type=pathlib.Path, help='Read-only DjVu fixture for rapid page turns')
+p.add_argument('--scan-navigation-book', type=pathlib.Path, help='Read-only PDF, TIFF or comic archive for rapid page turns')
 p.add_argument('--jpeg-book',type=pathlib.Path,help='Read-only FB2 or single-FB2 ZIP for compressed-picture regression')
-p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation'))
+p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation','scan-navigation'))
 a = p.parse_args()
 if a.pdf_repair_fixture and a.case != 'pdf-current-page-search':
     p.error('--pdf-repair-fixture requires --case pdf-current-page-search')
 if a.case == 'djvu-navigation' and (not a.djvu_navigation_book or not a.djvu_navigation_book.is_file()):
     p.error('--djvu-navigation-book must name a readable DjVu fixture')
+scan_extensions = {'.pdf': 'PDF', '.tiff': 'TIFF', '.tif': 'TIFF',
+                   '.cbz': 'Комикс', '.cbr': 'Комикс', '.cb7': 'Комикс'}
+if a.case == 'scan-navigation' and (not a.scan_navigation_book or not a.scan_navigation_book.is_file()
+                                    or a.scan_navigation_book.suffix.lower() not in scan_extensions):
+    p.error('--scan-navigation-book must name a readable PDF, TIFF or comic archive')
 if a.case in ('real-formats', 'raster-reader', 'release-pagination'):
     if a.books_root is None or not a.books_root.is_dir():
         p.error('--books-root must name the existing read-only archive directory')
@@ -62,6 +68,9 @@ try:
     (root/'myhomelib2.ini').write_text('[SYSTEM]\nCheckUpdates=0\n[OPDS]\nEnabled=0\n',encoding='utf-8')
     if a.case=='djvu-navigation':
         shutil.copy2(a.djvu_navigation_book, root/'navigation.djvu')
+    if a.case=='scan-navigation':
+        extension = a.scan_navigation_book.suffix.lower()
+        shutil.copy2(a.scan_navigation_book, root/('navigation'+extension))
     if a.case=='jpeg-rtf':
         from PIL import Image, ImageDraw
         import io
@@ -465,9 +474,14 @@ try:
     # continue to consume the complete output after the process has exited.
     native_output=root/'reader-native-output.log'
     print('NATIVE_OUTPUT',native_output,flush=True)
+    arguments=[str(root/exe.name)]
+    if a.case:
+        arguments.append(a.case)
+    if a.case=='scan-navigation':
+        arguments.append(extension)
     try:
         with native_output.open('wb') as output_file:
-            r=subprocess.run([str(root/exe.name)]+([a.case] if a.case else []),cwd=root,stdout=output_file,stderr=subprocess.STDOUT,
+            r=subprocess.run(arguments,cwd=root,stdout=output_file,stderr=subprocess.STDOUT,
                              timeout=a.timeout,startupinfo=startup)
         r.stdout=native_output.read_text(encoding='mbcs',errors='replace')
     except subprocess.TimeoutExpired as error:
@@ -477,6 +491,8 @@ try:
     assert r.returncode==0 and 'PASS experimental built-in reader native regressions' in r.stdout
     if a.case=='djvu-navigation':
         assert 'PASS rapid DjVu page turns reach the requested page in both directions' in r.stdout
+    if a.case=='scan-navigation':
+        assert f'PASS rapid {scan_extensions[extension]} page turns reach the requested page in both directions' in r.stdout
     if a.pdf_repair_fixture:
         assert 'PASS native PDF applies both encoding repairs and preserves the source' in r.stdout
     if a.case=='jpeg-rtf':

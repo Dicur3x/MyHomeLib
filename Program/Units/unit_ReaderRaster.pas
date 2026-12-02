@@ -321,8 +321,8 @@ var Page, Visible, Old: TReaderRasterPage; Pair: TPair<Integer,TReaderRasterPage
 begin
   Budget:=96*1024*1024;
   PageLimit:=3;
-  // Keep the DjVu look-ahead previews and recently visited pages together.
-  if Assigned(FNativeDjvu) then PageLimit:=12;
+  // Keep look-ahead previews and recently visited pages in the same byte budget.
+  if FPageCount>1 then PageLimit:=12;
   if TargetWidth<0 then Budget:=2*Budget;
   RenderEdge:=EnsureRange(RenderEdge,200,4000);
   TMonitor.Enter(FCacheLock);

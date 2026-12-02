@@ -328,10 +328,8 @@ begin
   DMUser.Free; DMUser:=nil;
 end;
 
-procedure AuditDjvuRapidNavigation;
+procedure AuditRasterRapidNavigation(const FileName, FormatName: string; StartPage: Integer);
 const
-  FileName = 'navigation.djvu';
-  StartPage = 32;
   PageTurns = 12;
 var
   Reader: TfrmBuiltinReader;
@@ -364,9 +362,9 @@ var
     end;
     Settle:=TStopwatch.StartNew;
     WaitPage(Reader);
-    Require(Reader.TextPosition=Expected,'Rapid DjVu navigation lost a page turn');
-    Require(not string(Reader.ReaderStatus.Caption).Contains('не читается'),'DjVu navigation marked a readable page as damaged');
-    Writeln('PROFILE DjVu turns direction=',Direction,' interval_ms=',Interval,
+    Require(Reader.TextPosition=Expected,'Rapid '+FormatName+' navigation lost a page turn');
+    Require(not string(Reader.ReaderStatus.Caption).Contains('не читается'),FormatName+' navigation marked a readable page as damaged');
+    Writeln('PROFILE ',FormatName,' turns direction=',Direction,' interval_ms=',Interval,
       ' presented=',Shown,'/',PageTurns,' elapsed_ms=',Watch.ElapsedMilliseconds,
       ' final_wait_ms=',Settle.ElapsedMilliseconds);
   end;
@@ -381,22 +379,22 @@ begin
       Reader.SetBounds(0,0,1045,1035);
       Reader.SetPageLayout(rplSingle);
       Reader.Show;
-      Reader.OpenBook(FileName,'DjVu navigation','djvu-navigation','djvu-navigation.ini','pdfium.dll',nil,StartPage);
+      Reader.OpenBook(FileName,FormatName+' navigation','raster-navigation','raster-navigation.ini','pdfium.dll',nil,StartPage);
       WaitReady(Reader);
       WaitPage(Reader);
       Require((Reader.TextLength>StartPage+PageTurns) and (Reader.TextPosition=StartPage) and
-        string(Reader.ReaderStatus.Caption).StartsWith('DjVu'),'Expected the fitted DjVu reading view');
+        string(Reader.ReaderStatus.Caption).StartsWith(FormatName),'Expected a fitted '+FormatName+' reading view');
       WaitWhilePaging(650);
       TurnPages(1,145);
       TurnPages(-1,145);
       TurnPages(1,90);
       TurnPages(-1,90);
-      Require(Reader.TextPosition=StartPage,'Returning through DjVu pages did not restore the original position');
+      Require(Reader.TextPosition=StartPage,'Returning through '+FormatName+' pages did not restore the original position');
       Reader.Close;
     finally Reader.Free; end;
   finally FreeAndNil(DMUser); end;
-  Require(THashSHA2.GetHashStringFromFile(FileName)=SourceHash,'DjVu navigation changed the book file');
-  Writeln('PASS rapid DjVu page turns reach the requested page in both directions');
+  Require(THashSHA2.GetHashStringFromFile(FileName)=SourceHash,FormatName+' navigation changed the book file');
+  Writeln('PASS rapid ',FormatName,' page turns reach the requested page in both directions');
 end;
 
 procedure AuditReleasePagination;
@@ -3803,7 +3801,17 @@ begin
       else if ParamStr(1)='footnote-preference' then AuditPersistentFootnotePreference
       else if ParamStr(1)='split-fb2-preview' then AuditSplitFB2Preview
       else if ParamStr(1)='djvu-quality' then AuditDjvuQuality
-      else if ParamStr(1)='djvu-navigation' then AuditDjvuRapidNavigation
+      else if ParamStr(1)='djvu-navigation' then AuditRasterRapidNavigation('navigation.djvu','DjVu',32)
+      else if ParamStr(1)='scan-navigation' then
+      begin
+        var Extension:=ParamStr(2);
+        var ScanFile:='navigation'+Extension;
+        if Extension='.pdf' then AuditRasterRapidNavigation(ScanFile,'PDF',4)
+        else if (Extension='.tiff') or (Extension='.tif') then AuditRasterRapidNavigation(ScanFile,'TIFF',4)
+        else if (Extension='.cbz') or (Extension='.cbr') or (Extension='.cb7') then
+          AuditRasterRapidNavigation(ScanFile,'Комикс',4)
+        else raise Exception.Create('Unknown scan-navigation fixture format');
+      end
       else if ParamStr(1)='loading-preferences' then AuditLoadingPreferences
       else if ParamStr(1)='real-formats' then AuditRealFormats
       else if ParamStr(1)='document-spacing' then AuditDocumentSpacing

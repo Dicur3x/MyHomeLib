@@ -2139,10 +2139,12 @@ end;
 function TfrmBuiltinReader.NavigationRasterEdge: Integer;
 begin
   Result:=DesiredRasterEdge;
-  if (FPDF is TReaderRaster) and TReaderRaster(FPDF).NativeDjvu and
-    (TextPageCount=1) and not ContinuousReading and not FInspect and (FZoom<=100) then
-    // Open the page promptly; the full-size render replaces it when navigation settles.
-    Result:=600;
+  if (TextPageCount<>1) or ContinuousReading or FInspect or (FZoom>100) then Exit;
+  // Show a quick preview while moving through fixed pages, then refine the visible page.
+  if (FPDF is TReaderRaster) and (TReaderRaster(FPDF).NativeDjvu or (FPDF.PageCount>1)) then
+    Result:=600
+  else if (FPDF is TReaderPDFAsync) and (FPDF.PageCount>1) then
+    Result:=850;
 end;
 
 function TfrmBuiltinReader.RasterFitsScrollWidth: Boolean;
@@ -2175,8 +2177,8 @@ end;
 
 procedure TfrmBuiltinReader.PrefetchNextPage;
 const
-  DjvuDetailDelay = 250;
-  DjvuLookAhead = 4;
+  RasterDetailDelay = 250;
+  RasterLookAhead = 4;
 var Edge, PreviewEdge, TargetWidth: Integer;
   function PrefetchPreview(Index: Integer): Boolean;
   begin
@@ -2212,7 +2214,7 @@ begin
   if not FUnreadablePages.ContainsKey(FPage) and not FPDF.IsPageCached(FPage,Edge,TargetWidth) and
     ((FQualityAttemptPage<>FPage) or (FQualityAttemptEdge<>Edge) or (FQualityAttemptWidth<>TargetWidth)) then
   begin
-    if (PreviewEdge<Edge) and (GetTickCount64-FLastPageInteraction<DjvuDetailDelay) then
+    if (PreviewEdge<Edge) and (GetTickCount64-FLastPageInteraction<RasterDetailDelay) then
     begin
       FPageTimer.Enabled:=True;
       Exit;
@@ -2225,7 +2227,7 @@ begin
   begin
     // Retain a quick way back before filling the rest of the reading direction.
     if PrefetchPreview(FPage-FRasterNavigationDirection) then Exit;
-    for var Step:=3 to DjvuLookAhead do
+    for var Step:=3 to RasterLookAhead do
       if PrefetchPreview(FPage+Step*FRasterNavigationDirection) then Exit;
     Exit;
   end;
@@ -3194,7 +3196,7 @@ begin
           begin
             FRequestedPage:=FPage;
             FStatus.Caption:=Format('Открытие страницы %d из %d…',[I+1,FPDF.PageCount]);
-            FPageWorker:=TReaderPageThread.Create(FPDF,I,DesiredRasterEdge); FPageWorker.Prefetch:=True;
+            FPageWorker:=TReaderPageThread.Create(FPDF,I,NavigationRasterEdge); FPageWorker.Prefetch:=True;
             FPageTimer.Enabled:=True; FPageWorker.Start;
           end;
           Exit;
