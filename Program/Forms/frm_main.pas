@@ -2459,6 +2459,7 @@ begin
   // Only the visible list is rebuilt, from its applied search snapshot.
   // Inactive lists consume the new row metadata when next opened.
   FLoadedBookViews:=[]; FPublisherListLoaded:=False;
+  Include(FStaleSelectors, GenresView);
   EnsureActiveBookViewLoaded; RefreshActiveBookInfo;
 end;
 
@@ -2974,7 +2975,7 @@ begin
      if tvSeries.GetFirst = nil then tvAuthorsChange(tvSeries, nil);
 
 
-    FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmAll), False, FLastGenreCode);
+    FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
     FillGroupsList(tvGroups, FSystemData.GetGroupIterator, FLastGroupID);
     CreateGroupsMenu;
 
@@ -3124,6 +3125,11 @@ begin
     WasInvisible := FInvisible;
     FInvisible := True;
     try
+    if GenresView in FStaleSelectors then
+    begin
+      FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+      Exclude(FStaleSelectors, GenresView);
+    end;
     genreCode := Link;
     node := tvGenres.GetFirst;
     while Assigned(node) do
@@ -3136,7 +3142,7 @@ begin
         tvGenres.FocusedNode := node;
         lblGenreTitle.Caption := genreData^.GenreAlias;
         FLastGenreCode := genreCode;
-        FLastGenreIsContainer := (node^.ChildCount > 0);
+        FLastGenreIsContainer := genreData^.HasSubgenres or (node^.ChildCount > 0);
         FLastGenreIsTopLevelContainer :=
           (genreData^.ParentCode = '0') and FLastGenreIsContainer;
         FRootGenreBooksRequested := False;
@@ -7003,7 +7009,7 @@ begin
     begin
       FLastGenreCode := GenreData^.GenreCode;
       Assert(Assigned(tvGenres.GetFirstSelected()));
-      FLastGenreIsContainer := (tvGenres.GetFirstSelected^.ChildCount > 0);
+      FLastGenreIsContainer := GenreData^.HasSubgenres or (tvGenres.GetFirstSelected^.ChildCount > 0);
       FLastGenreIsTopLevelContainer :=
         (GenreData^.ParentCode = '0') and FLastGenreIsContainer;
       FRootGenreBooksRequested := False;
@@ -7422,14 +7428,13 @@ begin
 
     if FLastGenreCode <> Data^.GenreCode then
     begin
-      lblGenreTitle.Caption := Data^.GenreAlias;
       FLastGenreCode := Data^.GenreCode;
-      FLastGenreIsContainer := (Node^.ChildCount > 0);
-      FLastGenreIsTopLevelContainer :=
-        (Data^.ParentCode = '0') and FLastGenreIsContainer;
       FRootGenreBooksRequested := False;
       FLastGenreBookID.Clear;
     end;
+    lblGenreTitle.Caption := Data^.GenreAlias;
+    FLastGenreIsContainer := Data^.HasSubgenres or (Node^.ChildCount > 0);
+    FLastGenreIsTopLevelContainer := (Data^.ParentCode = '0') and FLastGenreIsContainer;
 
     // A root genre can represent hundreds of thousands of books. Selecting it
     // is therefore navigation-only: do not expand it and do not build the
@@ -8998,7 +9003,7 @@ begin
     FLoadedBookViews := FLoadedBookViews -
       [AuthorsView, SeriesView, GenresView, PublisherSeriesView, FavoritesView, SearchView];
     FPublisherListLoaded := False;
-    FStaleSelectors := FStaleSelectors + [AuthorsView, SeriesView];
+    FStaleSelectors := FStaleSelectors + [AuthorsView, SeriesView, GenresView];
     if RefreshCurrent and Assigned(FCollection) and not FInvisible then
     begin
       Screen.Cursor := crHourGlass;
@@ -9236,6 +9241,7 @@ begin
     Settings.ShowLocalOnly := not Settings.ShowLocalOnly;
 
     FCollection.SetShowLocalOnly(Settings.ShowLocalOnly);
+    Include(FStaleSelectors, GenresView);
 
     FillAuthorTree(tvAuthors, AuthorSelectorIterator, FLastAuthorID);
     FillSeriesTree(tvSeries, FCollection.GetSeriesIterator(smFullFilter), FLastSeriesID);
@@ -9500,7 +9506,9 @@ begin
         if FLastSeriesStr <> '' then LocateSeries(FLastSeriesStr);
         if (tvSeries.GetFirstSelected = nil) and Assigned(tvSeries.FocusedNode) then
           tvSeries.Selected[tvSeries.FocusedNode] := True;
-      end;
+      end
+      else if View = GenresView then
+        FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
       Exclude(FStaleSelectors, View);
     finally FInvisible := False; end;
   end;

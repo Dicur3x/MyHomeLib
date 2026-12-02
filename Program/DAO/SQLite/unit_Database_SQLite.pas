@@ -1947,6 +1947,7 @@ begin
   begin
     GenreCode := FGenres.FieldAsString(0);
     FCollection.GetGenre(GenreCode, GenreData);
+    if FGenres.ColCount > 1 then GenreData.HasSubgenres := FGenres.FieldAsInt(1) <> 0;
     FGenres.Next;
   end;
 end;
@@ -1962,14 +1963,33 @@ end;
 
 procedure TBookCollection_SQLite.TGenreIteratorImpl.PrepareData(const Mode: TGenreIteratorMode; const FilterValue: PFilterValue);
 var
-  SQLRows: String;
-  SQLCount: String;
+  SQLRows, SQLCount, VisibleGenresSQL, BookJoin, Visibility: string;
 begin
   case Mode of
     gmAll:
     begin
       SQLRows := 'SELECT GenreCode FROM Genres ORDER BY (GenreCode = ''' + UNKNOWN_GENRE_CODE + '''), GenreCode';
       SQLCount := 'SELECT COUNT(*) FROM Genres';
+    end;
+
+    gmInUse:
+    begin
+      BookJoin := '';
+      Visibility := '';
+      if FCollection.GetHideDeleted or FCollection.GetShowLocalOnly then
+        BookJoin := ' JOIN Books b ON b.BookID = gl.BookID';
+      if FCollection.GetHideDeleted then Visibility := Visibility + ' AND b.IsDeleted = 0';
+      if FCollection.GetShowLocalOnly then Visibility := Visibility + ' AND b.IsLocal = 1';
+      // Look up one visible book per genre and keep ancestors as navigation.
+      VisibleGenresSQL := 'WITH RECURSIVE visible(GenreCode) AS (' +
+        'SELECT g.GenreCode FROM Genres g WHERE EXISTS (SELECT 1 FROM Genre_List gl' +
+        BookJoin + ' WHERE gl.GenreCode = g.GenreCode' + Visibility + ') ' +
+        'UNION SELECT g.ParentCode FROM Genres g JOIN visible v ON v.GenreCode = g.GenreCode ' +
+        'WHERE g.ParentCode <> ''0'') ';
+      SQLRows := VisibleGenresSQL + 'SELECT v.GenreCode, EXISTS (SELECT 1 FROM Genres child ' +
+        'WHERE child.ParentCode = v.GenreCode) FROM visible v ORDER BY (v.GenreCode = ' +
+        QuotedStr(UNKNOWN_GENRE_CODE) + '), v.GenreCode';
+      SQLCount := VisibleGenresSQL + 'SELECT COUNT(*) FROM visible';
     end;
 
     gmByBook:

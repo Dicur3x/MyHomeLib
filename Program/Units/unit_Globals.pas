@@ -59,7 +59,8 @@ type
 
   TGenreIteratorMode = (
     gmAll,
-    gmByBook
+    gmByBook,
+    gmInUse
   );
 
   TSeriesIteratorMode = (
@@ -171,6 +172,7 @@ type
     ParentCode: string;
     FB2GenreCode: string;
     GenreAlias: string;
+    HasSubgenres: Boolean;
 
     procedure Clear;
   end;
@@ -1124,6 +1126,7 @@ begin
   ParentCode := '';
   FB2GenreCode := '';
   GenreAlias := '';
+  HasSubgenres := False;
 end;
 
 { TGenresHelper }

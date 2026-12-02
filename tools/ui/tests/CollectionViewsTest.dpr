@@ -6158,9 +6158,16 @@ begin
   RequestRootGenreBooks;
   Require(frmMain.cbLangSelectG.Text = 'ru', 'Root Show lost the deferred saved language');
   ExpectTitles(frmMain.tvBooksG, ['Genre ru']);
-  FillGenresTree(frmMain.tvGenres, Collection.GetGenreIterator(gmAll), False, UNKNOWN_GENRE_CODE);
+  FillGenresTree(frmMain.tvGenres, Collection.GetGenreIterator(gmInUse), False, UNKNOWN_GENRE_CODE);
   Genre := frmMain.tvGenres.GetNodeData(frmMain.tvGenres.GetFirstSelected);
   Require(Assigned(Genre) and (Genre.GenreCode = UNKNOWN_GENRE_CODE), 'Explicit Unsorted selection was lost');
+  // The selector publishes changes through its native 250 ms change timer.
+  var Started: UInt64 := GetTickCount64;
+  repeat
+    Application.ProcessMessages;
+    if frmMain.tvBooksG.GetFirst <> nil then Break;
+    Sleep(10);
+  until GetTickCount64 - Started >= 2000;
   ExpectTitles(frmMain.tvBooksG, ['Unknown']);
   Filter.ValueInt := UnknownBook;
   FillGenresTree(frmMain.tvGenres, Collection.GetGenreIterator(gmByBook, @Filter));
@@ -6169,25 +6176,39 @@ begin
   Writeln('PASS Unsorted is last, first genre is default, explicit selection and fallback work');
 end;
 
-procedure TestSourceGenrePreservation(const Expected: TGenreData);
+procedure TestSourceGenrePreservation(const Collection: IBookCollection; const Expected: TGenreData);
 var
   Node: PVirtualNode;
-  Genre: PGenreData;
+  Genre, Parent: PGenreData;
+  Item: TGenreData;
+  FullList: IGenreIterator;
+  Found, UnusedFound: Boolean;
 begin
+  Found := False;
   Node := frmMain.tvGenres.GetFirst;
   while Assigned(Node) do
   begin
     Genre := frmMain.tvGenres.GetNodeData(Node);
+    Require(Genre.GenreAlias <> 'Unused source genre', 'Empty genre was shown in catalog navigation');
+    Require(Genre.GenreAlias <> 'Unused source category', 'Empty category was shown in catalog navigation');
     if Genre.GenreCode = Expected.GenreCode then
     begin
       Require((Genre.GenreAlias = Expected.GenreAlias) and
         (Genre.ParentCode = Expected.ParentCode), 'Locale update changed imported genre metadata');
-      Writeln('PASS imported source genre survives locale synchronization');
-      Exit;
+      Parent := frmMain.tvGenres.GetNodeData(Node.Parent);
+      Require(Assigned(Parent) and (Parent.GenreCode = Expected.ParentCode),
+        'Category with real books lost its parent');
+      Found := True;
     end;
     Node := frmMain.tvGenres.GetNext(Node);
   end;
-  raise Exception.Create('Locale synchronization removed an imported genre');
+  Require(Found, 'Locale synchronization removed an imported genre');
+  UnusedFound := False;
+  FullList := Collection.GetGenreIterator(gmAll);
+  while FullList.Next(Item) do
+    if Item.GenreAlias = 'Unused source genre' then UnusedFound := True;
+  Require(UnusedFound, 'Full pickers lost unused genres');
+  Writeln('PASS imported source genre survives locale synchronization with ancestors, empty genres remain available in full pickers');
 end;
 
 function PublisherView: TPublisherSeriesView;
@@ -6959,6 +6980,8 @@ begin
       if ParamStr(1) = 'source-genres' then
       begin
         ImportedGenre := One.EnsureGenre('popadancy', 'Imported genre', 'Imported category');
+        One.EnsureGenre('unused_test_subject', 'Unused source genre', 'Unused source category');
+        One.SetBookGenres(FirstBook, TBookGenres.Create(ImportedGenre), False);
         One.SetProperty(PROP_GENRE_FILE, 'genres_fb2_uk.glst');
       end;
       if ParamStr(1)='review-preview-http' then
@@ -7460,10 +7483,10 @@ begin
         TestOnlinePlain(Online, DirectBookID)
       else if ParamStr(1) = 'source-genres' then
       begin
-        TestSourceGenrePreservation(ImportedGenre);
+        TestSourceGenrePreservation(One, ImportedGenre);
         ChangeCollection(TwoID);
         ChangeCollection(OneID);
-        TestSourceGenrePreservation(ImportedGenre);
+        TestSourceGenrePreservation(One, ImportedGenre);
       end
       else
       begin
