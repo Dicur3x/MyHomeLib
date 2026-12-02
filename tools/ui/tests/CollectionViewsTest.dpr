@@ -2802,9 +2802,13 @@ end;
 
 procedure ChangeCollection(ID: Integer); forward;
 procedure ShowPage(Index: Integer); forward;
+function PublisherView: TPublisherSeriesView; forward;
 
 procedure TestSelectorCounts(const Collection: IBookCollection; OtherID: Integer);
 var Hit: TVTHeaderHitInfo;
+  LargeSeries, SmallSeries: TBookSeries;
+  RootGenre, ChildGenre, OtherGenre: TGenreData;
+  Node, RootNode, ChildNode: PVirtualNode;
 
   function FindCount(Tree: TVirtualStringTree; const Name: string): string;
   var Node: PVirtualNode;
@@ -2844,11 +2848,29 @@ var Hit: TVTHeaderHitInfo;
 
 begin
   RequireIsolatedRegression;
+  LargeSeries := nil;
+  SmallSeries := nil;
+  TSeriesHelper.Add(LargeSeries, 0, 'A Large imprint', 1, False);
+  TSeriesHelper.Add(SmallSeries, 0, 'A Small imprint', 1, False);
+  ChildGenre := Collection.EnsureGenre('fixture_count_a', 'Count child A', 'Count root');
+  OtherGenre := Collection.EnsureGenre('fixture_count_b', 'Count child B', 'Count root');
+  RootGenre := Collection.EnsureGenre('fixture_count_c', 'Count child C', 'Count smaller root');
   for var I:=1 to 12 do
-    AddBook(Collection,'Count large '+IntToStr(I),'A Large','ru','A Large shelf','prose_contemporary');
+  begin
+    var ID := AddBook(Collection,'Count large '+IntToStr(I),'A Large','ru','A Large shelf','');
+    Collection.SetBookPublisherSeries(CreateBookKey(ID, Collection.CollectionID), LargeSeries);
+    if I = 1 then Collection.SetBookGenres(ID, TBookGenres.Create(ChildGenre, OtherGenre), True)
+    else Collection.SetBookGenres(ID, TBookGenres.Create(ChildGenre), True);
+  end;
   for var I:=1 to 2 do
-    AddBook(Collection,'Count small '+IntToStr(I),'A Small','ru','A Small shelf','prose_contemporary');
-  AddBook(Collection,'Count deleted','A Large','ru','A Large shelf','prose_contemporary',True);
+  begin
+    var ID := AddBook(Collection,'Count small '+IntToStr(I),'A Small','ru','A Small shelf','');
+    Collection.SetBookPublisherSeries(CreateBookKey(ID, Collection.CollectionID), SmallSeries);
+    Collection.SetBookGenres(ID, TBookGenres.Create(RootGenre), True);
+  end;
+  var DeletedID := AddBook(Collection,'Count deleted','A Large','ru','A Large shelf','',True);
+  Collection.SetBookPublisherSeries(CreateBookKey(DeletedID, Collection.CollectionID), LargeSeries);
+  Collection.SetBookGenres(DeletedID, TBookGenres.Create(OtherGenre), True);
 
   ChangeCollection(OtherID);
   ChangeCollection(Collection.CollectionID);
@@ -2861,13 +2883,68 @@ begin
   Require((FindCount(frmMain.tvSeries,'A Large shelf')='12') and
     (FindCount(frmMain.tvSeries,'A Small shelf')='2'),'Series counts include a hidden book or omit an available book');
   CheckSort(frmMain.tvSeries,'A Large shelf');
+  var Publisher := PublisherView;
+  frmMain.pgControl.ActivePage := Publisher.Tab;
+  frmMain.pgControlChange(nil);
+  Require((FindCount(Publisher.SeriesTree,'A Large imprint')='12') and
+    (FindCount(Publisher.SeriesTree,'A Small imprint')='2'),'Publisher series ignored visible book filters');
+  CheckSort(Publisher.SeriesTree,'A Large imprint');
+
+  ShowPage(PAGE_GENRES);
+  var Genres := frmMain.tvGenres;
+  Require((Genres.Header.Columns.Count=2) and (Genres.Header.Columns[1].Text='Книг'),
+    'Genres have no book count column');
+  RootNode := nil;
+  ChildNode := nil;
+  Node := Genres.GetFirst;
+  while Assigned(Node) do
+  begin
+    var Data: PGenreData := Genres.GetNodeData(Node);
+    if Data^.GenreCode = ChildGenre.ParentCode then RootNode := Node;
+    if Data^.GenreCode = ChildGenre.GenreCode then ChildNode := Node;
+    Node := Genres.GetNext(Node);
+  end;
+  Require(Assigned(RootNode) and Assigned(ChildNode) and (ChildNode.Parent=RootNode),
+    'The genre hierarchy is missing');
+  Hit.Column := 1;
+  Hit.Button := mbLeft;
+  Genres.OnHeaderClick(Genres.Header, Hit);
+  var Started := GetTickCount64;
+  while Genres.Text[RootNode,1]='…' do
+  begin
+    Application.ProcessMessages;
+    Require(GetTickCount64-Started<5000, 'Genre count did not finish');
+    Sleep(10);
+  end;
+  Require((Genres.Text[RootNode,1]='12') and (Genres.Text[ChildNode,1]='12') and
+    (FindCount(Genres,'Count child B')='1'), 'Genre branch count duplicated a book or included a deleted record');
+  Require((Genres.GetFirst=RootNode) and (ChildNode.Parent=RootNode) and
+    (Genres.GetFirstChild(RootNode)=ChildNode),'Genre sort did not order counts within the hierarchy');
+  Genres.OnHeaderClick(Genres.Header,Hit);
+  Require((Genres.Header.SortDirection=sdAscending) and
+    (Genres.GetFirstChild(RootNode)<>ChildNode),'Genre ascending sort did not reorder sibling genres');
+
+  ShowPage(PAGE_SERIES);
   frmMain.HideDeletedBooksExecute(nil);
   Require((FindCount(frmMain.tvSeries,'A Large shelf')='13') and
     (frmMain.tvSeries.Header.SortDirection=sdAscending),'Series count or sort was lost when showing deleted books');
   ShowPage(PAGE_AUTHORS);
   Require((FindCount(frmMain.tvAuthors,'A Large')='13') and
     (frmMain.tvAuthors.Header.SortDirection=sdAscending),'Inactive author count or sort was lost when showing deleted books');
-  Writeln('PASS author and series book counts sort numerically and follow the catalog visibility setting');
+  frmMain.pgControl.ActivePage := Publisher.Tab;
+  frmMain.pgControlChange(nil);
+  Require((FindCount(Publisher.SeriesTree,'A Large imprint')='13') and
+    (Publisher.SeriesTree.Header.SortDirection=sdAscending),'Publisher series lost its counts or sort when showing deleted books');
+  ShowPage(PAGE_GENRES);
+  Started := GetTickCount64;
+  while FindCount(Genres,'Count child B')='…' do
+  begin
+    Application.ProcessMessages;
+    Require(GetTickCount64-Started<5000, 'Refreshed genre count did not finish');
+    Sleep(10);
+  end;
+  Require(FindCount(Genres,'Count child B')='2','Genre count did not update after showing deleted books');
+  Writeln('PASS selector counts sort numerically, retain hierarchy and follow catalog visibility');
 end;
 
 procedure TestCatalogMetadataEditor(const Collection: IBookCollection; BookID: Integer);

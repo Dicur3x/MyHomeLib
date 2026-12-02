@@ -151,7 +151,7 @@ object frmEditBookInfo: TfrmEditBookInfo
         Width = 165
       end>
       ColumnClick = False
-      GridLines = True
+      GridLines = False
       HideSelection = False
       ReadOnly = True
       RowSelect = True
@@ -385,7 +385,7 @@ object frmEditBookInfo: TfrmEditBookInfo
         DefaultColWidth = 485
         FixedCols = 0
         RowCount = 2
-        Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goEditing, goTabs]
+        Options = [goEditing, goTabs]
         TabOrder = 0
         OnSetEditText = SeriesEditText
       end
@@ -409,7 +409,7 @@ object frmEditBookInfo: TfrmEditBookInfo
         DefaultColWidth = 485
         FixedCols = 0
         RowCount = 2
-        Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goEditing, goTabs]
+        Options = [goEditing, goTabs]
         TabOrder = 0
         OnSetEditText = SeriesEditText
       end

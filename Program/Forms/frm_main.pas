@@ -565,6 +565,10 @@ type
     procedure tvBooksTreeHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
     procedure SelectorHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
     procedure ConfigureSelectorHeader(Tree: TVirtualStringTree; const NameCaption: string);
+    procedure SelectorHeaderQueryElements(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
+      var Elements: THeaderPaintElements);
+    procedure SelectorHeaderDraw(Sender: TVTHeader; var PaintInfo: THeaderPaintInfo;
+      const Elements: THeaderPaintElements);
     procedure tvBooksTreeMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure tvBooksTreeKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure tvBooksTreeChange(Sender: TBaseVirtualTree; Node: PVirtualNode);
@@ -829,6 +833,9 @@ type
     FBookListLoading, FBookListCancelled: Boolean;
     FBookListLastPump, FCacheMenuUpdated: UInt64;
     FStaleSelectors: set of TView;
+    FGenreCountsWorker: TGenreCountsLoader;
+    FGenreCountsTimer: TTimer;
+    FGenreCountsReady, FGenreCountsIncludeNested: Boolean;
     FLastPublisherSeriesID: Integer;
     FLastPublisherBookID: TBookKey;
     FPendingPublisherBookID: Integer;
@@ -1291,7 +1298,11 @@ type
 
     function AuthorBookFilter: TFilterValue;
     function SeriesBookFilter: TFilterValue;
-    function GenreBookFilter: TFilterValue;
+    function IncludeNestedGenreBooks: Boolean;
+    procedure ReloadGenreSelector;
+    procedure StartGenreCounts;
+    procedure StopGenreCounts;
+    procedure GenreCountsTimer(Sender: TObject);
     procedure FillCurrentGenreBooks;
     function ChooseGroupExportDestination(ForcePrompt: Boolean): Boolean;
 
@@ -2433,6 +2444,9 @@ begin
     end
     else FillSeriesTree(FPublisher.SeriesTree,
       FCollection.GetPublisherSeriesIterator(Trim(FPublisher.Search.Text)), FLastPublisherSeriesID);
+    if FPublisher.SeriesTree.Header.SortColumn >= 0 then
+      FPublisher.SeriesTree.SortTree(FPublisher.SeriesTree.Header.SortColumn,
+        FPublisher.SeriesTree.Header.SortDirection);
     FPublisherListLoaded := True;
     Exclude(FLoadedBookViews, PublisherSeriesView);
   finally
@@ -2722,6 +2736,8 @@ begin
   for I:=Low(FBookReviews) to High(FBookReviews) do
     if Assigned(FBookReviews[I]) then FBookReviews[I].Cancel;
   FStaleSelectors := [];
+  StopGenreCounts;
+  FGenreCountsReady := False;
   FBookListCancelled := False;
   if Assigned(FOPDSForm) then FOPDSForm.StopServer;
   FCursor := Screen.Cursor;
@@ -3104,7 +3120,7 @@ begin
      if tvSeries.GetFirst = nil then tvAuthorsChange(tvSeries, nil);
 
 
-    FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+    ReloadGenreSelector;
     FillGroupsList(tvGroups, FSystemData.GetGroupIterator, FLastGroupID);
     CreateGroupsMenu;
 
@@ -3257,7 +3273,7 @@ begin
     try
     if GenresView in FStaleSelectors then
     begin
-      FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+      ReloadGenreSelector;
       Exclude(FStaleSelectors, GenresView);
     end;
     genreCode := Link;
@@ -4533,11 +4549,14 @@ begin
   ConfigureSelectorHeader(tvAuthors, 'Автор');
   ConfigureSelectorHeader(tvSeries, 'Серия');
   FController.ConnectGenresTree(tvGenres);
+  ConfigureSelectorHeader(tvGenres, 'Жанр');
+  tvGenres.TreeOptions.AutoOptions := tvGenres.TreeOptions.AutoOptions - [toAutoSort];
   FController.ConnectGroupsTree(tvGroups);
 
   FController.ConnectBooksTree(tvBooksA);
   FController.ConnectBooksTree(tvBooksS);
   FController.ConnectSeriesTree(FPublisher.SeriesTree);
+  ConfigureSelectorHeader(FPublisher.SeriesTree, 'Книжная серия');
   FController.ConnectBooksTree(FPublisher.Books);
   FController.ConnectBooksTree(FPublishers.Books);
   FController.ConnectBooksTree(tvBooksG);
@@ -7023,6 +7042,8 @@ end;
 procedure TfrmMain.FormDestroy(Sender: TObject);
 var I: Integer; Message: TMsg;
 begin
+  StopGenreCounts;
+  FreeAndNil(FGenreCountsTimer);
   FreeAndNil(FLiveFolderTimer);
   FreeAndNil(FLiveFolders);
   FreeAndNil(FTransferCleanupTimer);
@@ -7369,8 +7390,28 @@ begin
   Tree.Header.AutoSizeIndex := 0;
   Tree.Header.SortColumn := NoColumn;
   Tree.Header.Options := Tree.Header.Options +
-    [hoAutoResize, hoVisible, hoHotTrack, hoShowSortGlyphs] - [hoDrag];
+    [hoAutoResize, hoVisible, hoHotTrack, hoShowSortGlyphs, hoOwnerDraw] - [hoDrag];
+  Tree.OnHeaderDrawQueryElements := SelectorHeaderQueryElements;
+  Tree.OnAdvancedHeaderDraw := SelectorHeaderDraw;
   Tree.OnHeaderClick := SelectorHeaderClick;
+end;
+
+procedure TfrmMain.SelectorHeaderQueryElements(Sender: TVTHeader;
+  var PaintInfo: THeaderPaintInfo; var Elements: THeaderPaintElements);
+begin
+  if not Assigned(PaintInfo.Column) and (MHLThemeDark or MHLThemeCustomized) then
+    Include(Elements, hpeBackground);
+end;
+
+procedure TfrmMain.SelectorHeaderDraw(Sender: TVTHeader;
+  var PaintInfo: THeaderPaintInfo; const Elements: THeaderPaintElements);
+begin
+  if hpeBackground in Elements then
+  begin
+    PaintInfo.TargetCanvas.Brush.Color := MHLThemeBackground;
+    PaintInfo.TargetCanvas.Brush.Style := bsSolid;
+    PaintInfo.TargetCanvas.FillRect(PaintInfo.PaintRectangle);
+  end;
 end;
 
 procedure TfrmMain.SelectorHeaderClick(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
@@ -7388,6 +7429,11 @@ begin
     Sender.SortColumn := HitInfo.Column;
     if HitInfo.Column = 1 then Sender.SortDirection := sdDescending
     else Sender.SortDirection := sdAscending;
+  end;
+  if (Tree = tvGenres) and (Sender.SortColumn = 1) and not FGenreCountsReady then
+  begin
+    StartGenreCounts;
+    Exit;
   end;
   SortVisibleTree(Tree, Sender.SortColumn, Sender.SortDirection);
   if FBookListCancelled then Sender.SortColumn := NoColumn;
@@ -9701,7 +9747,7 @@ begin
           tvSeries.Selected[tvSeries.FocusedNode] := True;
       end
       else if View = GenresView then
-        FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+        ReloadGenreSelector;
       Exclude(FStaleSelectors, View);
     finally FInvisible := False; end;
   end;
@@ -9763,6 +9809,7 @@ begin
       begin
         Tree := tvBooksG;
         LangSelector := cbLangSelectG;
+        StartGenreCounts;
         if not AlreadyLoaded then
           tvGenresChange(tvGenres, tvGenres.GetFirstSelected);
       end;
@@ -15921,15 +15968,75 @@ begin
   Result.ValueInt := FLastSeriesID;
 end;
 
-function TfrmMain.GenreBookFilter: TFilterValue;
+function TfrmMain.IncludeNestedGenreBooks: Boolean;
 begin
-  Assert(Assigned(FCollection));
-  if FLastGenreIsTopLevelContainer or
-    isFB2Collection(FCollection.CollectionCode) or
-    (not Settings.ShowSubGenreBooks) then
-    Result.ValueString := FLastGenreCode
-  else
-    Result.ValueString := FLastGenreCode + IfThen(FLastGenreIsContainer, '.', '');
+  Result := Settings.ShowSubGenreBooks and not isFB2Collection(FCollection.CollectionCode);
+end;
+
+procedure TfrmMain.StopGenreCounts;
+begin
+  if Assigned(FGenreCountsTimer) then FGenreCountsTimer.Enabled := False;
+  FreeAndNil(FGenreCountsWorker);
+end;
+
+procedure TfrmMain.ReloadGenreSelector;
+begin
+  StopGenreCounts;
+  FGenreCountsReady := False;
+  FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+  if tvGenres.Header.SortColumn = 0 then
+    tvGenres.SortTree(0, tvGenres.Header.SortDirection);
+end;
+
+procedure TfrmMain.StartGenreCounts;
+begin
+  if not Assigned(FCollection) or (tvGenres.RootNodeCount = 0) then Exit;
+  if FGenreCountsReady and (FGenreCountsIncludeNested = IncludeNestedGenreBooks) then Exit;
+  if Assigned(FGenreCountsWorker) then
+  begin
+    if FGenreCountsWorker.IncludeNested = IncludeNestedGenreBooks then Exit;
+    StopGenreCounts;
+  end;
+  FGenreCountsReady := False;
+  if not Assigned(FGenreCountsTimer) then
+  begin
+    FGenreCountsTimer := TTimer.Create(Self);
+    FGenreCountsTimer.Enabled := False;
+    FGenreCountsTimer.Interval := 100;
+    FGenreCountsTimer.OnTimer := GenreCountsTimer;
+  end;
+  FGenreCountsWorker := TGenreCountsLoader.Create(
+    FSystemData.GetCollectionInfo(FCollection.CollectionID).DBFileName, Settings.TempPath,
+    FCollection.GetHideDeleted, FCollection.GetShowLocalOnly, IncludeNestedGenreBooks);
+  FGenreCountsWorker.Start;
+  FGenreCountsTimer.Enabled := True;
+end;
+
+procedure TfrmMain.GenreCountsTimer(Sender: TObject);
+var
+  Node: PVirtualNode;
+  Data: PGenreData;
+begin
+  if FInvisible or FFormBusy or FBookListLoading or not FGenreCountsWorker.Finished then Exit;
+  try
+    if GenresView in FStaleSelectors then Exit;
+    if FGenreCountsWorker.IncludeNested <> IncludeNestedGenreBooks then Exit;
+    FGenreCountsIncludeNested := FGenreCountsWorker.IncludeNested;
+    FGenreCountsReady := not Assigned(FGenreCountsWorker.FatalException);
+    Node := tvGenres.GetFirst;
+    while Assigned(Node) do
+    begin
+      Data := tvGenres.GetNodeData(Node);
+      if FGenreCountsReady then Data^.BookCount := FGenreCountsWorker.FindCount(Data^.GenreCode)
+      else Data^.BookCount := -2;
+      Node := tvGenres.GetNext(Node);
+    end;
+    if FGenreCountsReady and (tvGenres.Header.SortColumn = 1) then
+      tvGenres.SortTree(1, tvGenres.Header.SortDirection);
+    tvGenres.Invalidate;
+  finally
+    StopGenreCounts;
+  end;
 end;
 
 procedure TfrmMain.FillCurrentGenreBooks;
@@ -15948,8 +16055,8 @@ begin
     Exit;
   end;
 
-  FilterValue := GenreBookFilter;
-  if FLastGenreIsTopLevelContainer then
+  FilterValue.ValueString := FLastGenreCode;
+  if FLastGenreIsTopLevelContainer or (FLastGenreIsContainer and IncludeNestedGenreBooks) then
     Mode := bmByGenreRecursive
   else
     Mode := bmByGenre;

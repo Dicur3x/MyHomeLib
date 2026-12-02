@@ -226,7 +226,7 @@ begin
   tsReview.Caption := 'Отзывы';
   lvFileInfo.ShowColumnHeaders := False;
   lvInfo.ShowColumnHeaders := False;
-  lvInfo.StyleElements := []; lvFileInfo.StyleElements := [];
+  lvInfo.StyleElements := [seBorder]; lvFileInfo.StyleElements := [seBorder];
   if MHLThemeDark then
   begin ApplyMHLControlTheme(lvInfo); ApplyMHLControlTheme(lvFileInfo); end;
   FInfoNotify := tsInfo.WindowProc; tsInfo.WindowProc := InfoNotify;

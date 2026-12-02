@@ -369,7 +369,7 @@ function requiredPasses(executable, mode) {
     'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
     'PASS local INPX wizard finds nested archives and imports version.inf'];
   if (mode==='export-progress-colors') return ['PASS export progress draws readable theme text'];
-  if (mode==='selector-counts') return ['PASS author and series book counts sort numerically'];
+  if (mode==='selector-counts') return ['PASS selector counts sort numerically, retain hierarchy and follow catalog visibility'];
   if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data', 'PASS FB2 metadata copy writes edited fields', 'PASS in-place FB2 writes the original file', 'PASS in-place ZIP metadata keeps the neighboring entry', 'PASS in-place solid 7z keeps the neighboring entry', 'PASS EPUB metadata copy preserves the identifier', 'PASS in-place EPUB keeps the resources in the original file'];
   if (mode==='catalogue-placement-shutdown') return ['PASS maximized catalogue placement survives actual shutdown order'];
   if (mode === 'reading-progress-column') return ['PASS reading progress from catalogue and group sorts numerically and restores optional column', ...[96,144,192].map(dpi => `PASS compact reading progress fits 100% and reloads at DPI ${dpi}`)];

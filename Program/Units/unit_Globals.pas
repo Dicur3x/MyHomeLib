@@ -177,6 +177,7 @@ type
     GenreAlias: string;
     HasSubgenres: Boolean;
     Origin: TGenreOrigin;
+    BookCount: Int64;
 
     procedure Clear;
   end;
@@ -1127,6 +1128,7 @@ end;
 
 procedure TGenreData.Clear;
 begin
+  BookCount := 0;
   GenreCode := UNKNOWN_GENRE_CODE;
   ParentCode := '';
   FB2GenreCode := '';

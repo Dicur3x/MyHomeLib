@@ -67,6 +67,7 @@ type
     procedure AuthorsCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
     procedure SeriesCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
 
+    procedure GenresCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
     procedure GenresGetText(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex; TextType: TVSTTextType; var CellText: string);
 
     procedure GroupsGetText(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex; TextType: TVSTTextType; var CellText: string);
@@ -210,6 +211,7 @@ begin
   Assert(Assigned(tree));
   tree.OnGetNodeDataSize := GetNodeDataSize<TGenreData>;
   tree.OnGetText := GenresGetText;
+  tree.OnCompareNodes := GenresCompare;
   tree.OnFreeNode := FreeNodeData<TGenreData>;
 end;
 
@@ -331,7 +333,26 @@ begin
   Data := Sender.GetNodeData(Node);
   Assert(Assigned(Data));
 
-  CellText := Data^.GenreAlias;
+  if Column <> 1 then CellText := Data^.GenreAlias
+  else if Data^.BookCount = -1 then CellText := '…'
+  else if Data^.BookCount < 0 then CellText := '—'
+  else CellText := IntToStr(Data^.BookCount);
+end;
+
+procedure TTreeController.GenresCompare(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode;
+  Column: TColumnIndex; var Result: Integer);
+var A, B: PGenreData;
+begin
+  if SortCancelled(Sender) then
+  begin
+    Result := 0;
+    Exit;
+  end;
+  A := Sender.GetNodeData(Node1);
+  B := Sender.GetNodeData(Node2);
+  Result := 0;
+  if Column = 1 then Result := Ord(A^.BookCount > B^.BookCount) - Ord(A^.BookCount < B^.BookCount);
+  if Result = 0 then Result := AnsiCompareText(A^.GenreAlias,B^.GenreAlias);
 end;
 
 procedure TTreeController.GroupsGetText(Sender: TBaseVirtualTree; Node: PVirtualNode; Column: TColumnIndex; TextType: TVSTTextType; var CellText: string);

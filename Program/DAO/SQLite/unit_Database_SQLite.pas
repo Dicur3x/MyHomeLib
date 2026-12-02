@@ -1181,18 +1181,9 @@ var
   procedure SetParams(query: TSQLiteQuery; const Mode: TBookIteratorMode);
   begin
     case Mode of
-      bmByGenre:
-      begin
-        if isFB2Collection(FCollection.CollectionCode) or not Settings.ShowSubGenreBooks then
-          query.SetParam(':GenreCode', FilterValue^.ValueString)
-        else
-          query.SetParam(':GenreCode', FilterValue^.ValueString + '%');
-      end;
-
-      bmByGenreRecursive:
+      bmByGenre, bmByGenreRecursive:
       begin
         query.SetParam(':GenreCode', FilterValue^.ValueString);
-        query.SetParam(':SubGenreCode', FilterValue^.ValueString + '.%');
       end;
 
       bmByAuthor:
@@ -1231,18 +1222,17 @@ begin
     begin
       Assert(Assigned(FilterValue));
       SQLRows := 'SELECT DISTINCT b.BookID FROM Genre_List gl INNER JOIN Books b ON gl.BookID = b.BookID ';
-      if isFB2Collection(FCollection.CollectionCode) or not Settings.ShowSubGenreBooks then
-        AddToWhere(Where, 'gl.GenreCode = :GenreCode')
-      else
-        AddToWhere(Where, 'gl.GenreCode LIKE :GenreCode');
+      AddToWhere(Where, 'gl.GenreCode = :GenreCode');
     end;
 
     bmByGenreRecursive:
     begin
       Assert(Assigned(FilterValue));
       SQLRows := 'SELECT DISTINCT b.BookID FROM Genre_List gl INNER JOIN Books b ON gl.BookID = b.BookID ';
-      AddToWhere(Where,
-        '(gl.GenreCode = :GenreCode OR gl.GenreCode LIKE :SubGenreCode)');
+      AddToWhere(Where, 'gl.GenreCode IN (WITH RECURSIVE descendants(GenreCode) AS (' +
+        'SELECT GenreCode FROM Genres WHERE GenreCode = :GenreCode UNION ' +
+        'SELECT g.GenreCode FROM Genres g JOIN descendants d ON g.ParentCode = d.GenreCode) ' +
+        'SELECT GenreCode FROM descendants)');
     end;
 
     bmByAuthor:
@@ -1945,7 +1935,11 @@ begin
   begin
     GenreCode := FGenres.FieldAsString(0);
     FCollection.GetGenre(GenreCode, GenreData);
-    if FGenres.ColCount > 1 then GenreData.HasSubgenres := FGenres.FieldAsInt(1) <> 0;
+    if FGenres.ColCount > 1 then
+    begin
+      GenreData.HasSubgenres := FGenres.FieldAsInt(1) <> 0;
+      GenreData.BookCount := -1;
+    end;
     FGenres.Next;
   end;
 end;
@@ -2078,7 +2072,7 @@ end;
 procedure TBookCollection_SQLite.TSeriesIteratorImpl.PreparePublisherData(
   const FilterText, GenreCode: string);
 var
-  Where, BookWhere, Prefix, WithGenres: string;
+  Where, BookWhere, Prefix, WithGenres, VisibleLinks: string;
 
   procedure SetParams(Query: TSQLiteQuery);
   begin
@@ -2111,9 +2105,10 @@ begin
   end;
   // The outer relation lookup is indexed and stops on the first visible book.
   // Keep Books behind its primary key lookup even before SQLite ANALYZE runs.
-  AddToWhere(Where, 'EXISTS (SELECT 1 FROM PublisherSeries_List sl ' +
-    'WHERE sl.SeriesID = s.SeriesID AND EXISTS (' +
-    'SELECT 1 FROM Books b WHERE b.BookID = sl.BookID' + BookWhere + '))');
+  VisibleLinks := ' FROM PublisherSeries_List sl WHERE sl.SeriesID = s.SeriesID';
+  if BookWhere <> '' then
+    VisibleLinks := VisibleLinks + ' AND EXISTS (SELECT 1 FROM Books b WHERE b.BookID = sl.BookID' + BookWhere + ')';
+  AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
   if Prefix = ALPHA_FILTER_NON_ALPHA then
     AddToWhere(Where,
       '(SUBSTR(s.SearchSeriesTitle, 1, 1) NOT IN (' + LATIN_ALPHABET_SEPARATORS + ')) AND ' +
@@ -2125,7 +2120,8 @@ begin
     WithGenres + 'SELECT COUNT(*) FROM PublisherSeries s ' + Where);
   SetParams(FCount);
   FSeries := FCollection.FDatabase.NewQuery(
-    WithGenres + 'SELECT s.SeriesID, s.SeriesTitle FROM PublisherSeries s ' + Where +
+    WithGenres + 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks +
+    ') FROM PublisherSeries s ' + Where +
     ' ORDER BY s.SeriesTitle');
   SetParams(FSeries);
   FSeries.Open;

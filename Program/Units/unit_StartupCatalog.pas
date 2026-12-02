@@ -49,6 +49,22 @@ type
     property Error: string read FError;
   end;
 
+  TGenreCountsLoader = class(TThread)
+  private
+    FFileName, FTempDirectory: string;
+    FHideDeleted, FLocalOnly, FIncludeNested: Boolean;
+    FCounts: TDictionary<string, Int64>;
+    function Cancelled: Boolean;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const FileName, TempDirectory: string;
+      HideDeleted, LocalOnly, IncludeNested: Boolean);
+    destructor Destroy; override;
+    function FindCount(const GenreCode: string): Int64;
+    property IncludeNested: Boolean read FIncludeNested;
+  end;
+
   // One immutable capture can build both the initial list and its restored
   // language view. Iterators share the array but keep independent positions.
   TStartupBookRows = class
@@ -78,6 +94,82 @@ implementation
 
 uses System.Character, System.Variants, SQLiteWrap,
   unit_Consts, unit_SystemDatabase_SQLite;
+
+constructor TGenreCountsLoader.Create(const FileName, TempDirectory: string;
+  HideDeleted, LocalOnly, IncludeNested: Boolean);
+begin
+  inherited Create(True);
+  FFileName := FileName;
+  FTempDirectory := TempDirectory;
+  FHideDeleted := HideDeleted;
+  FLocalOnly := LocalOnly;
+  FIncludeNested := IncludeNested;
+  FCounts := TDictionary<string, Int64>.Create;
+end;
+
+destructor TGenreCountsLoader.Destroy;
+begin
+  Terminate;
+  inherited;
+  FCounts.Free;
+end;
+
+function TGenreCountsLoader.Cancelled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+function TGenreCountsLoader.FindCount(const GenreCode: string): Int64;
+begin
+  if not FCounts.TryGetValue(GenreCode, Result) then Result := 0;
+end;
+
+procedure TGenreCountsLoader.Execute;
+var Database: TSQLiteDatabase; Query: TSQLiteQuery;
+  ExpandCondition, Visibility, BookFilter: string;
+begin
+  ExpandCondition := '';
+  if not FIncludeNested then ExpandCondition := ' WHERE root.ParentCode = ''0''';
+  Visibility := '';
+  if FLocalOnly then
+  begin
+    BookFilter := ' AND b.IsLocal = 1';
+    if FHideDeleted then BookFilter := BookFilter + ' AND b.IsDeleted = 0';
+    Visibility := ' AND EXISTS (SELECT 1 FROM Books b WHERE b.BookID = gl.BookID' + BookFilter + ')';
+  end
+  else if FHideDeleted then
+    // Build the small set of excluded IDs once, avoiding a book lookup for every tag.
+    Visibility := ' AND gl.BookID NOT IN (SELECT BookID FROM Books WHERE IsDeleted <> 0)';
+  SQLiteCancelCallback := Cancelled;
+  try
+    if Cancelled then Exit;
+    Database := TSQLiteDatabase.CreateReadOnly(FFileName, FTempDirectory);
+    try
+      // Count distinct book rows once per branch, even when they have several tags.
+      Query := Database.NewQuery(
+        'SELECT root.GenreCode, (SELECT COUNT(DISTINCT gl.BookID) FROM Genre_List gl' +
+        ' WHERE gl.GenreCode IN (WITH RECURSIVE descendants(GenreCode) AS (' +
+        'SELECT root.GenreCode UNION ' +
+        'SELECT g.GenreCode FROM Genres g JOIN descendants d ON g.ParentCode = d.GenreCode' +
+        ExpandCondition + ') SELECT GenreCode FROM descendants)' +
+        Visibility + ') FROM Genres root');
+      try
+        Query.Open;
+        while not Query.Eof and not Cancelled do
+        begin
+          FCounts.Add(Query.FieldAsString(0), Query.FieldAsInt(1));
+          Query.Next;
+        end;
+      finally
+        Query.Free;
+      end;
+    finally
+      Database.Free;
+    end;
+  finally
+    SQLiteCancelCallback := nil;
+  end;
+end;
 
 constructor TRecordArrayIterator<T>.Create(const Rows: TArray<T>);
 begin inherited Create; FRows := Rows; end;
