@@ -1269,7 +1269,7 @@ begin
       FStatus.Caption:=Format('Для установки «%s» нужно скачать %s.',
         [ComponentTitle(I),ComponentDownloadSize(FComponents[I].Size)]);
       if FRequestedComponent=UPDATE_COMPONENTS[I].ID then
-        FStatus.Caption:=FRequestReason+sLineBreak+FStatus.Caption+sLineBreak+
+        FStatus.Caption:=FRequestReason+sLineBreak+sLineBreak+FStatus.Caption+sLineBreak+
           IfThen(FOperationComponent<>'','После установки продолжится выбранная операция.',
             IfThen(FReaderOnly,'После установки читалка перезапустится и откроет эту книгу.',
               'После установки программа перезапустится.'));
@@ -1294,7 +1294,7 @@ begin
       FStatus.Caption := FStatus.Caption + 'Обновлений нет. Установлена актуальная версия.'
     else FStatus.Caption := FStatus.Caption + 'Нажмите «Проверить всё», чтобы узнать о новой версии.';
     if FRequestedComponent=UPDATE_COMPONENTS[I].ID then
-      FStatus.Caption:=FRequestReason+sLineBreak+FStatus.Caption;
+      FStatus.Caption:=FRequestReason+sLineBreak+sLineBreak+FStatus.Caption;
     if (FRequestedComponent <> '') or (FComponents[I].ComponentError <> '') then
       FPrimary.Caption := 'Повторить проверку';
     if FComponents[I].CheckOnly then
@@ -1303,7 +1303,7 @@ begin
   if (FComponents[I].ComponentWarning<>'') and not string(FStatus.Caption).Contains(FComponents[I].ComponentWarning) then
     FStatus.Caption:=FStatus.Caption+sLineBreak+FComponents[I].ComponentWarning;
   if FComponentWaiting[I] then
-  begin FPrimary.Enabled:=False; FStatus.Caption:='Проверяется '+UPDATE_COMPONENTS[I].ID+'…'; end;
+  begin FPrimary.Enabled:=False; FStatus.Caption:='Проверяем модуль «'+UPDATE_COMPONENTS[I].Title+'»…'; end;
   UpdateSummary;
   finally
     try EndUIUpdate; finally Dec(FSelectionDepth); end;
@@ -1711,7 +1711,7 @@ begin
       if UPDATE_COMPONENTS[I].ID=ID then
       begin
         if Text<>'' then Text:=Text+sLineBreak;
-        Text:=Text+UPDATE_COMPONENTS[I].Title+' — ';
+        Text:=Text+'  •  '+UPDATE_COMPONENTS[I].Title+' — ';
         if FComponentWaiting[I] then Text:=Text+'проверяется…'
         else if FComponents[I].ComponentError<>'' then Text:=Text+FComponents[I].ComponentError
         else if FComponents[I].DownloadURL='' then Text:=Text+'пакет пока недоступен'
@@ -1760,7 +1760,7 @@ begin
     Purpose:=ComponentPurpose(ID);
     if (Purpose<>'') and not FRequestReason.Replace(#13,'').Contains(Purpose.Replace(#13,'')) then
     begin
-      if FRequestReason<>'' then FRequestReason:=FRequestReason+sLineBreak+Purpose
+      if FRequestReason<>'' then FRequestReason:=FRequestReason+sLineBreak+sLineBreak+Purpose
       else FRequestReason:=Purpose;
     end;
   end;

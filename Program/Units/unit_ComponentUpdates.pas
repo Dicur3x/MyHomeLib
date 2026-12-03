@@ -110,7 +110,7 @@ function FixedAlReaderRelease: TProgramRelease;
 
 function ParseComponentFeed(const JSON, ReleaseTag, AssetsJSON: string;
   out Releases: TComponentReleases; RequireAssets: Boolean = True; AllowPartial: Boolean = False;
-  PreferDocSharpBundle: Boolean = False): Boolean;
+  PreferDocSharpBundle: Boolean = False; const OnlyID: string = ''): Boolean;
 function ComponentDisplayVersion(const ID, Version: string): string;
 function ParseDjVuHistory(const News, WindowsFiles: string; var Info: TProgramRelease): Boolean;
 function ComponentInstalledVersion(const AppPath, ID: string): string;
@@ -159,6 +159,30 @@ begin
     'Один постоянный архив HomeLibre на GitHub, одинаковый для x86 и x64. '+
     'Контрольная сумма зафиксирована в программе. С каждым выпуском HomeLibre архив заново не публикуется.'+sLineBreak+
     'AlReader свободен для некоммерческого использования; условия автора сохранены в readme.txt.';
+  Result.Changelog:=Result.History;
+end;
+
+function FixedImageProcessingRelease: TProgramRelease;
+var Platform: string;
+begin
+  Result:=Default(TProgramRelease);
+  Result.ComponentID:='ImageProcessing'; Result.Tag:=ALREADER_FIXED_TAG; Result.ComponentVersion:='3.0.0.17';
+  Platform:=ProgramUpdatePlatform;
+  if Platform='Win64' then
+  begin
+    Result.Size:=14739;
+    Result.SHA256:='05723713d15ea44642134d44b3b045635f3560c8577329bcb3602a44adcedc51';
+  end
+  else
+  begin
+    Result.Size:=14829;
+    Result.SHA256:='74a0cf9b292ef0a2188f754bf97b84622d18c80883c9392cf578e0f2a4ff08be';
+  end;
+  Result.URL:='https://github.com/Dicur3x/MyHomeLib/releases/tag/'+Result.Tag;
+  Result.DownloadURL:='https://github.com/Dicur3x/MyHomeLib/releases/download/'+Result.Tag+
+    '/HomeLibRu-ImageProcessing-'+Result.ComponentVersion+'-'+Platform+'.zip';
+  Result.History:='Если список выпусков недоступен, HomeLibre может скачать опубликованный модуль обработки '+
+    'изображений и сверить его с контрольной суммой, сохранённой в программе.';
   Result.Changelog:=Result.History;
 end;
 
@@ -211,43 +235,48 @@ constructor EReaderComponentRequired.Create(const ID: string);
 begin inherited Create('Для чтения этой книги нужен компонент '+ID+'. '+ComponentPurpose(ID)); FComponentID:=ID; end;
 
 function ComponentPurpose(const ID: string): string;
+  function Bullets(const Items: array of string): string;
+  begin
+    Result:='';
+    for var Item in Items do
+      Result:=Result+sLineBreak+'  •  '+Item;
+    Result:=Result+sLineBreak+sLineBreak;
+  end;
 begin
-  if ID='HomeLibReader' then Exit('Без дополнительных модулей HomeLibre Reader открывает:'+sLineBreak+
-    'FB2, EPUB, FB3;'+sLineBreak+'DOCX, ODT;'+sLineBreak+
-    'TXT, RTF, HTML, MHTML и текст Markdown;'+sLineBreak+
-    'JPG, PNG, GIF, BMP и CBZ с такими изображениями.'+sLineBreak+sLineBreak+
+  if ID='HomeLibReader' then Exit('Без дополнительных модулей HomeLibre Reader открывает'+
+    Bullets(['FB2, EPUB и FB3','DOCX и ODT','TXT, RTF, HTML, MHTML и Markdown',
+      'JPG, PNG, GIF, BMP и CBZ с такими изображениями'])+
     'Это собственные обработчики HomeLibre Reader. Они обновляются вместе с читалкой.'+sLineBreak+
     'PDF, DjVu, старые DOC/PPT/XLS и другие дополнительные форматы используют отдельные модули. '+
     'Программа предложит нужный модуль при открытии. Подготовка очень больших FB2 и особых вариантов файлов тоже может потребовать модуль.'+sLineBreak+
     'Внешние библиотеки, например PDFium, DjVuLibre и DocSharp, обновляются отдельно в окне «Компоненты».');
-  if ID='BookProcessing' then Exit('HomeLibre Books — подготовка книг для чтения и преобразование в FB2 или EPUB.'+sLineBreak+
-    'Обрабатывает:'+sLineBreak+'FB2, EPUB;'+sLineBreak+'TXT, HTML, RTF, DOCX, ODT, FB3 и другие текстовые документы.'+sLineBreak+
+  if ID='BookProcessing' then Exit('HomeLibre Books готовит книги для чтения и преобразует их в FB2 или EPUB.'+
+    Bullets(['Электронные книги FB2, EPUB и FB3','Документы TXT, HTML, RTF, DOCX и ODT'])+
     'Для MOBI/AZW, CHM, LIT/LRF и других сложных форматов это общая часть обработки. '+
     'Если нужен отдельный декодер формата, программа предложит его дополнительно. '+
     'PDFium, DjVuLibre, DocSharp и декодеры Kindle в этот пакет не входят.');
-  if ID='ImageProcessing' then Exit('HomeLibre Images — обработка изображений книги:'+sLineBreak+
-    'сжатие иллюстраций и перевод в чёрно-белый вид;'+sLineBreak+
-    'оценка размера сохраняемой копии;'+sLineBreak+'подготовка и разделение сканированных разворотов.'+sLineBreak+
+  if ID='ImageProcessing' then Exit('HomeLibre Images обрабатывает иллюстрации и сканы.'+
+    Bullets(['Сжимает иллюстрации и переводит их в чёрно-белый вид','Оценивает размер сохраняемой копии',
+      'Разделяет сканированные развороты на страницы'])+
     'Модули чтения PDF, DjVu и XPS устанавливаются отдельно, только для соответствующей книги.');
   if ID='Kindle' then Exit('KindleUnpack — чтение и подготовка MOBI/AZW/KF8.');
-  if ID='KindleExport' then Exit('Kindling — сохранение книг для Kindle:'+sLineBreak+
-    'MOBI — книга MOBI7 для старых устройств Kindle;'+sLineBreak+
-    'AZW3 — книга KF8.'+sLineBreak+
+  if ID='KindleExport' then Exit('Kindling сохраняет книги для Kindle.'+
+    Bullets(['MOBI (MOBI7) для старых устройств Kindle','AZW3 (KF8)'])+
     'Исходная книга сначала подготавливается в EPUB. Нужный модуль чтения устанавливается отдельно; '+
     'для обычного чтения FB2/EPUB запись Kindle не нужна.');
   if ID='FB2Export' then Exit('fb2cng преобразует FB2 в Markdown.');
   if ID='KoboExport' then Exit('kepubify преобразует EPUB напрямую в KEPUB для читалок Kobo.');
-  if ID='KfxExport' then Exit('Boko открывает отдельные файлы KFX и AZW8 без DRM и записывает книги в KFX. '+
-    'resvg готовит совместимые иллюстрации при сохранении.');
+  if ID='KfxExport' then Exit(('Boko работает с книгами Kindle.'+
+    Bullets(['Открывает отдельные файлы KFX и AZW8 без DRM','Сохраняет книги в KFX','Готовит иллюстрации с помощью resvg'])).TrimRight);
   if ID='EpubPdfExport' then Exit('Vivliostyle преобразует EPUB напрямую в PDF. Для вёрстки нужна среда Microsoft WebView2 Runtime.');
   if ID='OPDSTls' then Exit('Модуль HTTPS позволяет HomeLibre обслуживать каталог OPDS с вашим сертификатом и закрытым ключом.');
   if ID='LegacyBooks' then Exit('Кодеки calibre — чтение LIT/LRF и отдельных старых вариантов Mobipocket.');
   if ID='LegacyOffice' then Exit('libwps/libwpd — чтение WPS/WPD; требуется 64-разрядная Windows.');
-  if ID='XPS' then Exit('HomeLibreXps — чтение страниц документов XPS.');
-  if ID='PDFium' then Exit('PDFium — модуль чтения страниц PDF, в том числе для преобразования в FB2/EPUB.');
-  if ID='DocSharp' then Exit('DocSharp — модуль чтения DOC, PPT и XLS, в том числе для преобразования в FB2/EPUB.');
-  if ID='DjVuLibre' then Exit('DjVuLibre — модуль чтения страниц DjVu, в том числе для преобразования в FB2/EPUB.');
-  if ID='BookConverter' then Exit('Конвертер HomeLibre (BookConverter) — общий модуль создания FB2/EPUB и обработки изображений.');
+  if ID='XPS' then Exit('HomeLibre XPS открывает страницы документов XPS.');
+  if ID='PDFium' then Exit('PDFium открывает страницы PDF и передаёт их конвертеру при сохранении в FB2 или EPUB.');
+  if ID='DocSharp' then Exit('DocSharp открывает DOC, PPT и XLS и готовит их к преобразованию в FB2 или EPUB.');
+  if ID='DjVuLibre' then Exit('DjVuLibre открывает страницы DjVu и передаёт их конвертеру при сохранении в FB2 или EPUB.');
+  if ID='BookConverter' then Exit('Конвертер HomeLibre создаёт FB2 и EPUB и обрабатывает изображения.');
   if ID='JPEG XL' then Exit('JPEG XL (libjxl) — восстановление иллюстраций JPEG XL для чтения и сохранения книги.');
   if ID=JPEG_XL_ENCODER_COMPONENT then Exit('Кодировщик libjxl для упаковки JPEG-иллюстраций коллекции без потери качества.');
   if ID='WebP' then Exit('WebP (libwebp) — чтение иллюстраций WebP для показа и сохранения книги.');
@@ -275,9 +304,25 @@ begin
 end;
 
 function ComponentTitle(Index: Integer): string;
+var ID, Name: string;
 begin
   Result:=UPDATE_COMPONENTS[Index].Title;
-  if UPDATE_COMPONENTS[Index].ID<>'HomeLibReader' then Result:=Result+' · '+UPDATE_COMPONENTS[Index].ID;
+  ID:=UPDATE_COMPONENTS[Index].ID;
+  Name:=ID;
+  if ID='BookProcessing' then Name:='HomeLibre Books'
+  else if ID='ImageProcessing' then Name:='HomeLibre Images'
+  else if ID='XPS' then Name:='HomeLibre XPS'
+  else if ID='Kindle' then Name:='KindleUnpack'
+  else if ID='KindleExport' then Name:='Kindling'
+  else if ID='LegacyBooks' then Name:='calibre'
+  else if ID='LegacyOffice' then Name:='libwps / libwpd'
+  else if ID='FB2Export' then Name:='fb2cng'
+  else if ID='KoboExport' then Name:='kepubify'
+  else if ID='KfxExport' then Name:='Boko'
+  else if ID='EpubPdfExport' then Name:='Vivliostyle'
+  else if ID='MHLMcpServer' then Name:='HomeLibre MCP'
+  else if MatchText(ID,['HomeLibReader','BookConverter','OPDSTls','IBK']) then Name:='';
+  if Name<>'' then Result:=Result+' · '+Name;
 end;
 
 function UpdateReleasePageURL(const Component, Tag, SavedURL: string): string;
@@ -835,7 +880,8 @@ begin
 end;
 
 function ParseComponentFeed(const JSON, ReleaseTag, AssetsJSON: string;
-  out Releases: TComponentReleases; RequireAssets, AllowPartial, PreferDocSharpBundle: Boolean): Boolean;
+  out Releases: TComponentReleases; RequireAssets, AllowPartial, PreferDocSharpBundle: Boolean;
+  const OnlyID: string): Boolean;
 var Root, AssetsRoot: TJSONValue; Items, History, Assets: TJSONArray;
   Value, Entry, Asset, MinimalReader, DocBundle: TJSONValue; Obj: TJSONObject;
   ID, Version, MinimalVersion, Platform, Notes, Name, URL, Digest, Date: string;
@@ -857,7 +903,9 @@ begin
       Obj := TJSONObject(Value);
       if not Obj.TryGetValue<string>('platform', Platform) then Exit;
       if Platform <> ProgramUpdatePlatform then Continue;
-      if not Obj.TryGetValue<string>('id', ID) or not Obj.TryGetValue<string>('version', Version) then Exit;
+      if not Obj.TryGetValue<string>('id', ID) then Exit;
+      if (OnlyID<>'') and (ID<>OnlyID) then Continue;
+      if not Obj.TryGetValue<string>('version', Version) then Exit;
       if ID = 'HomeLibReader' then
       begin
         // Released clients use the outer entry, which still includes Zstandard.
@@ -1126,7 +1174,7 @@ begin
                       (URL<>'https://github.com/Dicur3x/MyHomeLib/releases/download/'+Tag+'/'+FeedName) or
                       not Asset.TryGetValue<Int64>('size',Size) or (Size<1) or (Size>1024*1024) then Continue;
                     var Published: TComponentReleases;
-                    if ParseComponentFeed(FetchText(URL),Tag,Assets.ToJSON,Published,True,True) and
+                    if ParseComponentFeed(FetchText(URL),Tag,Assets.ToJSON,Published,True,True,False,ComponentIDs[I]) and
                       (Published[I].DownloadURL<>'') then
                     begin FReleases[I]:=Published[I]; Found:=True; Break; end;
                   end;
@@ -1236,7 +1284,9 @@ begin
         if not Terminated then
           try Available:=FetchMirrorRelease(ComponentIDs[I],FReleases[I].ComponentVersion,Mirror);
           except on E: Exception do Available:=False; end;
-        if Available then
+        if not Available and not Terminated and (ComponentIDs[I]='ImageProcessing') then
+          FReleases[I]:=FixedImageProcessingRelease
+        else if Available then
         begin
           FReleases[I]:=Mirror;
           FReleases[I].ComponentWarning:='Сайт автора недоступен. Доступна запасная копия HomeLibre на GitHub, версия '+Mirror.ComponentVersion+'.';
@@ -1248,7 +1298,7 @@ begin
         FReleases[I].Size := 0; FReleases[I].SecondarySize := 0;
         FReleases[I].SHA256 := ''; FReleases[I].SourceSHA3 := '';
         FReleases[I].OfficialComponent := False; FReleases[I].ComponentWarning := '';
-        FReleases[I].ComponentError := 'Не удалось проверить ' + ComponentIDs[I] +
+        FReleases[I].ComponentError := 'Не удалось проверить доступность модуля «' + UPDATE_COMPONENTS[I].Title + '»' +
           '. Повторите проверку или откройте сайт автора. Установленные файлы не изменены.';
         // Transport exceptions can contain server HTML or private proxy paths.
         // Keep bounded diagnostics for an explicit Copy error command only.
@@ -1369,7 +1419,7 @@ function ParseComponentMirror(const Metadata, Feed, ID, Version: string; out Inf
 var Root: TJSONValue; Assets: TJSONArray; Published: TComponentReleases; Comparison, Index: Integer;
   function MatchingPackage(PreferDocSharpBundle: Boolean): Boolean;
   begin
-    Result:=ParseComponentFeed(Feed,ALREADER_FIXED_TAG,Assets.ToJSON,Published,True,True,PreferDocSharpBundle) and
+    Result:=ParseComponentFeed(Feed,ALREADER_FIXED_TAG,Assets.ToJSON,Published,True,True,PreferDocSharpBundle,ID) and
       (Published[Index].DownloadURL<>'') and
       ((Version='') or (CompareComponentVersions(Version,Published[Index].ComponentVersion,Comparison) and
         ((Comparison=0) or ((ID='DocSharp') and IsDocSharpBundleRevision(Version,Published[Index].ComponentVersion)))));
