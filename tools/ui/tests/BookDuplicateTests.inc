@@ -8,7 +8,7 @@ var C: IBookCollection; CID, A, B, D, GroupID, Calls: Integer; Book, Other: TBoo
   begin DB.ExecSQL('UPDATE Books SET LibID=? WHERE BookID=?',[Value,ID]); end;
 
   procedure CheckManualCollection;
-  const OwnSource='Локальные файлы';
+  const OwnSource=DUPLICATE_MANUAL_SOURCE;
     IndexedSource='Local duplicate suggestions'; OtherArchive='Other INPX source';
     AlternativeSource='Attached INPX copy';
   var Catalog: IBookCollection; Owner, First, Second, Indexed, ExactOriginal, ExactCopy,
@@ -674,9 +674,16 @@ type
     Count: Integer;
     DefaultNo: Boolean;
     OptInMetadataMatches, SawMetadataOptionUnchecked: Boolean;
+    OpenedCopy: TBookRecord;
     PriorityFirst, AlsoShown: string;
     procedure Tick(Sender: TObject);
+    procedure OpenCopy(const Book: TBookRecord);
   end;
+
+procedure TDuplicateFilePromptProbe.OpenCopy(const Book: TBookRecord);
+begin
+  OpenedCopy:=Book;
+end;
 
 procedure TDuplicateFilePromptProbe.Tick(Sender: TObject);
 begin
@@ -1443,7 +1450,7 @@ end;
 
 procedure TestMetadataDuplicatePriority;
 const IndexedSource='Metadata priority fixture';
-  LocalSource='Локальные файлы';
+  LocalSource=DUPLICATE_MANUAL_SOURCE;
   ExtraSource='Attached source';
 var Catalog: IBookCollection; ID, Examined: Integer; Root, CatalogFile: string;
   Preferred, Redundant, MixedPrimary, MixedExtra: TBookRecord; Plan: TBookDuplicatePlan;
@@ -1550,6 +1557,142 @@ begin
     finally DB.Free; end;
   finally Operation.Free; end;
   Writeln('PASS optional metadata priority marks local and attached copies and removes them after confirmation');
+end;
+
+procedure TestDuplicateCopyActions;
+const CollectionName='USR and FB2 fixture';
+  FB2Archive='f.fb2-480001-480999.zip';
+  USRArchive='f.usr-480001-480999.zip';
+var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: TBookRecord;
+  Form: TfrmBookDuplicates; Copies: TListView; Probe: TDuplicateFilePromptProbe; Timer: TTimer;
+
+  function AddCopy(const Archive, FileName, Ext, LibID: string): TBookRecord;
+  begin
+    Result.Clear;
+    Result.Title:='Разные форматы'; Result.Folder:=Archive; Result.FileName:=FileName;
+    Result.FileExt:=Ext; Result.Lang:='ru'; Result.Size:=100; Result.LibID:=LibID;
+    Include(Result.BookProps,bpIsLocal);
+    TAuthorsHelper.Add(Result.Authors,'Автор проверки','','');
+    var BookID:=Catalog.InsertBook(Result,False,False);
+    Require(BookID>0,'Missing copy-actions fixture');
+    Catalog.GetBookRecord(CreateBookKey(BookID,ID),Result,False);
+  end;
+
+  procedure WriteArchive(const Path: string; const Entries: array of string);
+  begin
+    var Zip:=TZipFile.Create;
+    try
+      Zip.Open(Root+Path,zmWrite);
+      for var Name in Entries do
+      begin
+        var Bytes:=TEncoding.UTF8.GetBytes('fixture '+Name);
+        Zip.Add(Bytes,Name);
+      end;
+    finally Zip.Free; end;
+  end;
+
+  procedure SelectCopy(const FileName: string);
+  begin
+    for var Item in Copies.Items do
+      if Item.SubItems[4].EndsWith(' / '+FileName) then
+      begin Item.Selected:=True; Item.Focused:=True; Exit; end;
+    raise Exception.Create('Missing copy in the right pane: '+FileName);
+  end;
+
+  procedure OpenResults;
+  begin
+    Form:=TfrmBookDuplicates.CreateForCollection(frmMain,Catalog);
+    Form.OnOpenCopy:=Probe.OpenCopy;
+    Form.Show;
+    TButton(Form.FindComponent('btnFindBookDuplicates')).Click;
+    Copies:=TListView(Form.FindComponent('lvDuplicateCopies'));
+  end;
+
+  procedure ConfirmRemoval(const Kind: string; FromKeyboard: Boolean);
+  var Operation: TBookDeletionOperation;
+  begin
+    Probe.Count:=0;
+    Timer.Enabled:=True;
+    try
+      if FromKeyboard then
+      begin
+        var Key: Word:=VK_DELETE;
+        Copies.OnKeyDown(Copies,Key,[]);
+        Require(Key=0,'Delete did not dispatch to the selected copy');
+      end
+      else TMenuItem(Copies.PopupMenu.FindComponent('miDeleteDuplicateCopy')).Click;
+    finally Timer.Enabled:=False; end;
+    Operation:=Form.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal');
+    Require((Probe.Count=1) and Probe.DefaultNo and (Assigned(Operation)=Probe.Accept),
+      'Unexpected confirmation outcome: '+Kind);
+    if not Assigned(Operation) then Exit;
+    FreeAndNil(Form); // Release the list before the worker writes the catalogue.
+    try
+      var State:=RunLinkedCopyTestOperation(Operation,Kind);
+      Require((State.Error='') and (State.SelectedDuplicates=1) and
+        (State.CompletedBooks+State.CompletedCopies=1),'Single copy removal failed: '+Kind+' '+State.Error);
+    finally Operation.Free; end;
+  end;
+
+begin
+  RequireIsolatedRegression;
+  Root:=IncludeTrailingPathDelimiter(TPath.Combine(Settings.AppPath,'duplicate-copy-actions'));
+  ForceDirectories(Root);
+  ID:=SystemDB.CreateCollection(CollectionName,Root,Root+'books.hlc2',CT_PRIVATE_NONFB,
+    Settings.SystemFileName[sfGenresNonFB2]);
+  Catalog:=SystemDB.GetCollection(ID);
+  FB2:=AddCopy(FB2Archive,'keep','.fb2','flibusta:480101');
+  PDF:=AddCopy(USRArchive,'selected','.pdf','480102');
+  EPUB:=AddCopy(USRArchive,'another','.epub','480103');
+  Extra:=FB2; Extra.Folder:=''; Extra.FileName:='replacement';
+  TFile.WriteAllText(Extra.GetBookFileName,'fixture replacement',TEncoding.UTF8);
+  Catalog.SetCatalogBookCopy('fixture-original',CollectionName,FB2);
+  Catalog.SetCatalogBookCopy('fixture-replacement',CollectionName,Extra);
+  var DB:=TSQLiteDatabase.Create(SystemDB.GetCollectionInfo(ID).DBFileName);
+  try
+    DB.ExecSQL('INSERT OR REPLACE INTO CatalogPreferredSource(BookID,SourceName) VALUES(?,?),(?,?),(?,?)',
+      [FB2.BookKey.BookID,CollectionName,PDF.BookKey.BookID,CollectionName,EPUB.BookKey.BookID,CollectionName]);
+  finally DB.Free; end;
+  WriteArchive(FB2Archive,['keep.fb2','neighbour.fb2']);
+  WriteArchive(USRArchive,['selected.pdf','another.epub','neighbour.txt']);
+
+  Probe:=TDuplicateFilePromptProbe.Create;
+  Timer:=TTimer.Create(nil); Timer.Enabled:=False; Timer.Interval:=25; Timer.OnTimer:=Probe.Tick;
+  Form:=nil;
+  try
+    OpenResults;
+    Require(Copies.Items.Count=4,'Mixed-format family lost a catalogue copy');
+    for var Item in Copies.Items do Require(Item.SubItems[0]=CollectionName,'A catalogue archive was labelled manual');
+    Require(Pos('разные форматы',TMemo(Form.FindComponent('mmDuplicateCopyDetails')).Lines.Text)>0,
+      'The mixed formats were not explained');
+    Require(not TButton(Form.FindComponent('btnSelectDuplicateSource')).Enabled,
+      'One source was split into multiple priorities');
+    SelectCopy('selected.pdf');
+    TMenuItem(Copies.PopupMenu.FindComponent('miOpenDuplicateCopy')).Click;
+    Require((Probe.OpenedCopy.GetBookFileName=PDF.GetBookFileName) and (Probe.OpenedCopy.FileName=PDF.FileName),
+      'Open used a different copy from the selected archive member');
+    ConfirmRemoval('cancel',False);
+    var GroupMark:=TCheckBox(Form.FindComponent('cbSelectDuplicateGroup'));
+    GroupMark.Checked:=True; GroupMark.OnClick(GroupMark);
+    Require(Form.Plan.SelectedRemovedCount=2,'Fixture needs unrelated marked copies');
+    SelectCopy('selected.pdf');
+    Probe.Accept:=True;
+    ConfirmRemoval('one marked USR member',True);
+    var Zip:=TZipFile.Create;
+    try
+      Zip.Open(Root+USRArchive,zmRead);
+      Require((Zip.FileCount=2) and (Zip.IndexOf('another.epub')>=0) and (Zip.IndexOf('neighbour.txt')>=0),
+        'Selective removal changed a neighbour or another marked copy');
+    finally Zip.Free; end;
+
+    OpenResults;
+    SelectCopy('keep.fb2');
+    ConfirmRemoval('replace the primary of a linked card',False);
+    Catalog.GetBookRecord(FB2.BookKey,FB2,False);
+    Require(SameFileName(FB2.GetBookFileName,Extra.GetBookFileName) and FileExists(Extra.GetBookFileName),
+      'Selecting a primary file for removal did not preserve its card with the alternative');
+  finally Form.Free; Timer.Free; Probe.Free; end;
+  Writeln('PASS same-source FB2/USR, exact open, scoped ZIP removal and retained linked-card primary');
 end;
 
 procedure TestLinkedDuplicateMassRemoval;

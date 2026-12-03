@@ -791,7 +791,8 @@ type
     procedure StartupPaint(var Message: TWMPaint); message WM_PAINT;
     procedure ResumeBookSave(var Message: TMessage); message WM_RESUME_BOOK_SAVE;
     procedure OpenCatalogueReader(const Resolved, Snapshot: TBookRecord;
-      const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string = '');
+      const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string = '';
+      const HistoryOverride: string = '');
     procedure RunCatalogueReader(const Request: TReaderSessionRequest; const Snapshot: TBookRecord;
       const LibraryNamespace: string);
     procedure SavePendingCatalogueReader(Persist: Boolean);
@@ -1062,6 +1063,7 @@ type
     procedure ResumeBookCompression(var Message: TMessage); message WM_RESUME_BOOK_COMPRESSION;
     procedure ResumeSqlCatalogue(var Message: TMessage); message WM_RESUME_SQL_CATALOGUE;
     procedure ShowBookDuplicates(Sender: TObject);
+    procedure OpenDuplicateBookCopy(const Book: TBookRecord);
     procedure CheckBookDuplicateApply(Sender: TObject);
     procedure ApplyBookColumnFilters(Tree: TBookTree);
     procedure ResetColumnFiltersClick(Sender: TObject);
@@ -5202,6 +5204,7 @@ begin
     Dialog:=TfrmBookDuplicates.CreateForCollection(Self,FCollection);
     try
       Dialog.OnBeforeApply:=CheckBookDuplicateApply;
+      Dialog.OnOpenCopy:=OpenDuplicateBookCopy;
       Dialog.ShowModal; Changed:=Dialog.CatalogChanged;
       try
         Operation:=Dialog.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],BookDeletionJournalRoot);
@@ -5224,6 +5227,16 @@ begin
     NotifyFavoriteCatalogChanged(TArray<Integer>.Create(FCollection.CollectionID));
     FCollection:=FSystemData.GetCollection(Settings.ActiveCollection,True); InitCollection;
   end;
+end;
+
+procedure TfrmMain.OpenDuplicateBookCopy(const Book: TBookRecord);
+var Preview: TBookRecord; Physical: string;
+begin
+  Physical:=ReaderBookPhysicalIdentity(Book);
+  if Physical='' then raise EReadError.Create('Не удалось определить путь выбранной копии.');
+  Preview:=Book;
+  Preview.BookKey:=CreateBookKey(0,0);
+  OpenCatalogueReader(Preview,Preview,'',False,'','duplicate-copy-'+THashSHA2.GetHashString(Physical));
 end;
 
 procedure TfrmMain.RestoreCollectionSnapshot(Sender: TObject);
@@ -8685,8 +8698,9 @@ begin
 end;
 
 procedure TfrmMain.OpenCatalogueReader(const Resolved, Snapshot: TBookRecord;
-  const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string);
+  const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch, HistoryOverride: string);
 var Request: TReaderSessionRequest; Next, ReaderBook: TBookRecord; Volume: TReaderCatalogueVolume;
+  History: string; Recent: TArray<TReaderCatalogueRecent>;
 begin
   Volume:=Default(TReaderCatalogueVolume);
   if (Snapshot.BookKey.BookID>0) and (Snapshot.SeriesID>0) and (Snapshot.SeqNumber>0) then
@@ -8708,9 +8722,11 @@ begin
       ReaderBook.ExportCatalogueMetadata:=BookSaveCatalogueData(Snapshot,
         FSystemData.GetCollection(Snapshot.BookKey.DatabaseID));
     except on E: Exception do LogDiagnosticError('catalogue-reader-export-metadata',E); end;
+  History:=HistoryOverride;
+  if History='' then History:=ReaderHistoryName(Snapshot,LibraryNamespace);
+  if Snapshot.BookKey.BookID>0 then Recent:=CatalogueRecentBooks(Snapshot.BookKey);
   Request:=CreateReaderSession(TPath.Combine(Settings.DataDir,'ReaderSessions'),ReaderBook,
-    ReaderHistoryName(Snapshot,LibraryNamespace),ResolveReaderSettingsFile(Settings.DataDir),
-    RequirePersonal,'','',CatalogueRecentBooks(Snapshot.BookKey),@Volume,InitialSearch);
+    History,ResolveReaderSettingsFile(Settings.DataDir),RequirePersonal,'','',Recent,@Volume,InitialSearch);
   try
     if ComponentNeedsRepair(Settings.AppPath,'HomeLibReader') then
     begin

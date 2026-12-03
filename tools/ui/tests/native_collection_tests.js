@@ -95,7 +95,7 @@ modes.push('toolbar-icon-theme');
 modes.push('reader-scroll-live','reader-wheel-routing','diagnostics-view');
 if (viewsMode === 'reading-progress-column') modes.push(viewsMode);
 if (viewsMode === 'reader-cache-names') modes.push(viewsMode);
-modes.push('reader-associations','duplicate-unified','duplicate-file-removal','duplicate-source','duplicate-linked-mass','review-formatting');
+modes.push('reader-associations','duplicate-unified','duplicate-file-removal','duplicate-source','duplicate-linked-mass','duplicate-metadata-priority','duplicate-copy-actions','review-formatting');
 modes.push('book-preview-manual-height');
 if (viewsMode==='duplicate-linked-audit') {
   if (!process.env.HLRU_DUPLICATE_READONLY_CATALOG || !process.env.HLRU_DUPLICATE_READONLY_CID)
@@ -224,6 +224,8 @@ const requiredViews = {
   'statistics-theme': ['PASS statistics group headings use the readable dark palette across theme changes recreation and 100 to 300 percent'],
   'reader-associations': ['PASS private association registration portable repair removal and defaults preservation on x86/x64'],
   'duplicate-unified': ['PASS one duplicate family combines cards and physical copies, manual preference and reversible marking'],
+  'duplicate-metadata-priority': ['PASS optional metadata priority marks local and attached copies and removes them after confirmation'],
+  'duplicate-copy-actions': ['PASS same-source FB2/USR, exact open, scoped ZIP removal and retained linked-card primary'],
   'duplicate-linked-mass': ['PASS mass linked deletion removes 5002 copies across two ZIPs and a loose file while retaining primary cards and unselected bytes'],
   'reader-session-process': ['PASS independent reader process returns progress across restart rejects foreign and missing replies survives catalogue close and removes only session files'],
   "reader-small-fb2": ["PASS actual Main small unchanged FB2 opens and pages through explicit builtin and default reader actions without repeated preparation", "PASS reader return updates the selected catalogue book progress badge"],

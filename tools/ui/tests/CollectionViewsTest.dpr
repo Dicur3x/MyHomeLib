@@ -7902,6 +7902,7 @@ begin
       else if ParamStr(1) = 'reader-associations' then TestReaderAssociations
       else if ParamStr(1) = 'duplicate-unified' then TestUnifiedDuplicateFamilies
       else if ParamStr(1) = 'duplicate-metadata-priority' then TestMetadataDuplicatePriority
+      else if ParamStr(1) = 'duplicate-copy-actions' then TestDuplicateCopyActions
       else if ParamStr(1) = 'duplicate-linked-mass' then TestLinkedDuplicateMassRemoval
       else if ParamStr(1) = 'duplicate-linked-audit' then
         TestBookDuplicateReadOnlyCatalog(GetEnvironmentVariable('HLRU_DUPLICATE_READONLY_CATALOG'),True)

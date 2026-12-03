@@ -2,14 +2,16 @@
 
 interface
 
-uses System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, unit_Interfaces,
+uses System.Classes, System.Types, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Menus, unit_Interfaces,
   unit_BookDuplicates, unit_BookDeletionBinding, unit_BookDeletionOperation, unit_Globals, frm_CatalogSources,
   unit_ContextToolGuide;
 
 type
+  TOpenDuplicateCopy = procedure(const Book: TBookRecord) of object;
   TfrmBookDuplicates = class(TSourceDialogForm)
   private
     FPlan, FRegularPlan, FLinkedPlan: TBookDuplicatePlan;
+    FSingleRemovalPlan: TBookDuplicatePlan;
     FUnified: TUnifiedDuplicateView;
     FUnifiedBooks: TArray<TUnifiedDuplicateCopy>;
     FGroups, FCopies: TListView;
@@ -26,6 +28,8 @@ type
     FOffset: Integer;
     FUpdating, FChanged, FDeleteInBatches, FLinkedResultsValid, FDetailed: Boolean;
     FBeforeApply: TNotifyEvent;
+    FOpenCopy: TOpenDuplicateCopy;
+    FOpenCopyItem, FDeleteCopyItem: TMenuItem;
     FToolGuide:TContextToolGuide;
     procedure Scan(Sender: TObject);
     procedure SwitchResults(Sender: TObject);
@@ -42,6 +46,10 @@ type
     procedure MarkGroup(Sender: TObject);
     procedure ApplySelected(Sender: TObject);
     procedure DeleteSelectedFiles(Sender: TObject);
+    procedure CopiesContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure CopiesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OpenSelectedCopy(Sender: TObject);
+    procedure DeleteSelectedCopy(Sender: TObject);
     function ConfirmSelection(const Summary: string; DeleteFiles: Boolean): Boolean;
     procedure UpdateStatus;
     procedure SelectSource(Sender: TObject);
@@ -63,6 +71,7 @@ type
     property LinkedPlan:TBookDuplicatePlan read FLinkedPlan;
     property CatalogChanged: Boolean read FChanged;
     property OnBeforeApply: TNotifyEvent read FBeforeApply write FBeforeApply;
+    property OnOpenCopy: TOpenDuplicateCopy read FOpenCopy write FOpenCopy;
   end;
 
 implementation
@@ -70,7 +79,7 @@ implementation
 uses Winapi.Windows, System.SysUtils, System.IOUtils, System.Variants, System.StrUtils, System.Math, System.JSON, System.IniFiles, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Dialogs, unit_Settings, unit_Consts, unit_CollectionWorkerThread,
   frm_ImportProgressFormEx, frm_BuiltinReader, dm_user, unit_AtomicIniFile, unit_MHLTheme,
-  System.Generics.Collections, System.Generics.Defaults, SQLiteWrap, unit_BookCompressionPlanStore;
+  System.Generics.Collections, System.Generics.Defaults, SQLiteWrap, unit_BookCompressionPlanStore, unit_Errors;
 
 const
   DuplicateMinWidth = 900;
@@ -157,7 +166,7 @@ begin
   HintLabel.AutoSize:=False;
   HintLabel.WordWrap:=True;
   HintLabel.SetBounds(12,10,516,42);
-  HintLabel.Caption:='Поставьте нужный источник первым. «Локальные файлы» включают свои файлы и живые папки.';
+  HintLabel.Caption:='Поставьте нужный источник первым. «Добавлено вручную» включает свои файлы и живые папки.';
   FList:=TListBox.Create(Self);
   FList.Name:='lbDuplicateSourcePriority';
   FList.Parent:=Self;
@@ -380,10 +389,20 @@ begin
   FCopies.Name:='lvDuplicateCopies'; FCopies.ViewStyle:=vsReport; FCopies.ReadOnly:=True;
   FCopies.RowSelect:=True; FCopies.HideSelection:=False; FCopies.OnSelectItem:=SelectCopy;
   FCopies.OnItemChecked:=CheckCopy;
+  FCopies.OnDblClick:=OpenSelectedCopy;
+  FCopies.OnKeyDown:=CopiesKeyDown;
+  FCopies.OnContextPopup:=CopiesContextPopup;
+  FCopies.PopupMenu:=TPopupMenu.Create(Self);
+  FOpenCopyItem:=TMenuItem.Create(FCopies.PopupMenu);
+  FOpenCopyItem.Name:='miOpenDuplicateCopy'; FOpenCopyItem.Caption:='Открыть в HomeLibre Reader';
+  FOpenCopyItem.OnClick:=OpenSelectedCopy; FCopies.PopupMenu.Items.Add(FOpenCopyItem);
+  FDeleteCopyItem:=TMenuItem.Create(FCopies.PopupMenu);
+  FDeleteCopyItem.Name:='miDeleteDuplicateCopy'; FDeleteCopyItem.Caption:='Удалить эту копию с диска…';
+  FDeleteCopyItem.OnClick:=DeleteSelectedCopy; FCopies.PopupMenu.Items.Add(FDeleteCopyItem);
   with FCopies.Columns.Add do begin Caption:='Решение'; Width:=112; end;
   with FCopies.Columns.Add do begin Caption:='Источник'; Width:=170; end;
-  with FCopies.Columns.Add do begin Caption:='Название'; Width:=190; end;
-  with FCopies.Columns.Add do begin Caption:='Размер'; Width:=80; end;
+  with FCopies.Columns.Add do begin Caption:='Название'; Width:=160; end;
+  with FCopies.Columns.Add do begin Caption:='Формат / размер'; Width:=110; end;
   with FCopies.Columns.Add do begin Caption:='Личные данные'; Width:=110; end;
   with FCopies.Columns.Add do begin Caption:='Файл / архив'; Width:=260; end;
   with FCopies.Columns.Add do begin Caption:='Автор'; Width:=190; end;
@@ -391,8 +410,8 @@ begin
   LabelText.Width:=974;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Top,'book-duplicates','Как выбрать и убрать дубли',
     'Нажмите «Найти дубли». Выберите книгу слева, чтобы увидеть её копии и пути справа.',
-    'В «Выбрать, что оставить…» поставьте нужный источник первым. «Локальные файлы» включают свои файлы и живые папки. Чтобы отметить и совпадения по названию, авторам и языку, включите галочку в этом окне.'+sLineBreak+sLineBreak+
-    'Сверьте отметки «Основная» и «К удалению». «Объединить в каталоге…» убирает повторные записи и сохраняет файлы. «Удалить копии с диска…» удаляет отмеченные копии.',
+    'В «Выбрать, что оставить…» поставьте нужный источник первым. «Добавлено вручную» включает свои файлы и живые папки. Чтобы отметить и совпадения по названию, авторам и языку, включите галочку в этом окне.'+sLineBreak+sLineBreak+
+    'Двойной щелчок открывает выбранную копию. Правый щелчок или Delete в списке справа позволяет удалить один файл. Кнопка «Удалить копии с диска…» работает со всеми отмеченными копиями.',
     110,'duplicates');
   FToolGuide.Name:='DuplicatesContextGuide';
   UpdateStatus; ScaleForPPI(Screen.PixelsPerInch);
@@ -752,11 +771,78 @@ begin
   ModalResult:=mrOk;
 end;
 
+procedure TfrmBookDuplicates.CopiesContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var Item: TListItem;
+begin
+  if MousePos.X>=0 then
+  begin
+    Item:=FCopies.GetItemAt(MousePos.X,MousePos.Y);
+    if not Assigned(Item) then begin Handled:=True; Exit; end;
+    Item.Selected:=True;
+    Item.Focused:=True;
+  end;
+  Handled:=not Assigned(FCopies.Selected);
+  FOpenCopyItem.Enabled:=Assigned(FOpenCopy);
+  FDeleteCopyItem.Enabled:=Assigned(FGroups.Selected) and (Length(FBooks)>1);
+end;
+
+procedure TfrmBookDuplicates.CopiesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Shift<>[] then Exit;
+  case Key of
+    VK_RETURN: begin Key:=0; OpenSelectedCopy(Sender); end;
+    VK_DELETE: begin Key:=0; DeleteSelectedCopy(Sender); end;
+  end;
+end;
+
+procedure TfrmBookDuplicates.OpenSelectedCopy(Sender: TObject);
+begin
+  if FUpdating or not Assigned(FOpenCopy) or not Assigned(FCopies.Selected) or
+    (FCopies.Selected.Index>=Length(FBooks)) then Exit;
+  try
+    FOpenCopy(FBooks[FCopies.Selected.Index].Book);
+  except on E:Exception do MHLShowWarning(E.Message); end;
+end;
+
+procedure TfrmBookDuplicates.DeleteSelectedCopy(Sender: TObject);
+var GroupID: Integer; Selection: TSingleDuplicateRemoval; Review: TDuplicateSelectionForm;
+  SelectedPlan: TBookDuplicatePlan;
+begin
+  if FUpdating or not Assigned(FGroups.Selected) or not Assigned(FCopies.Selected) or
+    (Length(FBooks)<2) or (FCopies.Selected.Index>=Length(FBooks)) then Exit;
+  GroupID:=FPage[FGroups.Selected.Index].ID;
+  if FPlan.LinkedMode and not (Assigned(FUnified) and FUnified.Ready) then GroupID:=-GroupID;
+  try
+    if Assigned(FBeforeApply) then FBeforeApply(Self);
+    Selection:=FRegularPlan.PreviewSingleRemoval(GroupID,FBooks[FCopies.Selected.Index],FLinkedPlan);
+    Review:=TDuplicateSelectionForm.CreateForSelection(Self,
+      'Удалить выбранную копию с диска? Проверьте путь к файлу. Отметки в других строках здесь не применяются.',
+      'Удалить эту копию',1,True,
+      procedure(Offset, Limit: Integer; const Visit: TDuplicatePairVisitor)
+      begin
+        if (Offset=0) and (Limit<>0) then Visit(Selection.Retained,Selection.Removed);
+      end);
+    try if Review.ShowModal<>mrYes then Exit;
+    finally Review.Free; end;
+    if Assigned(FBeforeApply) then FBeforeApply(Self);
+    SelectedPlan:=FRegularPlan;
+    if Selection.CopyKey<>'' then SelectedPlan:=FLinkedPlan;
+    SelectedPlan.SelectSingleRemoval(Selection);
+    FSingleRemovalPlan:=SelectedPlan;
+    FDeleteInBatches:=True;
+    ModalResult:=mrOk;
+  except
+    on E:EAbort do ;
+    on E:Exception do MHLShowWarning(E.Message);
+  end;
+end;
+
 function TfrmBookDuplicates.TakeDeletionOperation(const UserFile, JournalRoot: string): TBookDeletionOperation;
 begin
   if not FDeleteInBatches then Exit(nil);
   FreeAndNil(FUnified);
-  if not FLinkedResultsValid then FLinkedPlan.DiscardPreview;
+  if FSingleRemovalPlan=FLinkedPlan then FRegularPlan.DiscardPreview
+  else if (FSingleRemovalPlan=FRegularPlan) or not FLinkedResultsValid then FLinkedPlan.DiscardPreview;
   Result:=TBookDeletionOperation.CreateDuplicateCleanup(FRegularPlan,FLinkedPlan,FCollectionInfo.ID,UserFile,JournalRoot);
   FPlan:=nil;
   FDeleteInBatches:=False;
@@ -827,8 +913,12 @@ begin
     try
       if Value is TJSONArray then
         for var Item in TJSONArray(Value) do
-          if (Item is TJSONString) and not MatchStr(Item.Value,FSavedPriority) then
-            FSavedPriority:=FSavedPriority+[Item.Value];
+          if Item is TJSONString then
+          begin
+            var Name:=Item.Value;
+            if Name='Локальные файлы' then Name:=DUPLICATE_MANUAL_SOURCE;
+            if not MatchStr(Name,FSavedPriority) then FSavedPriority:=FSavedPriority+[Name];
+          end;
     finally Value.Free; end;
   finally Ini.Free; end;
 end;
@@ -1015,7 +1105,9 @@ begin
       CopyItem:=FCopies.Items.Add;
       CopyItem.SubItems.Add(IfThen(FBooks[I].SourceName<>'',FBooks[I].SourceName,
         IfThen(FPlan.LinkedMode and IsPrimary,'Основная копия','Неизвестен')));
-      CopyItem.SubItems.Add(FBooks[I].Book.Title); CopyItem.SubItems.Add(FormatFloat('0.0',FBooks[I].Book.Size/1024.0)+' КБ');
+      CopyItem.SubItems.Add(FBooks[I].Book.Title);
+      CopyItem.SubItems.Add(UpperCase(FBooks[I].Book.FileExt.TrimLeft(['.']))+' · '+
+        FormatFloat('0.0',FBooks[I].Book.Size/1024.0)+' КБ');
       CopyItem.SubItems.Add(IfThen(FBooks[I].HasPersonalData,'Есть','—'));
       CopyItem.SubItems.Add(FBooks[I].Book.Folder+' / '+FBooks[I].Book.FileName+FBooks[I].Book.FileExt);
       CopyItem.SubItems.Add(TAuthorsHelper.GetList(FBooks[I].Book.Authors));
@@ -1061,25 +1153,39 @@ begin
 end;
 
 function TfrmBookDuplicates.GroupExplanation(const Group: TDuplicateGroup): string;
-var Key: TArray<string>; TitleDiffers, HasLinkedFiles: Boolean; ComparisonTitle, Language: string;
+var Key: TArray<string>; TitleDiffers, HasLinkedFiles, SameSource, MixedFormats: Boolean;
+  ComparisonTitle, Language, Source, Extension: string;
 begin
   if (Group.ID < 0) or ((Group.Identity = '') and FPlan.LinkedMode) then
-    Exit('Копии связаны с одной карточкой книги в каталоге.');
-  if Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) then
-    Exit('Совпали название, авторы и язык. Проверьте издания и форматы перед удалением.');
-  Key := Group.Identity.Split([#1]);
-  if Length(Key) <> 3 then Exit('');
-  if Key[1] <> '' then Language := Key[1] else Language := 'не указан';
-  Result := Format('Совпали ID источника %s, язык (%s) и формат %s.',
-    [Key[0], Language, UpperCase(Key[2].TrimLeft(['.']))]);
+    Result:='Копии связаны с одной карточкой книги в каталоге.'
+  else if Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) then
+    Result:='Совпали название, авторы и язык. Сверьте издания перед удалением.'
+  else
+  begin
+    Key:=Group.Identity.Split([#1]);
+    if Length(Key)<>3 then Exit('');
+    if Key[1]<>'' then Language:=Key[1] else Language:='не указан';
+    Result:=Format('Совпали ID источника %s, язык (%s) и формат %s.',
+      [Key[0],Language,UpperCase(Key[2].TrimLeft(['.']))]);
+  end;
+  if Length(FBooks)<2 then Exit;
+  Source:=FBooks[0].SourceName; Extension:=FBooks[0].Book.FileExt;
+  SameSource:=Source<>''; MixedFormats:=False;
   TitleDiffers := False; HasLinkedFiles := False; ComparisonTitle := Group.Title;
   for var Book in FBooks do
   begin
+    SameSource:=SameSource and SameText(Book.SourceName,Source);
+    MixedFormats:=MixedFormats or not SameText(Book.Book.FileExt,Extension);
     TitleDiffers := TitleDiffers or not SameText(Book.Book.Title, ComparisonTitle);
     HasLinkedFiles := HasLinkedFiles or (Book.CopyKey <> '');
   end;
+  if SameSource then
+    if Source=DUPLICATE_MANUAL_SOURCE then Result:=Result+' Все копии добавлены вручную.'
+    else Result:=Result+Format(' Все копии из источника «%s».',[Source]);
+  if MixedFormats then Result:=Result+' У копий разные форматы.';
   if TitleDiffers then Result := Result + ' Названия у копий различаются.';
-  if HasLinkedFiles then Result := Result + ' Среди них есть файлы, связанные с одной карточкой.';
+  if HasLinkedFiles and (Group.ID>0) and not FPlan.LinkedMode then
+    Result := Result + ' Среди них есть файлы, связанные с одной карточкой.';
 end;
 
 procedure TfrmBookDuplicates.SelectCopy(Sender: TObject; Item: TListItem; Selected: Boolean);
@@ -1095,8 +1201,7 @@ begin
       [Length(FUnifiedBooks),IfThen(FUnifiedBooks[Item.Index].Kept,'сохранится',
         IfThen(FUnifiedBooks[Item.Index].Selected,'к удалению','пока не отмечена'))])+sLineBreak+
       'Источник: '+Book.SourceName+sLineBreak+'Папка: '+Book.Book.CollectionRoot+sLineBreak+
-      'Файл / архив: '+Book.Book.Folder+' / '+Book.Book.FileName+Book.Book.FileExt+sLineBreak+
-      'Копии могут лежать в разных папках и коллекциях, даже если в каталоге была одна строка.';
+      'Файл / архив: '+Book.Book.Folder+' / '+Book.Book.FileName+Book.Book.FileExt;
     UpdateStatus; Exit;
   end;
   if FPlan.LinkedMode then
