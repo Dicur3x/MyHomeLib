@@ -17,11 +17,11 @@ type
     FUnifiedBooks: TArray<TUnifiedDuplicateCopy>;
     FGroups, FCopies: TListView;
     FDetails: TMemo;
-    FSearch, FPrevious, FNext, FKeep, FApply, FDelete, FSelectSource, FClearSelection: TButton;
+    FSearch, FPrevious, FNext, FKeep, FApply, FDelete, FSelectSource, FRuleButton, FClearSelection: TButton;
     FCollectionInfo: TCollectionInfo;
     FSource, FResultKind: TComboBox;
     FShowDetails: TButton;
-    FUseGroup, FUnmarkedOnly: TCheckBox;
+    FUseGroup, FUnmarkedOnly, FMarkedOnly: TCheckBox;
     FStatus, FModeHelp: TLabel;
     FPage: TArray<TDuplicateGroup>;
     FSourcePriority, FSavedPriority: TArray<string>;
@@ -30,7 +30,7 @@ type
     FUpdating, FChanged, FDeleteInBatches, FLinkedResultsValid, FDetailed: Boolean;
     FBeforeApply: TNotifyEvent;
     FOpenCopy: TOpenDuplicateCopy;
-    FOpenCopyItem, FDeleteCopyItem: TMenuItem;
+    FOpenCopyItem, FDeleteCopyItem, FMarkCopiesItem, FUnmarkCopiesItem: TMenuItem;
     FToolGuide:TContextToolGuide;
     procedure Scan(Sender: TObject);
     procedure SwitchResults(Sender: TObject);
@@ -51,6 +51,8 @@ type
     procedure CopiesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure OpenSelectedCopy(Sender: TObject);
     procedure DeleteSelectedCopy(Sender: TObject);
+    procedure MarkSelectedCopies(Sender: TObject);
+    procedure MarkByRule(Sender: TObject);
     function ConfirmSelection(const Summary: string; DeleteFiles: Boolean): Boolean;
     procedure UpdateStatus;
     procedure SelectSource(Sender: TObject);
@@ -122,6 +124,22 @@ type
     property IncludeMetadataMatches: Boolean read GetIncludeMetadataMatches;
   end;
 
+  TDuplicateMarkRuleForm = class(TSourceDialogForm)
+  private
+    FKind, FRelativeSize: TComboBox;
+    FExtension, FMinSize, FMaxSize: TEdit;
+    FMetadata: TCheckBox;
+    FPreview: TButton;
+    FRule: TDuplicateMarkRule;
+    procedure OptionsChanged(Sender: TObject);
+    procedure PreviewClick(Sender: TObject);
+    function ReadSize(Edit: TEdit; out Bytes: Int64): Boolean;
+    function ReadExtension: string;
+  public
+    constructor CreateForRules(Owner: TfrmBookDuplicates);
+    property Rule: TDuplicateMarkRule read FRule;
+  end;
+
   TDuplicateScanWorker = class(TCollectionWorker)
   private
     FPlan: TBookDuplicatePlan;
@@ -133,12 +151,111 @@ type
     FSourceName: string;
     FSourcePriority, FSavedPriority: TArray<string>;
     FPriorityApplied, FIncludeMetadataMatches: Boolean;
+    FRunRule: Boolean;
+    FMarkRule: TDuplicateMarkRule;
+    FMarked: TDuplicateRuleResult;
     procedure ApplySourcePriority;
   protected
     procedure WorkFunction; override;
   public
     constructor Create(Plan: TBookDuplicatePlan);
   end;
+
+constructor TDuplicateMarkRuleForm.CreateForRules(Owner: TfrmBookDuplicates);
+  procedure LabelAt(const Caption: string; X,Y,W,H: Integer; Wrap: Boolean = False);
+  begin
+    var Line:=TLabel.Create(Self);
+    Line.Parent:=Self; Line.AutoSize:=False; Line.WordWrap:=Wrap;
+    Line.SetBounds(X,Y,W,H); Line.Caption:=Caption;
+  end;
+  function EditAt(const Name: string; X,Y,W: Integer): TEdit;
+  begin
+    Result:=TEdit.Create(Self); Result.Parent:=Self; Result.Name:=Name;
+    Result.Text:='';
+    Result.SetBounds(X,Y,W,26); Result.OnChange:=OptionsChanged;
+  end;
+  function ComboAt(const Name: string; X,Y,W: Integer; const Items: array of string): TComboBox;
+  begin
+    Result:=TComboBox.Create(Self); Result.Parent:=Self; Result.Name:=Name;
+    Result.Style:=csDropDownList; Result.SetBounds(X,Y,W,26);
+    for var Item in Items do Result.Items.Add(Item);
+    Result.ItemIndex:=0; Result.OnChange:=OptionsChanged;
+  end;
+begin
+  inherited CreateNew(Owner);
+  Name:='DuplicateMarkRuleForm'; Caption:='Отметить копии по правилу';
+  Position:=poOwnerFormCenter; PopupMode:=pmExplicit; PopupParent:=Owner; BorderStyle:=bsDialog;
+  Font.Name:='Segoe UI'; Font.Size:=9; ClientWidth:=554; ClientHeight:=320;
+  LabelAt('Отметить копии',16,17,142,24);
+  FKind:=ComboAt('DuplicateRuleKind',166,14,244,
+    ['Любой формат','FB2','Из архивов USR','Все форматы кроме FB2','По расширению файла']);
+  FExtension:=EditAt('DuplicateRuleExtension',422,14,116); FExtension.TextHint:='Например, PDF';
+  LabelAt('Размер каждой копии',16,60,142,24);
+  LabelAt('от',166,60,22,24);
+  FMinSize:=EditAt('DuplicateRuleMinSize',192,56,86);
+  LabelAt('до',290,60,22,24);
+  FMaxSize:=EditAt('DuplicateRuleMaxSize',316,56,86);
+  LabelAt('МиБ',416,60,84,24);
+  LabelAt('Пустое поле оставляет размер без ограничения.',166,88,372,20);
+  LabelAt('Внутри одной книги',16,124,142,24);
+  FRelativeSize:=ComboAt('DuplicateRuleRelativeSize',166,120,372,
+    ['Любой размер','Только крупнее самой маленькой копии','Только мельче самой большой копии']);
+  FMetadata:=TCheckBox.Create(Self); FMetadata.Parent:=Self; FMetadata.Name:='DuplicateRuleMetadata';
+  FMetadata.SetBounds(16,163,522,24);
+  FMetadata.Caption:='Включить совпадения только по названию, авторам и языку';
+  LabelAt('Правило применяется к книгам без отметок. Для каждой книги останется хотя бы одна копия. '+
+    'Записи с личными данными и основные файлы карточек с привязанными копиями защищены.',16,198,522,63,True);
+  FPreview:=TButton.Create(Self); FPreview.Parent:=Self; FPreview.Name:='PreviewDuplicateRule';
+  FPreview.Caption:='Показать отметки'; FPreview.Default:=True; FPreview.SetBounds(258,274,167,30);
+  FPreview.OnClick:=PreviewClick;
+  var Cancel:=TButton.Create(Self); Cancel.Parent:=Self; Cancel.Caption:='Отмена';
+  Cancel.SetBounds(436,274,102,30); Cancel.Cancel:=True; Cancel.ModalResult:=mrCancel;
+  OptionsChanged(Self);
+  ScaleForPPI(Owner.CurrentPPI);
+  ApplyMHLControlTheme(Self);
+end;
+
+function TDuplicateMarkRuleForm.ReadSize(Edit: TEdit; out Bytes: Int64): Boolean;
+const MiB = Int64(1024)*1024;
+var Amount: Extended; Fmt: TFormatSettings; AmountText: string;
+begin
+  Bytes:=0;
+  AmountText:=Trim(Edit.Text);
+  if AmountText='' then Exit(True);
+  Fmt:=TFormatSettings.Invariant;
+  Result:=TryStrToFloat(AmountText.Replace(',','.'),Amount,Fmt) and
+    (Amount>=1/MiB) and (Amount<High(Int64) div MiB);
+  if Result then Bytes:=Round(Amount*MiB);
+end;
+
+function TDuplicateMarkRuleForm.ReadExtension: string;
+begin
+  Result:=Trim(FExtension.Text);
+  Result:=Result.TrimLeft(['.']);
+end;
+
+procedure TDuplicateMarkRuleForm.OptionsChanged(Sender: TObject);
+var Lower, Upper: Int64;
+begin
+  if not Assigned(FPreview) then Exit;
+  FExtension.Enabled:=FKind.ItemIndex=Ord(drkExactFormat);
+  FPreview.Enabled:=ReadSize(FMinSize,Lower) and ReadSize(FMaxSize,Upper) and
+    ((Upper=0) or (Lower<=Upper)) and ((FKind.ItemIndex<>Ord(drkAnyFormat)) or
+    (Lower>0) or (Upper>0) or (FRelativeSize.ItemIndex<>Ord(dsoCurrent))) and
+    (not FExtension.Enabled or (ReadExtension<>''));
+end;
+
+procedure TDuplicateMarkRuleForm.PreviewClick(Sender: TObject);
+begin
+  OptionsChanged(Self);
+  if not FPreview.Enabled then Exit;
+  FRule.Kind:=TDuplicateRuleKind(FKind.ItemIndex);
+  FRule.Format:=ReadExtension;
+  ReadSize(FMinSize,FRule.MinimumBytes); ReadSize(FMaxSize,FRule.MaximumBytes);
+  FRule.SizeOrder:=TDuplicateSizeOrder(FRelativeSize.ItemIndex);
+  FRule.IncludeMetadataMatches:=FMetadata.Checked;
+  ModalResult:=mrOk;
+end;
 
 constructor TDuplicateSourcePriorityForm.CreateForSources(AOwner: TComponent;
   const Sources: TArray<string>);
@@ -255,6 +372,14 @@ procedure TDuplicateScanWorker.WorkFunction;
 begin
   try
     SetProgressHint(pbstMarquee); SetComment('Поиск дублей книг…');
+    if FRunRule then
+    begin
+      SetComment('Проверяем копии по правилу…');
+      FMarked:=FUnified.MarkByRule(FMarkRule,function:Boolean begin Result:=Canceled; end,
+        procedure(Current,Total:Integer)
+        begin SetComment(Format('Проверено групп: %d из %d',[Current,Total])); end);
+      Exit;
+    end;
     if Length(FSourcePriority)>0 then ApplySourcePriority
     else if FSelectLinkedFiles then
     begin
@@ -334,7 +459,7 @@ begin
   LabelText:=TLabel.Create(Self); LabelText.Parent:=Top; LabelText.AutoSize:=False;
   LabelText.Name:='DuplicateIntro';
   LabelText.SetBounds(12,10,1016,24); LabelText.Anchors:=[akLeft,akTop,akRight]; LabelText.WordWrap:=True;
-  LabelText.Caption:='Найдите дубли и выберите, из каких источников оставить книги. Проверьте копии перед удалением.';
+  LabelText.Caption:='Найдите дубли и отметьте лишние копии по правилу, по источнику или вручную.';
   FSearch:=TButton.Create(Self); FSearch.Parent:=Top; FSearch.Name:='btnFindBookDuplicates';
   FSearch.SetBounds(12,36,148,30); FSearch.Caption:='Найти дубли'; FSearch.OnClick:=Scan;
   FShowDetails:=TButton.Create(Self); FShowDetails.Parent:=Top; FShowDetails.Name:='btnDuplicateDetails';
@@ -349,10 +474,16 @@ begin
   FSource:=TComboBox.Create(Self); FSource.Parent:=Top; FSource.Name:='cbDuplicatePreferredSource';
   FSource.Style:=csDropDownList; FSource.SetBounds(12,76,380,26); FSource.Anchors:=[akLeft,akTop,akRight];
   FUnmarkedOnly:=TCheckBox.Create(Self); FUnmarkedOnly.Parent:=Top; FUnmarkedOnly.Name:='cbUnmarkedDuplicateGroups';
-  FUnmarkedOnly.SetBounds(316,76,260,26); FUnmarkedOnly.Caption:='Только книги без отметок';
+  FUnmarkedOnly.SetBounds(370,76,160,26); FUnmarkedOnly.Caption:='Только без отметок';
   FUnmarkedOnly.OnClick:=FilterGroups;
+  FMarkedOnly:=TCheckBox.Create(Self); FMarkedOnly.Parent:=Top; FMarkedOnly.Name:='cbMarkedDuplicateGroups';
+  FMarkedOnly.SetBounds(535,76,160,26); FMarkedOnly.Caption:='Только отмеченные';
+  FMarkedOnly.OnClick:=FilterGroups;
   FSelectSource:=TButton.Create(Self); FSelectSource.Parent:=Top; FSelectSource.Name:='btnSelectDuplicateSource';
-  FSelectSource.SetBounds(12,73,290,30); FSelectSource.OnClick:=SelectSource;
+  FSelectSource.SetBounds(12,73,175,30); FSelectSource.OnClick:=SelectSource;
+  FRuleButton:=TButton.Create(Self); FRuleButton.Parent:=Top; FRuleButton.Name:='btnMarkDuplicateRule';
+  FRuleButton.SetBounds(195,73,165,30); FRuleButton.Caption:='Отметить по правилу…';
+  FRuleButton.OnClick:=MarkByRule;
   FClearSelection:=TButton.Create(Self); FClearSelection.Parent:=Top; FClearSelection.Name:='btnClearDuplicateSelection';
   FClearSelection.Caption:='Снять все отметки'; FClearSelection.SetBounds(848,73,180,30);
   FClearSelection.Anchors:=[akTop,akRight]; FClearSelection.OnClick:=ClearSelection;
@@ -402,6 +533,12 @@ begin
   FDeleteCopyItem:=TMenuItem.Create(FCopies.PopupMenu);
   FDeleteCopyItem.Name:='miDeleteDuplicateCopy'; FDeleteCopyItem.Caption:='Удалить эту копию с диска…';
   FDeleteCopyItem.OnClick:=DeleteSelectedCopy; FCopies.PopupMenu.Items.Add(FDeleteCopyItem);
+  FMarkCopiesItem:=TMenuItem.Create(FCopies.PopupMenu);
+  FMarkCopiesItem.Caption:='Отметить выбранные к удалению'; FMarkCopiesItem.Name:='miMarkDuplicateCopies';
+  FMarkCopiesItem.OnClick:=MarkSelectedCopies; FCopies.PopupMenu.Items.Add(FMarkCopiesItem);
+  FUnmarkCopiesItem:=TMenuItem.Create(FCopies.PopupMenu);
+  FUnmarkCopiesItem.Caption:='Снять отметки с выбранных'; FUnmarkCopiesItem.Name:='miUnmarkDuplicateCopies';
+  FUnmarkCopiesItem.OnClick:=MarkSelectedCopies; FCopies.PopupMenu.Items.Add(FUnmarkCopiesItem);
   with FCopies.Columns.Add do begin Caption:='Решение'; Width:=112; end;
   with FCopies.Columns.Add do begin Caption:='Источник'; Width:=170; end;
   with FCopies.Columns.Add do begin Caption:='Название'; Width:=160; end;
@@ -414,7 +551,7 @@ begin
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Top,'book-duplicates','Как выбрать и убрать дубли',
     'Нажмите «Найти дубли». Выберите книгу слева, чтобы увидеть её копии и пути справа.',
     'В «Выбрать, что оставить…» поставьте нужный источник первым. «Добавлено вручную» включает свои файлы и живые папки. Чтобы отметить и совпадения по названию, авторам и языку, включите галочку в этом окне.'+sLineBreak+sLineBreak+
-    'Двойной щелчок открывает выбранную копию. Правый щелчок или Delete в списке справа позволяет удалить один файл. Кнопка «Удалить копии с диска…» работает со всеми отмеченными копиями.',
+    'В «Отметить по правилу…» можно выбрать форматы, архивы USR и размер копий. Справа Ctrl добавляет отдельные строки, а Shift выделяет диапазон. Delete открывает удаление одной копии или отмечает несколько выбранных. Кнопка «Удалить копии с диска…» показывает весь список перед удалением.',
     110,'duplicates');
   FToolGuide.Name:='DuplicatesContextGuide';
   UpdateStatus; ScaleForPPI(Screen.PixelsPerInch);
@@ -446,6 +583,8 @@ end;
 procedure TfrmBookDuplicates.UpdateStatus;
 var Linked: Boolean; ShownCount, RegularMarks, LinkedMarks: Integer;
 begin
+  FRuleButton.Enabled:=Assigned(FUnified) and FUnified.Ready and (FUnified.GroupCount>0);
+  FMarkedOnly.Visible:=Assigned(FUnified) and FUnified.Ready;
   if Assigned(FUnified) and FUnified.Ready then
   begin
     FShowDetails.Visible:=False; FResultKind.Visible:=False; FSource.Visible:=False;
@@ -458,7 +597,7 @@ begin
       [FUnified.GroupCount,Ord(ShownCount>0)*(FOffset+1),FOffset+Length(FPage),FUnified.SelectedCount,RegularMarks+LinkedMarks]);
     FPrevious.Enabled:=FOffset>0; FNext.Enabled:=FOffset+50<ShownCount;
     FKeep.Visible:=True;
-    FKeep.Enabled:=Assigned(FCopies.Selected) and (FCopies.Selected.Index<Length(FUnifiedBooks));
+    FKeep.Enabled:=(FCopies.SelCount=1) and Assigned(FCopies.Selected) and (FCopies.Selected.Index<Length(FUnifiedBooks));
     if FKeep.Enabled then FKeep.Enabled:=not FUnifiedBooks[FCopies.Selected.Index].Kept;
     FUseGroup.Enabled:=Assigned(FGroups.Selected); FUseGroup.Top:=ScaleValue(36);
     FUseGroup.Caption:='Убрать остальные копии этой книги';
@@ -470,7 +609,7 @@ begin
     FSelectSource.Left:=ScaleValue(12); FSelectSource.Anchors:=[akTop,akLeft];
     FSelectSource.Caption:='Выбрать, что оставить…';
     FSelectSource.Enabled:=(FUnified.GroupCount>0) and (Length(FSourcePriority)>=2);
-    FModeHelp.Caption:='Одна строка — одна книга. Справа — её копии. Оставьте одну по порядку источников или вручную.';
+    FModeHelp.Caption:='Слева книги, справа копии. Ctrl выделяет отдельные копии, Shift — диапазон.';
     Exit;
   end;
   FShowDetails.Visible:=False; FResultKind.Visible:=False;
@@ -781,12 +920,19 @@ begin
   begin
     Item:=FCopies.GetItemAt(MousePos.X,MousePos.Y);
     if not Assigned(Item) then begin Handled:=True; Exit; end;
+    if not Item.Selected then
+      for var CopyItem in FCopies.Items do CopyItem.Selected:=False;
     Item.Selected:=True;
     Item.Focused:=True;
   end;
   Handled:=not Assigned(FCopies.Selected);
-  FOpenCopyItem.Enabled:=Assigned(FOpenCopy);
+  FOpenCopyItem.Enabled:=Assigned(FOpenCopy) and (FCopies.SelCount=1);
+  FDeleteCopyItem.Visible:=FCopies.SelCount=1;
   FDeleteCopyItem.Enabled:=Assigned(FGroups.Selected) and (Length(FBooks)>1);
+  FMarkCopiesItem.Visible:=FCopies.MultiSelect;
+  FUnmarkCopiesItem.Visible:=FCopies.MultiSelect;
+  FMarkCopiesItem.Enabled:=FDeleteCopyItem.Enabled;
+  FUnmarkCopiesItem.Enabled:=FDeleteCopyItem.Enabled;
 end;
 
 procedure TfrmBookDuplicates.CopiesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -794,13 +940,17 @@ begin
   if Shift<>[] then Exit;
   case Key of
     VK_RETURN: begin Key:=0; OpenSelectedCopy(Sender); end;
-    VK_DELETE: begin Key:=0; DeleteSelectedCopy(Sender); end;
+    VK_DELETE:
+      begin
+        Key:=0;
+        if FCopies.SelCount>1 then MarkSelectedCopies(Sender) else DeleteSelectedCopy(Sender);
+      end;
   end;
 end;
 
 procedure TfrmBookDuplicates.OpenSelectedCopy(Sender: TObject);
 begin
-  if FUpdating or not Assigned(FOpenCopy) or not Assigned(FCopies.Selected) or
+  if FUpdating or not Assigned(FOpenCopy) or (FCopies.SelCount<>1) or not Assigned(FCopies.Selected) or
     (FCopies.Selected.Index>=Length(FBooks)) then Exit;
   try
     FOpenCopy(FBooks[FCopies.Selected.Index].Book);
@@ -812,7 +962,7 @@ var GroupID, Row: Integer; Selection: TSingleDuplicateRemoval; Review: TDuplicat
   RegularRemoval, LinkedRemoval: TBookDuplicatePlan; Operation: TBookDeletionOperation;
   State: TBookDeletionOperationStatus; Confirmation, Failure: string;
 begin
-  if FUpdating or not Assigned(FGroups.Selected) or not Assigned(FCopies.Selected) or
+  if FUpdating or (FCopies.SelCount<>1) or not Assigned(FGroups.Selected) or not Assigned(FCopies.Selected) or
     (Length(FBooks)<2) or (FCopies.Selected.Index>=Length(FBooks)) then Exit;
   Row:=FGroups.Selected.Index;
   GroupID:=FPage[Row].ID;
@@ -868,6 +1018,22 @@ begin
   end;
 end;
 
+procedure TfrmBookDuplicates.MarkSelectedCopies(Sender: TObject);
+var Indices: TArray<Integer>; GroupID, Row, Marked: Integer;
+begin
+  if FUpdating or not FCopies.MultiSelect or not Assigned(FGroups.Selected) then Exit;
+  Row:=FGroups.Selected.Index;
+  GroupID:=FPage[Row].ID;
+  for var Item in FCopies.Items do if Item.Selected then Indices:=Indices+[Item.Index];
+  if Length(Indices)=0 then Exit;
+  try
+    Marked:=FUnified.MarkSelectedCopies(GroupID,Indices,Sender<>FUnmarkCopiesItem);
+    RenderPage(GroupID,Row);
+    FDetails.Lines.Text:=Format('В этой группе отмечено копий: %d.',[Marked]);
+    if Marked>0 then FDetails.Lines.Add('Чтобы проверить список и удалить копии, нажмите «Удалить копии с диска…».');
+  except on E:Exception do MHLShowWarning(E.Message); end;
+end;
+
 function TfrmBookDuplicates.TakeDeletionOperation(const UserFile, JournalRoot: string): TBookDeletionOperation;
 begin
   if not FDeleteInBatches then Exit(nil);
@@ -881,6 +1047,8 @@ end;
 procedure TfrmBookDuplicates.Scan(Sender: TObject);
 var Worker: TDuplicateScanWorker; Progress: TImportProgressFormEx;
 begin
+  FUpdating:=True;
+  try FMarkedOnly.Checked:=False; finally FUpdating:=False; end;
   FSearch.Enabled:=False;
   FDetailed:=False;
   FLinkedResultsValid:=False;
@@ -1060,18 +1228,59 @@ begin
   FRegularPlan.ClearSelection;
   FLinkedPlan.ClearSelection;
   if Assigned(FUnified) and FUnified.Ready then FUnified.RefreshMarks;
+  FUpdating:=True;
+  try FMarkedOnly.Checked:=False; finally FUpdating:=False; end;
   RenderPage;
+end;
+
+procedure TfrmBookDuplicates.MarkByRule(Sender: TObject);
+var Dialog: TDuplicateMarkRuleForm; Worker: TDuplicateScanWorker; Progress: TImportProgressFormEx;
+begin
+  if not FRuleButton.Enabled then Exit;
+  Dialog:=TDuplicateMarkRuleForm.CreateForRules(Self);
+  try
+    if Dialog.ShowModal<>mrOk then Exit;
+    Worker:=TDuplicateScanWorker.Create(FRegularPlan);
+    Worker.FUnified:=FUnified; Worker.FRunRule:=True; Worker.FMarkRule:=Dialog.Rule;
+  finally Dialog.Free; end;
+  Progress:=TImportProgressFormEx.Create(Self);
+  try
+    Progress.Caption:='Отметка копий по правилу'; Progress.WorkerThread:=Worker;
+    Progress.CloseOnTimer:=True; Progress.Timer.Interval:=1;
+    Progress.PopupMode:=pmExplicit; Progress.PopupParent:=Self;
+    Progress.ShowModal; Worker.WaitFor;
+    if Assigned(Worker.FatalException) then raise Exception.Create(Exception(Worker.FatalException).Message);
+    if Worker.FError<>'' then
+    begin FDetails.Lines.Text:=Worker.FError; Exit; end;
+    if Worker.FMarked.Copies>0 then
+    begin
+      FUpdating:=True;
+      try FUnmarkedOnly.Checked:=False; FMarkedOnly.Checked:=True;
+      finally FUpdating:=False; end;
+      FOffset:=0;
+      RenderPage;
+      FDetails.Lines.Text:=Format('Добавлено отметок: %d в %d группах. Проверьте копии перед удалением.',
+        [Worker.FMarked.Copies,Worker.FMarked.Groups]);
+    end
+    else FDetails.Lines.Text:='Правило не добавило отметок. Проверьте условия и уже отмеченные книги.';
+  finally Progress.Free; Worker.Free; UpdateStatus; end;
 end;
 
 procedure TfrmBookDuplicates.FilterGroups(Sender: TObject);
 begin
+  if FUpdating then Exit;
+  FUpdating:=True;
+  try
+    if (Sender=FMarkedOnly) and FMarkedOnly.Checked then FUnmarkedOnly.Checked:=False;
+    if (Sender=FUnmarkedOnly) and FUnmarkedOnly.Checked then FMarkedOnly.Checked:=False;
+  finally FUpdating:=False; end;
   FOffset:=0;
   RenderPage;
 end;
 
 function TfrmBookDuplicates.VisibleGroupCount: Integer;
 begin
-  if Assigned(FUnified) and FUnified.Ready then Exit(FUnified.GroupCount(FUnmarkedOnly.Checked));
+  if Assigned(FUnified) and FUnified.Ready then Exit(FUnified.GroupCount(FUnmarkedOnly.Checked,FMarkedOnly.Checked));
   Result:=FPlan.GroupCount;
   if FUnmarkedOnly.Checked and not FPlan.LinkedMode then
     Dec(Result,FPlan.SelectedCount);
@@ -1088,7 +1297,8 @@ begin
     FGroups.Items.Clear; FCopies.Items.Clear; FBooks:=nil; FPage:=nil; FUseGroup.Checked:=False;
     FUnifiedBooks:=nil;
     FCopies.Checkboxes:=FPlan.LinkedMode and not (Assigned(FUnified) and FUnified.Ready);
-    if Assigned(FUnified) and FUnified.Ready then FPage:=FUnified.Groups(FOffset,50,FUnmarkedOnly.Checked)
+    FCopies.MultiSelect:=Assigned(FUnified) and FUnified.Ready;
+    if FCopies.MultiSelect then FPage:=FUnified.Groups(FOffset,50,FUnmarkedOnly.Checked,FMarkedOnly.Checked)
     else if FPlan.Ready then FPage:=FPlan.Groups(FOffset,50,FUnmarkedOnly.Checked);
     for var Group in FPage do
     begin
@@ -1304,9 +1514,9 @@ begin
   begin
     try
       Index:=FGroups.Selected.Index;
-      FUnified.Choose(FPage[Index].ID,FCopies.Selected.Index,FPage[Index].Selected);
-      FPage:=FUnified.Groups(FOffset,50,FUnmarkedOnly.Checked);
-      SelectGroup(FGroups,FGroups.Selected,True);
+      var GroupID:=FPage[Index].ID;
+      FUnified.Choose(GroupID,FCopies.Selected.Index,FUseGroup.Checked);
+      RenderPage(GroupID,Index);
     except on E:Exception do MessageDlg(E.Message,mtInformation,[mbOK],0); end;
     UpdateStatus; Exit;
   end;
@@ -1331,10 +1541,10 @@ begin
   begin
     try
       FUnified.Choose(FPage[Index].ID,-1,FUseGroup.Checked);
-      FPage:=FUnified.Groups(FOffset,50,FUnmarkedOnly.Checked);
-      if FUnmarkedOnly.Checked then RenderPage
+      if FUnmarkedOnly.Checked or FMarkedOnly.Checked then RenderPage(FPage[Index].ID,Index)
       else
       begin
+        FPage:=FUnified.Groups(FOffset,50);
         FGroups.Selected.SubItems[1]:=IfThen(FPage[Index].Selected,IntToStr(FPage[Index].SelectedCopies),'—');
         SelectGroup(FGroups,FGroups.Selected,True);
       end;

@@ -19,6 +19,19 @@ type
     Identity, Title: string;
     Selected: Boolean;
   end;
+  TDuplicateRuleKind = (drkAnyFormat, drkFB2, drkUSR, drkOtherFormat, drkExactFormat);
+  TDuplicateSizeOrder = (dsoCurrent, dsoKeepSmaller, dsoKeepLarger);
+  TDuplicateMarkRule = record
+    Kind: TDuplicateRuleKind;
+    Format: string;
+    MinimumBytes, MaximumBytes: Int64;
+    SizeOrder: TDuplicateSizeOrder;
+    IncludeMetadataMatches: Boolean;
+    function Matches(const Book: TBookRecord): Boolean;
+  end;
+  TDuplicateRuleResult = record
+    Groups, Copies: Integer;
+  end;
   TDuplicatePairVisitor = reference to procedure(const Kept, Selected: TBookRecord);
   TDuplicateDeletionCursor = record
     Archive: string;
@@ -48,6 +61,7 @@ type
     function PrioritySourceTable: string;
     procedure ReadSelectionCounts;
     procedure LoadPersonalProtection;
+    procedure CreateExplicitMarks;
     function LinkedBooks(BookID: Integer; const PrimaryCaption: string = ''): TArray<TDuplicateBook>;
     function LinkedCopy(const CopyKey: string; BookID: Integer; out SourceName: string): TBookRecord;
     function PreferredLinkedLocation(const Current: TBookRecord; const CopyKey: string;
@@ -132,18 +146,24 @@ type
     FCanceled: TMergeCanceled;
     function QueryCanceled: Boolean;
     function TableName: string;
+    function WriteCopyMarks(GroupID: Integer; const Copies: TArray<TUnifiedDuplicateCopy>;
+      const Requested: TArray<Boolean>): Integer;
   public
     constructor Create(Regular, Linked: TBookDuplicatePlan);
     procedure Build(const Canceled:TMergeCanceled = nil; const Progress:TMergeProgress = nil);
     procedure RefreshMarks;
     procedure RefreshFamilyMarks(GroupID:Integer);
     procedure ReleaseSnapshots;
+    function MarkByRule(const Rule: TDuplicateMarkRule; const Canceled: TMergeCanceled = nil;
+      const Progress: TMergeProgress = nil): TDuplicateRuleResult;
+    function MarkSelectedCopies(GroupID: Integer; const Indices: TArray<Integer>; Mark: Boolean): Integer;
     function RefreshAfterSingleRemoval(const Selection: TSingleDuplicateRemoval;
       CatalogueChanged: Boolean): Integer;
     procedure Choose(GroupID,CopyIndex:Integer; Selected:Boolean);
-    function GroupCount(UnmarkedOnly:Boolean = False): Integer;
+    function GroupCount(UnmarkedOnly:Boolean = False; MarkedOnly:Boolean = False): Integer;
     function SelectedCount: Integer;
-    function Groups(Offset,Limit:Integer; UnmarkedOnly:Boolean = False):TArray<TDuplicateGroup>;
+    function Groups(Offset,Limit:Integer; UnmarkedOnly:Boolean = False;
+      MarkedOnly:Boolean = False):TArray<TDuplicateGroup>;
     function Books(GroupID:Integer):TArray<TUnifiedDuplicateCopy>;
     property Ready:Boolean read FReady;
   end;
@@ -155,7 +175,7 @@ function DuplicateCandidateKey(const Book: TBookRecord; const LibraryNamespace: 
 
 implementation
 
-uses System.IniFiles, System.IOUtils, System.StrUtils, System.Hash, System.JSON, Winapi.Windows,
+uses System.IniFiles, System.IOUtils, System.StrUtils, System.Hash, System.JSON, System.Math, Winapi.Windows,
   unit_CollectionSpace, unit_LibrarySourceID,
   unit_ReaderCache, unit_ReaderNoteBooks, unit_ReaderAnnotations, unit_Consts, unit_CollectionBackup,
   unit_ZipMemberDeletion, unit_BookDeletionInventory, unit_BookDeletionMembers, SQLite3;
@@ -595,6 +615,7 @@ begin
       'Selected INTEGER DEFAULT 0,Manual INTEGER NOT NULL DEFAULT 0)');
     FStage.ExecSQL('INSERT INTO DuplicateGroups(Identity,Count,KeepID) SELECT Identity,count(*),min(BookID) FROM Candidates GROUP BY Identity HAVING count(*)>1 ORDER BY min(BookID)');
     FGroupCount:=FStage.QuerySingleInt('SELECT count(*) FROM DuplicateGroups');
+    CreateExplicitMarks;
     LoadSourceChoices;
     Check;
     AlignPrioritySources;
@@ -797,6 +818,7 @@ begin
       FStage.Commit;
       FStage.ExecSQL('CREATE INDEX LinkedAliasesByFile ON LinkedFileAliases(Representative)');
       FStage.ExecSQL('CREATE INDEX LinkedSources ON LinkedCopies(SourceID,Selected,BookID,CopyKey)');
+      FStage.ExecSQL('CREATE INDEX LinkedCopiesByBook ON LinkedCopies(BookID,CopyKey)');
       FStage.ExecSQL('UPDATE LinkedSourceChoices AS a SET Caption=Name || CASE WHEN '+
         'EXISTS(SELECT 1 FROM LinkedSourceChoices b WHERE b.SourceID<>a.SourceID AND b.Name=a.Name '+
         'AND EXISTS(SELECT 1 FROM LinkedCopies c WHERE c.SourceID=b.SourceID)) '+
@@ -978,6 +1000,13 @@ begin
   finally SQLiteCancelCallback:=Previous; FCanceled:=nil; end;
 end;
 
+procedure TBookDuplicatePlan.CreateExplicitMarks;
+begin
+  FStage.ExecSQL('ALTER TABLE DuplicateGroups ADD COLUMN Partial INTEGER NOT NULL DEFAULT 0');
+  FStage.ExecSQL('CREATE TABLE ExplicitRemoved(GroupID INTEGER NOT NULL,BookID INTEGER NOT NULL,'+
+    'PRIMARY KEY(GroupID,BookID)) WITHOUT ROWID');
+end;
+
 procedure TBookDuplicatePlan.ClearSelection;
 begin
   if not FReady then Exit;
@@ -992,7 +1021,15 @@ begin
       FStage.Commit;
     except FStage.Rollback; raise; end;
   end
-  else FStage.ExecSQL('UPDATE DuplicateGroups SET Selected=0,Manual=0 WHERE Selected<>0 OR Manual<>0');
+  else
+  begin
+    FStage.Start;
+    try
+      FStage.ExecSQL('DELETE FROM ExplicitRemoved');
+      FStage.ExecSQL('UPDATE DuplicateGroups SET Selected=0,Manual=0,Partial=0 WHERE Selected<>0 OR Manual<>0');
+      FStage.Commit;
+    except FStage.Rollback; raise; end;
+  end;
   FSingleRemovalID:=0;
   FSelectionCountsValid:=False;
 end;
@@ -1303,7 +1340,9 @@ begin
       Q:=FStage.NewQuery('SELECT BookID,'''',Count,BookID,(SELECT count(*) FROM LinkedCopies c WHERE c.BookID=g.BookID '+
         'AND c.Selected=1) FROM LinkedGroups g ORDER BY BookID LIMIT ? OFFSET ?')
     else
-      Q:=FStage.NewQuery('SELECT GroupID,Identity,Count,KeepID,CASE WHEN Selected=1 THEN Count-1 ELSE 0 END FROM DuplicateGroups '+
+      Q:=FStage.NewQuery('SELECT GroupID,Identity,Count,KeepID,CASE WHEN Selected=0 THEN 0 '+
+        'WHEN Partial=1 THEN (SELECT count(*) FROM ExplicitRemoved r WHERE r.GroupID=g.GroupID) '+
+        'ELSE Count-1 END FROM DuplicateGroups g '+
         IfThen(UnmarkedOnly,'WHERE Selected=0 ','')+'ORDER BY GroupID LIMIT ? OFFSET ?');
     try
       Q.SetParam(0,Limit); Q.SetParam(1,Offset); Q.Open;
@@ -1327,7 +1366,9 @@ begin
   if FLinkedMode then Exit(LinkedBooks(GroupID));
   Values:=TList<TDuplicateBook>.Create;
   try
-    IDs:=FStage.NewQuery('SELECT c.BookID,coalesce(nullif(s.PriorityCaption,''''),c.SourceName) '+
+    IDs:=FStage.NewQuery('SELECT c.BookID,coalesce(nullif(s.PriorityCaption,''''),c.SourceName),'+
+      '(g.Selected=1 AND c.BookID<>g.KeepID AND (g.Partial=0 OR EXISTS('+
+      'SELECT 1 FROM ExplicitRemoved r WHERE r.GroupID=g.GroupID AND r.BookID=c.BookID))) '+
       'FROM Candidates c JOIN DuplicateGroups g USING(Identity) LEFT JOIN RegularSourceChoices s USING(SourceID) '+
       'WHERE g.GroupID=? ORDER BY c.BookID');
     try
@@ -1340,6 +1381,7 @@ begin
             raise EInvalidOperation.Create('В группе больше 1000 записей. Автоматическое объединение такой группы недоступно.');
           Value:=Default(TDuplicateBook); Value.Book.BookKey:=CreateBookKey(IDs.FieldAsInt(0),FCID);
           Value.SourceName:=IDs.FieldAsString(1);
+          Value.Selected:=IDs.FieldAsBoolean(2);
           Q.Reset; Q.SetParam(0,IDs.FieldAsInt(0)); Q.Open;
           if Q.Eof then raise EInvalidOperation.Create('Запись книги исчезла из снимка.');
           Value.Book.LibID:=Q.FieldAsString(0); Value.Book.Title:=Q.FieldAsString(1);
@@ -1521,14 +1563,15 @@ begin
       raise EInvalidOperation.Create('У другой копии есть личные данные или история чтения. Оставьте её отдельной записью.');
   end;
   if not Found then raise EArgumentException.Create('Предпочтительная книга не входит в группу.');
-  FStage.ExecSQL('UPDATE DuplicateGroups SET KeepID=?,Selected=?,Manual=1 WHERE GroupID=?',[KeepID,Selected,GroupID]);
+  FStage.ExecSQL('DELETE FROM ExplicitRemoved WHERE GroupID=?',[GroupID]);
+  FStage.ExecSQL('UPDATE DuplicateGroups SET KeepID=?,Selected=?,Manual=1,Partial=0 WHERE GroupID=?',[KeepID,Selected,GroupID]);
   FSelectionCountsValid:=False;
 end;
 
 function TBookDuplicatePlan.PreviewSingleRemoval(GroupID: Integer; const Target: TDuplicateBook;
   LinkedPlan: TBookDuplicatePlan): TSingleDuplicateRemoval;
 var Original, Other: TBookRecord; Q: TSQLiteQuery; Identity, PrimaryIdentity, CopyKey, Name: string;
-  HasAlternatives: Boolean; PreferredID: Integer;
+  HasAlternatives, RetainedMarked: Boolean; PreferredID: Integer;
 begin
   if not FReady or FLinkedMode then raise EInvalidOperation.Create('Сначала найдите дубли книг.');
   Result:=Default(TSingleDuplicateRemoval);
@@ -1594,10 +1637,15 @@ begin
   if Original.IsLinkedSource then
     raise EReadError.Create('Книга добавлена ссылкой. Её запись можно удалить в каталоге, сохранив исходный файл.');
   PreferredID:=FStage.QuerySingleInt('SELECT KeepID FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
+  RetainedMarked:=True;
   for var Entry in Books(GroupID) do
     if (ReaderBookPhysicalIdentity(Entry.Book)<>'') and (ReaderBookPhysicalIdentity(Entry.Book)<>Identity) and
-      ((Result.Retained.BookKey.BookID=0) or (Entry.Book.BookKey.BookID=PreferredID)) then
+      ((Result.Retained.BookKey.BookID=0) or (Entry.Book.BookKey.BookID=PreferredID) or
+        (RetainedMarked and not Entry.Selected)) then
+    begin
       Result.Retained:=Entry.Book;
+      RetainedMarked:=Entry.Selected;
+    end;
   if Result.Retained.BookKey.BookID=0 then
     raise EReadError.Create('Не удалось найти сохраняемую копию.');
 end;
@@ -1697,7 +1745,9 @@ begin
       KeepID:=Selection.Retained.BookKey.BookID;
       AddCard(Selection.Removed);
       AddCard(Selection.Retained);
-      Result.FStage.ExecSQL('INSERT INTO DuplicateGroups VALUES(?,?,2,?,0,0)',[Selection.GroupID,Identity,KeepID]);
+      Result.CreateExplicitMarks;
+      Result.FStage.ExecSQL('INSERT INTO DuplicateGroups(GroupID,Identity,Count,KeepID,Selected,Manual) VALUES(?,?,2,?,0,0)',
+        [Selection.GroupID,Identity,KeepID]);
       Result.FCatalogueKey:=FCatalogueKey;
       Result.FBaseDigest:=FBaseDigest;
       Result.FTitle:=FTitle;
@@ -1714,7 +1764,8 @@ begin
   if FLinkedMode then
     Query:=FStage.NewQuery('SELECT count(DISTINCT BookID),count(*) FROM LinkedCopies WHERE Selected=1')
   else
-    Query:=FStage.NewQuery('SELECT count(*),coalesce(sum(Count-1),0) FROM DuplicateGroups WHERE Selected<>0');
+    Query:=FStage.NewQuery('SELECT count(*),coalesce(sum(CASE WHEN Partial=0 THEN Count-1 ELSE '+
+      '(SELECT count(*) FROM ExplicitRemoved r WHERE r.GroupID=g.GroupID) END),0) FROM DuplicateGroups g WHERE Selected<>0');
   try
     Query.Open;
     FSelectedGroups:=Query.FieldAsInt(0);
@@ -1753,7 +1804,8 @@ begin
   if FLinkedMode then Query := FStage.NewQuery('SELECT BookID,CopyKey FROM LinkedCopies WHERE Selected=1 ' +
     'ORDER BY BookID,CopyKey LIMIT ? OFFSET ?', [Limit, Offset])
   else Query := FStage.NewQuery('SELECT g.KeepID,c.BookID FROM DuplicateGroups g JOIN Candidates c USING(Identity) ' +
-    'WHERE g.Selected<>0 AND g.KeepID<>c.BookID ORDER BY g.GroupID,c.BookID LIMIT ? OFFSET ?', [Limit, Offset]);
+    'WHERE g.Selected<>0 AND g.KeepID<>c.BookID AND (g.Partial=0 OR EXISTS(SELECT 1 FROM ExplicitRemoved r '+
+    'WHERE r.GroupID=g.GroupID AND r.BookID=c.BookID)) ORDER BY g.GroupID,c.BookID LIMIT ? OFFSET ?', [Limit, Offset]);
   try
     BookQuery := FSource.NewQuery('SELECT LibID,Folder,FileName,Ext,InsideNo,Title FROM Books WHERE BookID=?');
     try
@@ -2146,15 +2198,15 @@ begin
       CheckCanceled;
       var KeepID:=Selection.FieldAsInt(1);
       var Group:=Books(Selection.FieldAsInt(0));
-      if FSingleRemovalID>0 then
-      begin
-        var Pair: TArray<TDuplicateBook>:=nil;
+      var Included:=TList<TDuplicateBook>.Create;
+      try
         for var Entry in Group do
-          if (Entry.Book.BookKey.BookID=KeepID) or (Entry.Book.BookKey.BookID=FSingleRemovalID) then
-            Pair:=Pair+[Entry];
-        if Length(Pair)<>2 then raise EReadError.Create('Выбранная копия изменилась. Обновите список дублей.');
-        Group:=Pair;
-      end;
+          if (Entry.Book.BookKey.BookID=KeepID) or
+            ((FSingleRemovalID>0) and (Entry.Book.BookKey.BookID=FSingleRemovalID)) or
+            ((FSingleRemovalID=0) and Entry.Selected) then Included.Add(Entry);
+        Group:=Included.ToArray;
+      finally Included.Free; end;
+      if Length(Group)<2 then raise EReadError.Create('Выбранные копии изменились. Обновите список дублей.');
       BlockReason := 0;
       PreferredKey:='';
       if CheckPromotions then
@@ -2445,11 +2497,14 @@ begin
       begin
         Check; GroupID:=GroupsQuery.FieldAsInt(0); KeepID:=GroupsQuery.FieldAsInt(1);
         // Recheck freshly committed personal data under the reservation.
-        Choose(GroupID,KeepID,True); Values:=Books(GroupID);
+        Values:=Books(GroupID);
         if Length(Values)<2 then raise EInvalidOperation.Create('Группа повторов пуста.');
         for var Value in Values do
         begin
           LoseID:=Value.Book.BookKey.BookID;
+          if not Value.Selected and (LoseID<>KeepID) then Continue;
+          if Value.Selected and Value.HasPersonalData then
+            raise EInvalidOperation.Create('У выбранной копии есть личные данные или история чтения.');
           SameQuery('SELECT * FROM Books WHERE BookID=?',[LoseID]);
           SameQuery('SELECT * FROM Author_List WHERE BookID=? ORDER BY AuthorID',[LoseID]);
           SameQuery('SELECT * FROM Genre_List WHERE BookID=? ORDER BY GenreCode',[LoseID]);
@@ -2661,6 +2716,178 @@ begin
   except FRegular.FStage.Rollback; raise; end;
 end;
 
+function TDuplicateMarkRule.Matches(const Book: TBookRecord): Boolean;
+var Extension, Archive: string;
+begin
+  if (MinimumBytes>0) and (Book.Size<MinimumBytes) then Exit(False);
+  if (MaximumBytes>0) and ((Book.Size<=0) or (Book.Size>MaximumBytes)) then Exit(False);
+  Extension:=LowerCase(Book.FileExt.TrimLeft(['.']));
+  case Kind of
+    drkFB2: Result:=Extension='fb2';
+    drkUSR:
+      begin
+        Archive:=LowerCase(ExtractFileName(Book.Folder));
+        Result:=Archive.StartsWith('f.usr-') and MatchText(ExtractFileExt(Archive),['.zip','.7z','.rar']);
+      end;
+    drkOtherFormat: Result:=(Extension<>'') and (Extension<>'fb2');
+    drkExactFormat: Result:=SameText(Extension,Format);
+  else Result:=True;
+  end;
+end;
+
+function TUnifiedDuplicateView.WriteCopyMarks(GroupID: Integer; const Copies: TArray<TUnifiedDuplicateCopy>;
+  const Requested: TArray<Boolean>): Integer;
+var Marks: TArray<Boolean>; Keep, PrimaryMarks: Integer; Stage: TSQLiteDatabase; Changed: Boolean;
+
+  function CanMark(Index: Integer): Boolean;
+  begin
+    var Entry:=Copies[Index].Value;
+    if (Length(Copies[Index].Origins)<>1) or Entry.HasPersonalData or Entry.Book.IsLinkedSource then Exit(False);
+    if Entry.CopyKey<>'' then Exit(True);
+    Result:=(GroupID>0) and (FRegular.FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+TableName+
+      ' WHERE BookID=?)',[Entry.Book.BookKey.BookID])=0);
+  end;
+
+begin
+  Result:=0;
+  if Length(Copies)<2 then Exit;
+  Marks:=Copy(Requested); Keep:=-1;
+  // Keep a primary file for the family and for every retained linked card.
+  for var I:=0 to High(Copies) do
+  begin
+    if Marks[I] then Marks[I]:=CanMark(I);
+    if not Marks[I] and (Copies[I].Value.CopyKey='') then
+      if (Keep<0) or Copies[I].Kept then Keep:=I;
+  end;
+  if Keep<0 then
+  begin
+    for var I:=0 to High(Copies) do if Copies[I].Value.CopyKey='' then
+      if (Keep<0) or Copies[I].Kept then Keep:=I;
+    if Keep<0 then Exit;
+    Marks[Keep]:=False;
+  end;
+  Changed:=False;
+  for var I:=0 to High(Copies) do
+  begin
+    if Marks[I] then Inc(Result);
+    Changed:=Changed or (Marks[I]<>Copies[I].Selected);
+  end;
+  if not Changed then Exit;
+  Stage:=FRegular.FStage;
+  PrimaryMarks:=0;
+  if GroupID>0 then Stage.ExecSQL('DELETE FROM ExplicitRemoved WHERE GroupID=?',[GroupID]);
+  for var I:=0 to High(Copies) do
+  begin
+    var Entry:=Copies[I].Value;
+    if Entry.CopyKey<>'' then
+    begin
+      if Marks[I]<>Copies[I].Selected then
+        FLinked.FStage.ExecSQL('UPDATE LinkedCopies SET Selected=?,Manual=1 WHERE CopyKey=?',
+          [Ord(Marks[I]),Entry.CopyKey]);
+    end
+    else if Marks[I] then
+    begin
+      Stage.ExecSQL('INSERT INTO ExplicitRemoved VALUES(?,?)',[GroupID,Entry.Book.BookKey.BookID]);
+      Inc(PrimaryMarks);
+    end;
+  end;
+  if GroupID>0 then
+  begin
+    Stage.ExecSQL('UPDATE DuplicateGroups SET KeepID=?,Selected=?,Partial=1,Manual=1 WHERE GroupID=?',
+      [Copies[Keep].Value.Book.BookKey.BookID,Ord(PrimaryMarks>0),GroupID]);
+    FLinked.FStage.ExecSQL('DELETE FROM MixedSelection WHERE GroupID=?',[GroupID]);
+  end;
+  RefreshFamilyMarks(GroupID);
+  FRegular.FSelectionCountsValid:=False;
+  FLinked.FSelectionCountsValid:=False;
+end;
+
+function TUnifiedDuplicateView.MarkByRule(const Rule: TDuplicateMarkRule; const Canceled: TMergeCanceled;
+  const Progress: TMergeProgress): TDuplicateRuleResult;
+var Families: TSQLiteQuery; Previous: TSQLiteCancelCallback; Total, Done, GroupID, Marked: Integer;
+  MinSize, MaxSize: Int64; Copies: TArray<TUnifiedDuplicateCopy>; Marks: TArray<Boolean>;
+begin
+  Result:=Default(TDuplicateRuleResult);
+  if not FReady then raise EInvalidOperation.Create('Сначала найдите дубли книг.');
+  Previous:=SQLiteCancelCallback;
+  FCanceled:=Canceled; SQLiteCancelCallback:=QueryCanceled;
+  try
+    Total:=GroupCount(True); Done:=0;
+    FRegular.FStage.Start;
+    try
+      FLinked.FStage.Start;
+      try
+        Families:=FRegular.FStage.NewQuery('WITH Unmarked AS MATERIALIZED ('+
+          'SELECT g.GroupID AS ID FROM DuplicateGroups g WHERE g.Selected=0 AND g.Count<=1000 '+
+          'AND (? OR g.Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'') AND '+
+          'NOT EXISTS(SELECT 1 FROM '+TableName+' o WHERE o.FamilyID=g.GroupID AND o.SelectedCopies>0) '+
+          'UNION ALL SELECT FamilyID FROM '+TableName+' WHERE FamilyID<0 AND SelectedCopies=0 AND ExtraCopies<1000) '+
+          'SELECT ID FROM Unmarked',[Ord(Rule.IncludeMetadataMatches)]);
+        try
+          Families.Open;
+          while not Families.Eof do
+          begin
+            if QueryCanceled then Abort;
+            GroupID:=Families.FieldAsInt(0);
+            Copies:=Books(GroupID);
+            SetLength(Marks,Length(Copies)); MinSize:=High(Int64); MaxSize:=0;
+            if Rule.SizeOrder<>dsoCurrent then
+              for var CopyEntry in Copies do if CopyEntry.Value.Book.Size>0 then
+              begin
+                MinSize:=Min(MinSize,CopyEntry.Value.Book.Size);
+                MaxSize:=Max(MaxSize,CopyEntry.Value.Book.Size);
+              end;
+            var AnyMatch:=False;
+            for var I:=0 to High(Copies) do
+            begin
+              var Book:=Copies[I].Value.Book;
+              Marks[I]:=Rule.Matches(Book) and ((Rule.SizeOrder=dsoCurrent) or ((Book.Size>0) and
+                (((Rule.SizeOrder=dsoKeepSmaller) and (Book.Size>MinSize)) or
+                 ((Rule.SizeOrder=dsoKeepLarger) and (Book.Size<MaxSize)))));
+              AnyMatch:=AnyMatch or Marks[I];
+            end;
+            if AnyMatch then
+            begin
+              Marked:=WriteCopyMarks(GroupID,Copies,Marks);
+              if Marked>0 then begin Inc(Result.Groups); Inc(Result.Copies,Marked); end;
+            end;
+            Inc(Done);
+            if Assigned(Progress) and (Done mod 128=0) then Progress(Done,Total);
+            Families.Next;
+          end;
+        finally Families.Free; end;
+        if QueryCanceled then Abort;
+        FLinked.FStage.Commit;
+      except FLinked.FStage.Rollback; raise; end;
+      FRegular.FStage.Commit;
+    except FRegular.FStage.Rollback; raise; end;
+    if Assigned(Progress) then Progress(Total,Total);
+  finally SQLiteCancelCallback:=Previous; FCanceled:=nil; end;
+end;
+
+function TUnifiedDuplicateView.MarkSelectedCopies(GroupID: Integer; const Indices: TArray<Integer>;
+  Mark: Boolean): Integer;
+var Copies: TArray<TUnifiedDuplicateCopy>; Wanted: TArray<Boolean>;
+begin
+  Copies:=Books(GroupID);
+  SetLength(Wanted,Length(Copies));
+  for var I:=0 to High(Copies) do Wanted[I]:=Copies[I].Selected;
+  for var Index in Indices do
+  begin
+    if (Index<0) or (Index>=Length(Copies)) then raise EArgumentOutOfRangeException.Create('Выбранная копия');
+    Wanted[Index]:=Mark;
+  end;
+  FRegular.FStage.Start;
+  try
+    FLinked.FStage.Start;
+    try
+      Result:=WriteCopyMarks(GroupID,Copies,Wanted);
+      FLinked.FStage.Commit;
+    except FLinked.FStage.Rollback; raise; end;
+    FRegular.FStage.Commit;
+  except FRegular.FStage.Rollback; raise; end;
+end;
+
 procedure TUnifiedDuplicateView.ReleaseSnapshots;
 begin
   FreeAndNil(FRegular.FSource);
@@ -2685,8 +2912,13 @@ begin
     Stage.Start;
     try
       Stage.ExecSQL('DELETE FROM Candidates WHERE BookID=?',[BookID]);
+      Stage.ExecSQL('DELETE FROM ExplicitRemoved WHERE GroupID=? AND BookID=?',[GroupID,BookID]);
       Stage.ExecSQL('UPDATE DuplicateGroups SET Count=Count-1,KeepID=CASE WHEN KeepID=? THEN ? ELSE KeepID END '+
         'WHERE GroupID=?',[BookID,Selection.Retained.BookKey.BookID,GroupID]);
+      Stage.ExecSQL('DELETE FROM ExplicitRemoved WHERE GroupID=? AND '+
+        'BookID=(SELECT KeepID FROM DuplicateGroups WHERE GroupID=?)',[GroupID,GroupID]);
+      Stage.ExecSQL('UPDATE DuplicateGroups SET Selected=0 WHERE GroupID=? AND Partial=1 AND '+
+        'NOT EXISTS(SELECT 1 FROM ExplicitRemoved r WHERE r.GroupID=?)',[GroupID,GroupID]);
       if FReady then Stage.ExecSQL('DELETE FROM '+TableName+' WHERE BookID=?',[BookID]);
       Count:=Stage.QuerySingleInt('SELECT Count FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
       if Count<2 then
@@ -2769,14 +3001,15 @@ begin
     'SELECT FamilyID FROM '+TableName+' WHERE SelectedCopies>0)');
 end;
 
-function TUnifiedDuplicateView.GroupCount(UnmarkedOnly:Boolean):Integer;
+function TUnifiedDuplicateView.GroupCount(UnmarkedOnly,MarkedOnly:Boolean):Integer;
 begin
   if not FReady then Exit(0);
+  if MarkedOnly then Exit(SelectedCount);
   Result:=FRegular.GroupCount+FRegular.FStage.QuerySingleInt('SELECT count(*) FROM '+TableName+' WHERE FamilyID<0');
   if UnmarkedOnly then Dec(Result,SelectedCount);
 end;
 
-function TUnifiedDuplicateView.Groups(Offset,Limit:Integer; UnmarkedOnly:Boolean):TArray<TDuplicateGroup>;
+function TUnifiedDuplicateView.Groups(Offset,Limit:Integer; UnmarkedOnly,MarkedOnly:Boolean):TArray<TDuplicateGroup>;
 var Query:TSQLiteQuery; Values:TList<TDuplicateGroup>; Group:TDuplicateGroup;
 begin
   if not FReady then raise EInvalidOperation.Create('Сначала найдите копии книг.');
@@ -2788,7 +3021,8 @@ begin
       '(g.Selected=1 OR EXISTS(SELECT 1 FROM '+TableName+' o WHERE o.FamilyID=g.GroupID AND o.SelectedCopies>0)) AS Marked '+
       'FROM DuplicateGroups g UNION ALL '+
       'SELECT FamilyID,BookID,1,BookID,'''',SelectedCopies>0 FROM '+TableName+' WHERE FamilyID<0) '+
-      'SELECT ID,KeepID,Marked,Identity FROM Families '+IfThen(UnmarkedOnly,'WHERE Marked=0 ','')+
+      'SELECT ID,KeepID,Marked,Identity FROM Families '+
+      IfThen(MarkedOnly,'WHERE Marked=1 ',IfThen(UnmarkedOnly,'WHERE Marked=0 ',''))+
       'ORDER BY Kind,Ordinal LIMIT ? OFFSET ?',[Limit,Offset]);
     try
       Query.Open;
@@ -2809,7 +3043,7 @@ end;
 
 function TUnifiedDuplicateView.Books(GroupID:Integer):TArray<TUnifiedDuplicateCopy>;
 var Values:TList<TUnifiedDuplicateCopy>; Physical:TDictionary<string,Integer>;
-  Selected, MetadataMatch:Boolean; KeepID:Integer;
+  MetadataMatch:Boolean; KeepID:Integer;
   procedure Add(const Entry:TDuplicateBook; Kept,Marked:Boolean);
   var Key:string; Index:Integer; Value:TUnifiedDuplicateCopy;
   begin
@@ -2841,7 +3075,6 @@ begin
     else
     begin
       KeepID:=FRegular.FStage.QuerySingleInt('SELECT KeepID FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
-      Selected:=FRegular.FStage.QuerySingleInt('SELECT Selected FROM DuplicateGroups WHERE GroupID=?',[GroupID])<>0;
       MetadataMatch:=FRegular.FStage.QuerySingleInt('SELECT Identity LIKE ? FROM DuplicateGroups WHERE GroupID=?',
         [LOCAL_DUPLICATE_KEY_PREFIX+'%',GroupID])<>0;
       for var Card in FRegular.Books(GroupID) do
@@ -2849,8 +3082,8 @@ begin
         var Owner:=Card.Book.BookKey.BookID;
         if FRegular.FStage.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM '+TableName+' WHERE BookID=?)',[Owner])<>0 then
           for var Entry in FLinked.LinkedBooks(Owner,IfThen(MetadataMatch,Card.SourceName,'')) do
-            Add(Entry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or (Selected and (Owner<>KeepID)))
-        else Add(Card,Owner=KeepID,Selected and (Owner<>KeepID));
+            Add(Entry,(Owner=KeepID) and (Entry.CopyKey=''),Entry.Selected or ((Entry.CopyKey='') and Card.Selected))
+        else Add(Card,Owner=KeepID,Card.Selected);
       end;
     end;
     Result:=Values.ToArray;

@@ -676,6 +676,8 @@ type
     OptInMetadataMatches, SawMetadataOptionUnchecked: Boolean;
     OpenedCopy: TBookRecord;
     PriorityFirst, AlsoShown: string;
+    MarkRule, MarkRuleShown: Boolean;
+    RuleKind, RuleSizeOrder: Integer;
     procedure Tick(Sender: TObject);
     procedure OpenCopy(const Book: TBookRecord);
   end;
@@ -691,6 +693,23 @@ begin
   begin
     var Dialog:=Screen.Forms[I];
     if not Dialog.Visible then Continue;
+    if MarkRule and (Dialog.Name='DuplicateMarkRuleForm') then
+    begin
+      var Kind:=TComboBox(Dialog.FindComponent('DuplicateRuleKind'));
+      var SizeOrder:=TComboBox(Dialog.FindComponent('DuplicateRuleRelativeSize'));
+      Require((TEdit(Dialog.FindComponent('DuplicateRuleMinSize')).Text='') and
+        (TEdit(Dialog.FindComponent('DuplicateRuleMaxSize')).Text=''),
+        'The optional size filters do not start empty');
+      Kind.ItemIndex:=RuleKind;
+      SizeOrder.ItemIndex:=RuleSizeOrder;
+      TCheckBox(Dialog.FindComponent('DuplicateRuleMetadata')).Checked:=True;
+      Kind.OnChange(Kind);
+      var Preview:=TButton(Dialog.FindComponent('PreviewDuplicateRule'));
+      MarkRuleShown:=Preview.Enabled;
+      if Preview.Enabled then Preview.Click else Dialog.ModalResult:=mrCancel;
+      MarkRule:=False;
+      Exit;
+    end;
     if (PriorityFirst<>'') and (Dialog.FindComponent('lbDuplicateSourcePriority') is TListBox) then
     begin
       var Sources:=TListBox(Dialog.FindComponent('lbDuplicateSourcePriority'));
@@ -1566,11 +1585,11 @@ const CollectionName='USR and FB2 fixture';
 var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: TBookRecord;
   Form: TfrmBookDuplicates; Copies: TListView; Probe: TDuplicateFilePromptProbe; Timer: TTimer;
 
-  function AddCopy(const Archive, FileName, Ext, LibID: string): TBookRecord;
+  function AddCopy(const Archive, FileName, Ext, LibID: string; Size: Integer): TBookRecord;
   begin
     Result.Clear;
     Result.Title:='Разные форматы'; Result.Folder:=Archive; Result.FileName:=FileName;
-    Result.FileExt:=Ext; Result.Lang:='ru'; Result.Size:=100; Result.LibID:=LibID;
+    Result.FileExt:=Ext; Result.Lang:='ru'; Result.Size:=Size; Result.LibID:=LibID;
     Include(Result.BookProps,bpIsLocal);
     TAuthorsHelper.Add(Result.Authors,'Автор проверки','','');
     var BookID:=Catalog.InsertBook(Result,False,False);
@@ -1591,12 +1610,26 @@ var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: 
     finally Zip.Free; end;
   end;
 
-  procedure SelectCopy(const FileName: string);
+  procedure SelectCopy(const FileName: string; Extend: Boolean = False);
   begin
+    if not Extend then for var Item in Copies.Items do Item.Selected:=False;
     for var Item in Copies.Items do
       if Item.SubItems[4].EndsWith(' / '+FileName) then
       begin Item.Selected:=True; Item.Focused:=True; Exit; end;
     raise Exception.Create('Missing copy in the right pane: '+FileName);
+  end;
+
+  procedure RunRule(Kind: TDuplicateRuleKind; Order: TDuplicateSizeOrder; Expected: Integer);
+  begin
+    Probe.MarkRule:=True; Probe.MarkRuleShown:=False;
+    Probe.RuleKind:=Ord(Kind); Probe.RuleSizeOrder:=Ord(Order);
+    Timer.Enabled:=True;
+    try TButton(Form.FindComponent('btnMarkDuplicateRule')).Click;
+    finally Timer.Enabled:=False; end;
+    Require(Probe.MarkRuleShown and TCheckBox(Form.FindComponent('cbMarkedDuplicateGroups')).Checked and
+      (Form.Plan.SelectedRemovedCount=Expected),'File rule did not show or correctly mark the result');
+    TButton(Form.FindComponent('btnClearDuplicateSelection')).Click;
+    Require(Copies.Items.Count=4,'Clearing the rule left its filter active');
   end;
 
   procedure OpenResults;
@@ -1633,9 +1666,9 @@ begin
   ID:=SystemDB.CreateCollection(CollectionName,Root,Root+'books.hlc2',CT_PRIVATE_NONFB,
     Settings.SystemFileName[sfGenresNonFB2]);
   Catalog:=SystemDB.GetCollection(ID);
-  FB2:=AddCopy(FB2Archive,'keep','.fb2','flibusta:480101');
-  PDF:=AddCopy(USRArchive,'selected','.pdf','480102');
-  EPUB:=AddCopy(USRArchive,'another.epub','.epub','480103');
+  FB2:=AddCopy(FB2Archive,'keep','.fb2','flibusta:480101',300);
+  PDF:=AddCopy(USRArchive,'selected','.pdf','480102',600);
+  EPUB:=AddCopy(USRArchive,'another.epub','.epub','480103',200);
   Extra:=FB2; Extra.Folder:=''; Extra.FileName:='replacement';
   TFile.WriteAllText(Extra.GetBookFileName,'fixture replacement',TEncoding.UTF8);
   Catalog.SetCatalogBookCopy('fixture-original',CollectionName,FB2);
@@ -1659,6 +1692,19 @@ begin
       'The mixed formats were not explained');
     Require(not TButton(Form.FindComponent('btnSelectDuplicateSource')).Enabled,
       'One source was split into multiple priorities');
+    RunRule(drkUSR,dsoCurrent,2);
+    RunRule(drkAnyFormat,dsoKeepSmaller,1);
+    Require(Copies.MultiSelect,'The copy list does not support Ctrl and Shift');
+    SelectCopy('selected.pdf');
+    SelectCopy('another.epub.epub',True);
+    var MarkKey: Word:=VK_DELETE;
+    Copies.OnKeyDown(Copies,MarkKey,[]);
+    Require((MarkKey=0) and (Form.Plan.SelectedRemovedCount=2),
+      'Delete did not mark the two selected copies');
+    SelectCopy('another.epub.epub');
+    TMenuItem(Copies.PopupMenu.FindComponent('miUnmarkDuplicateCopies')).Click;
+    Require(Form.Plan.SelectedRemovedCount=1,'Unmarking one copy changed other marks');
+    TButton(Form.FindComponent('btnClearDuplicateSelection')).Click;
     SelectCopy('selected.pdf');
     TMenuItem(Copies.PopupMenu.FindComponent('miOpenDuplicateCopy')).Click;
     Require((Probe.OpenedCopy.GetBookFileName=PDF.GetBookFileName) and (Probe.OpenedCopy.FileName=PDF.FileName),
@@ -1689,7 +1735,7 @@ begin
     ConfirmRemoval('remove the last extra copy',False);
     Require(Copies.Items.Count=0,'Family without duplicates was left in the results');
   finally Form.Free; Timer.Free; Probe.Free; end;
-  Writeln('PASS same-source FB2/USR, exact open, scoped ZIP removal and retained linked-card primary');
+  Writeln('PASS USR and size rules, manual multiselect, scoped ZIP removal and retained linked-card primary');
 end;
 
 procedure TestLinkedDuplicateMassRemoval;
@@ -1967,6 +2013,7 @@ begin
     for var I:=0 to CopiesList.Items.Count-1 do
       if CopiesList.Items[I].SubItems[0].Contains('Preferred source') then KeepIndex:=I;
     Require(KeepIndex>=0,'Previously merged copy is absent from the normal family');
+    for var Item in CopiesList.Items do Item.Selected:=False;
     CopiesList.Items[KeepIndex].Selected:=True;
     TButton(Form.FindComponent('btnPreferDuplicateCopy')).Click;
     var Mark:=TCheckBox(Form.FindComponent('cbSelectDuplicateGroup'));
