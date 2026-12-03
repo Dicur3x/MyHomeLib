@@ -49,7 +49,7 @@ type
       out SourceName: string): TBookRecord;
     procedure ResetLinkedPromotions;
     procedure CreateSourcePriority(const SourcesByPriority: TArray<string>);
-    function RankRegularSources: Integer;
+    function RankRegularSources(IncludeMetadataMatches: Boolean): Integer;
     procedure RankLinkedSources(Combined: Boolean);
     procedure PlanLinkedPromotions(Combined: Boolean = False);
     procedure CommitLinkedPromotions;
@@ -71,9 +71,10 @@ type
     procedure AlignPrioritySources(Other: TBookDuplicatePlan = nil);
     function SelectSource(const SourceName: string; const Canceled: TMergeCanceled = nil): Integer;
     function SelectSourcePriority(const SourcesByPriority: TArray<string>;
-      const Canceled: TMergeCanceled = nil; AllowPrimaryPromotion: Boolean = False): Integer;
+      const Canceled: TMergeCanceled = nil; AllowPrimaryPromotion: Boolean = False;
+      IncludeMetadataMatches: Boolean = False): Integer;
     function SelectCombinedSourcePriority(LinkedPlan: TBookDuplicatePlan; const SourcesByPriority: TArray<string>;
-      const Canceled: TMergeCanceled; out LinkedSelected: Integer): Integer;
+      const Canceled: TMergeCanceled; out LinkedSelected: Integer; IncludeMetadataMatches: Boolean = False): Integer;
     procedure CheckCombinedSelection(RegularPlan: TBookDuplicatePlan; const Canceled: TMergeCanceled);
     procedure PreviewSelectedPromotion(var Value: TDuplicateBook);
     procedure ClearSelection;
@@ -997,7 +998,7 @@ begin
   end;
 end;
 
-function TBookDuplicatePlan.RankRegularSources: Integer;
+function TBookDuplicatePlan.RankRegularSources(IncludeMetadataMatches: Boolean): Integer;
 begin
   // Automatic selection never removes a card with personal data.
   FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID='+
@@ -1010,11 +1011,12 @@ begin
     'JOIN Candidates c USING(Identity) LEFT JOIN RegularSourceChoices s USING(SourceID) '+
     'LEFT JOIN temp.SourcePriority p ON p.Name=s.PriorityCaption '+
     'WHERE g.Manual=0 AND g.Count BETWEEN 2 AND 1000), Winners AS MATERIALIZED ('+
-    'SELECT GroupID,min(CASE WHEN Position=Best THEN BookID END) AS KeepID FROM RankedCards GROUP BY GroupID '+
+    'SELECT GroupID,min(CASE WHEN Position=Best THEN BookID END) AS KeepID, '+
+    'max(MetadataMatch) AS MetadataMatch,sum(Position=Best) AS BestCount FROM RankedCards GROUP BY GroupID '+
     'HAVING count(Position)=count(*) AND (max(MetadataMatch)<>0 OR sum(Position=Best)=1) '+
     'AND sum(CASE WHEN Protected<>0 AND Position<>Best THEN 1 ELSE 0 END)=0) '+
-    'UPDATE DuplicateGroups AS g SET KeepID=w.KeepID,Selected=(g.Identity NOT LIKE '''+
-    LOCAL_DUPLICATE_KEY_PREFIX+'%'') FROM Winners w WHERE g.GroupID=w.GroupID');
+    'UPDATE DuplicateGroups AS g SET KeepID=w.KeepID,Selected=(w.BestCount=1 AND (w.MetadataMatch=0 OR ?)) '+
+    'FROM Winners w WHERE g.GroupID=w.GroupID',[Ord(IncludeMetadataMatches)]);
   Result:=FStage.QuerySingleInt('SELECT count(*) FROM DuplicateGroups WHERE Manual=0 AND Selected=1');
 end;
 
@@ -1087,7 +1089,7 @@ begin
 end;
 
 function TBookDuplicatePlan.SelectSourcePriority(const SourcesByPriority: TArray<string>;
-  const Canceled: TMergeCanceled; AllowPrimaryPromotion: Boolean): Integer;
+  const Canceled: TMergeCanceled; AllowPrimaryPromotion, IncludeMetadataMatches: Boolean): Integer;
 var Previous: TSQLiteCancelCallback;
 begin
   if not FReady then
@@ -1110,7 +1112,7 @@ begin
         if AllowPrimaryPromotion then PlanLinkedPromotions;
         Result:=FStage.QuerySingleInt('SELECT count(*) FROM LinkedCopies WHERE Selected=1 AND Manual=0');
       end
-      else Result:=RankRegularSources;
+      else Result:=RankRegularSources(IncludeMetadataMatches);
       FStage.ExecSQL('DROP TABLE temp.SourcePriority');
       if QueryCanceled then Abort;
       FStage.Commit;
@@ -1120,7 +1122,8 @@ begin
 end;
 
 function TBookDuplicatePlan.SelectCombinedSourcePriority(LinkedPlan: TBookDuplicatePlan;
-  const SourcesByPriority: TArray<string>; const Canceled: TMergeCanceled; out LinkedSelected: Integer): Integer;
+  const SourcesByPriority: TArray<string>; const Canceled: TMergeCanceled; out LinkedSelected: Integer;
+  IncludeMetadataMatches: Boolean): Integer;
 var Previous: TSQLiteCancelCallback; LinkedStage: TSQLiteDatabase;
   Rows, Insert: TSQLiteQuery;
 
@@ -1161,7 +1164,7 @@ begin
     AlignPrioritySources(LinkedPlan);
     CreateSourcePriority(SourcesByPriority);
     LinkedPlan.CreateSourcePriority(SourcesByPriority);
-    Result:=RankRegularSources;
+    Result:=RankRegularSources(IncludeMetadataMatches);
     LinkedPlan.ResetLinkedPromotions;
 
     // Transfer IDs between the two temporary databases, then compare only
@@ -1173,10 +1176,9 @@ begin
       'JOIN Candidates c USING(BookID) JOIN DuplicateGroups g USING(Identity)');
     LinkedStage.ExecSQL('CREATE TEMP TABLE MixedCards(BookID INTEGER PRIMARY KEY,GroupID INTEGER NOT NULL,'+
       'SourceName TEXT NOT NULL,PriorityCaption TEXT NOT NULL,Protected INTEGER NOT NULL,Manual INTEGER NOT NULL)');
-    // Keep references in metadata-only families out of automatic marking,
-    // including the independent linked-copy ranking below.
+    // Rank a mixed family as a whole. Metadata matches require explicit opt-in.
     Transfer(FStage,LinkedStage,'SELECT c.BookID,g.GroupID,c.SourceName,coalesce(s.PriorityCaption,''''),c.Protected,'+
-      'max(g.Manual,g.Identity LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'') '+
+      IfThen(IncludeMetadataMatches,'g.Manual ','max(g.Manual,g.Identity LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'') ')+
       'FROM temp.MixedGroups m JOIN DuplicateGroups g USING(GroupID) JOIN Candidates c USING(Identity) '+
       'LEFT JOIN RegularSourceChoices s USING(SourceID)',
       'INSERT INTO temp.MixedCards VALUES(?,?,?,?,?,?)',6);
@@ -1210,8 +1212,9 @@ begin
     Transfer(LinkedStage,FStage,'SELECT GroupID,BookID FROM temp.MixedWinners','INSERT INTO temp.MixedWinners VALUES(?,?)',2);
     Dec(Result,FStage.QuerySingleInt('SELECT count(*) FROM DuplicateGroups g JOIN temp.MixedGroups m USING(GroupID) '+
       'WHERE g.Manual=0 AND g.Selected=1'));
-    FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID=(SELECT min(BookID) FROM Candidates c '+
-      'WHERE c.Identity=g.Identity) WHERE Manual=0 AND Identity NOT LIKE '''+LOCAL_DUPLICATE_KEY_PREFIX+'%'' '+
+    FStage.ExecSQL('UPDATE DuplicateGroups AS g SET Selected=0,KeepID=CASE WHEN Identity LIKE '''+
+      LOCAL_DUPLICATE_KEY_PREFIX+'%'' THEN KeepID ELSE (SELECT min(BookID) FROM Candidates c WHERE c.Identity=g.Identity) END '+
+      'WHERE Manual=0 '+
       'AND GroupID IN (SELECT GroupID FROM temp.MixedGroups)');
     FStage.ExecSQL('UPDATE DuplicateGroups AS g SET KeepID=w.BookID,Selected=1 FROM temp.MixedWinners w WHERE g.GroupID=w.GroupID');
     Inc(Result,FStage.QuerySingleInt('SELECT changes()'));

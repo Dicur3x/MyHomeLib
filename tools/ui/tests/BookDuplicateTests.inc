@@ -673,6 +673,7 @@ type
     Accept: Boolean;
     Count: Integer;
     DefaultNo: Boolean;
+    OptInMetadataMatches, SawMetadataOptionUnchecked: Boolean;
     PriorityFirst, AlsoShown: string;
     procedure Tick(Sender: TObject);
   end;
@@ -691,6 +692,9 @@ begin
         ((AlsoShown='') or (Sources.Items.IndexOf(AlsoShown)>=0)) then
       begin
         Sources.Items.Move(PreferredIndex,0);
+        var Mark:=Dialog.FindComponent('cbMarkMetadataDuplicates') as TCheckBox;
+        SawMetadataOptionUnchecked:=Assigned(Mark) and not Mark.Checked;
+        if Assigned(Mark) then Mark.Checked:=OptInMetadataMatches;
         Dialog.ModalResult:=mrOk;
         PriorityFirst:='';
       end
@@ -1435,6 +1439,117 @@ begin
     Writeln('PROFILE ordinary duplicate staging rows=',Total,' batches=',BatchCount,' ms=',Watch.ElapsedMilliseconds);
     Writeln('PASS over 100000 duplicate removals are staged in bounded archive batches without mutating the source');
   finally Plan.Free; end;
+end;
+
+procedure TestMetadataDuplicatePriority;
+const IndexedSource='Metadata priority fixture';
+  LocalSource='Локальные файлы';
+  ExtraSource='Attached source';
+var Catalog: IBookCollection; ID, Examined: Integer; Root, CatalogFile: string;
+  Preferred, Redundant, MixedPrimary, MixedExtra: TBookRecord; Plan: TBookDuplicatePlan;
+  Dialog: TfrmBookDuplicates; DeleteButton: TButton; Operation: TBookDeletionOperation;
+  Probe: TDuplicateFilePromptProbe; Timer: TTimer;
+
+  function AddCopy(const Title, FileName, Ext: string; Indexed: Boolean): TBookRecord;
+  begin
+    Result.Clear;
+    Result.Title:=Title; Result.FileName:=FileName; Result.FileExt:=Ext; Result.Lang:='ru'; Result.Size:=120;
+    if Indexed then Result.LibID:='flibusta:'+IntToStr(100+Examined)
+    else Result.LibID:=NewLocalBookID(False);
+    Include(Result.BookProps,bpIsLocal);
+    TAuthorsHelper.Add(Result.Authors,'Автор проверки','','');
+    var BookID:=Catalog.InsertBook(Result,False,False);
+    Require(BookID>0,'Could not create metadata priority fixture');
+    Catalog.GetBookRecord(CreateBookKey(BookID,ID),Result,False);
+    TFile.WriteAllText(Result.GetBookFileName,'fixture '+FileName,TEncoding.UTF8);
+    Inc(Examined);
+  end;
+
+  procedure ApplyDialogPriority(IncludeMetadata: Boolean);
+  begin
+    Probe.PriorityFirst:=IndexedSource;
+    Probe.OptInMetadataMatches:=IncludeMetadata;
+    Probe.SawMetadataOptionUnchecked:=False;
+    Timer.Enabled:=True;
+    try TButton(Dialog.FindComponent('btnSelectDuplicateSource')).Click;
+    finally Timer.Enabled:=False; end;
+    Require(Probe.SawMetadataOptionUnchecked,'The metadata matching option was missing or preselected');
+  end;
+
+begin
+  RequireIsolatedRegression;
+  Examined:=0;
+  Root:=IncludeTrailingPathDelimiter(TPath.Combine(Settings.AppPath,'metadata-priority'));
+  ForceDirectories(Root);
+  ID:=SystemDB.CreateCollection(IndexedSource,Root,Root+'books.hlc2',CT_PRIVATE_NONFB,
+    Settings.SystemFileName[sfGenresNonFB2]);
+  Catalog:=SystemDB.GetCollection(ID);
+  Preferred:=AddCopy('Один источник выше','keep','.fb2',True);
+  Redundant:=AddCopy(Preferred.Title,'redundant','.epub',False);
+  AddCopy('Равный приоритет','tie-a','.fb2',True);
+  AddCopy('Равный приоритет','tie-b','.fb2',True);
+  AddCopy('Равный приоритет','tie-local','.fb2',False);
+  AddCopy('Личные данные','protected-keep','.fb2',True);
+  var ReviewCopy:=AddCopy('Личные данные','protected-local','.fb2',False);
+  Catalog.SetRate(ReviewCopy.BookKey,4);
+  MixedPrimary:=AddCopy('Книга с дополнительным файлом','mixed-keep','.fb2',True);
+  var MixedLocal:=AddCopy(MixedPrimary.Title,'mixed-local','.fb2',False);
+  MixedExtra:=MixedPrimary;
+  MixedExtra.FileName:='mixed-extra';
+  TFile.WriteAllText(MixedExtra.GetBookFileName,'fixture linked file',TEncoding.UTF8);
+  Catalog.SetCatalogBookCopy('metadata-priority-primary',IndexedSource,MixedPrimary);
+  Catalog.SetCatalogBookCopy('metadata-priority-extra',ExtraSource,MixedExtra);
+  CatalogFile:=Settings.ExpandCollectionFileName(VarToStr(Catalog.GetProperty(PROP_DATAFILE)));
+  Plan:=TBookDuplicatePlan.Create(CatalogFile,Root,'flibusta',Settings.SystemFileName[sfSystemDB],
+    Root+'reader.ini',ID,Settings.WorkPath);
+  try
+    Plan.Preview;
+    Require(Plan.GroupCount=4,'Fixture lost a metadata group');
+    Require(Plan.SelectSourcePriority([IndexedSource,LocalSource])=0,'Default marks metadata-only matches');
+    Require(Plan.SelectSourcePriority([IndexedSource,LocalSource],nil,False,True)=2,
+      'Opt-in failed to mark unambiguous groups or marked a tie or personal data');
+    for var Group in Plan.Groups(0,50) do if Group.Selected then
+      Require((Group.KeepID=Preferred.BookKey.BookID) or (Group.KeepID=MixedPrimary.BookKey.BookID),
+        'Opt-in chose the wrong source');
+  finally Plan.Free; end;
+
+  Probe:=TDuplicateFilePromptProbe.Create;
+  Timer:=TTimer.Create(nil);
+  Timer.Enabled:=False; Timer.Interval:=25; Timer.OnTimer:=Probe.Tick;
+  Dialog:=TfrmBookDuplicates.CreateForCollection(frmMain,Catalog);
+  Operation:=nil;
+  try
+    Dialog.Show;
+    TButton(Dialog.FindComponent('btnFindBookDuplicates')).Click;
+    DeleteButton:=TButton(Dialog.FindComponent('btnDeleteDuplicateFiles'));
+    ApplyDialogPriority(False);
+    Require(not DeleteButton.Enabled,'Default unexpectedly enabled removal for metadata matches');
+    ApplyDialogPriority(True);
+    Require(DeleteButton.Enabled and (Dialog.Plan.SelectedCount=2) and (Dialog.Plan.SelectedRemovedCount=2) and
+      (Dialog.LinkedPlan.SelectedRemovedCount=1),'Bulk choice did not mark local and attached copies');
+    ApplyDialogPriority(False);
+    Require(not DeleteButton.Enabled,'Leaving the option off did not clear previous automatic metadata marks');
+    ApplyDialogPriority(True);
+    Require(FileExists(Redundant.GetBookFileName) and FileExists(MixedExtra.GetBookFileName),
+      'Marking duplicates changed book files');
+    Probe.Accept:=True; Timer.Enabled:=True;
+    try DeleteButton.Click; finally Timer.Enabled:=False; end;
+    Operation:=Dialog.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal');
+    Require((Probe.Count=1) and Probe.DefaultNo and Assigned(Operation),'Removal needs one explicit confirmation');
+  finally Dialog.Free; Timer.Free; Probe.Free; end;
+  try
+    var State:=RunLinkedCopyTestOperation(Operation,'metadata priority');
+    Require((State.Error='') and (State.CompletedBooks=2) and (State.CompletedCopies=1) and
+      (State.SkippedDuplicates=0),'Metadata duplicate removal did not finish: '+State.Error);
+    Require(FileExists(Preferred.GetBookFileName) and FileExists(MixedPrimary.GetBookFileName) and
+      FileExists(ReviewCopy.GetBookFileName) and not FileExists(Redundant.GetBookFileName) and
+      not FileExists(MixedLocal.GetBookFileName) and not FileExists(MixedExtra.GetBookFileName),
+      'Removal changed the wrong metadata duplicate files');
+    var DB:=TSQLiteDatabase.CreateReadOnly(CatalogFile);
+    try Require(DB.QuerySingleInt('SELECT count(*) FROM Books')=Examined-2,'Removed files left duplicate cards');
+    finally DB.Free; end;
+  finally Operation.Free; end;
+  Writeln('PASS optional metadata priority marks local and attached copies and removes them after confirmation');
 end;
 
 procedure TestLinkedDuplicateMassRemoval;

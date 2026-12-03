@@ -101,10 +101,13 @@ type
   TDuplicateSourcePriorityForm = class(TSourceDialogForm)
   private
     FList: TListBox;
+    FMetadataMatches: TCheckBox;
+    function GetIncludeMetadataMatches: Boolean;
     procedure MoveSource(Sender: TObject);
   public
     constructor CreateForSources(AOwner: TComponent; const Sources: TArray<string>);
     function ReadPriority: TArray<string>;
+    property IncludeMetadataMatches: Boolean read GetIncludeMetadataMatches;
   end;
 
   TDuplicateScanWorker = class(TCollectionWorker)
@@ -117,7 +120,7 @@ type
     FBackup: string;
     FSourceName: string;
     FSourcePriority, FSavedPriority: TArray<string>;
-    FPriorityApplied: Boolean;
+    FPriorityApplied, FIncludeMetadataMatches: Boolean;
     procedure ApplySourcePriority;
   protected
     procedure WorkFunction; override;
@@ -148,7 +151,7 @@ begin
   Font.Name:='Segoe UI';
   Font.Size:=9;
   ClientWidth:=540;
-  ClientHeight:=297;
+  ClientHeight:=365;
   HintLabel:=TLabel.Create(Self);
   HintLabel.Parent:=Self;
   HintLabel.AutoSize:=False;
@@ -169,10 +172,21 @@ begin
   Button:=AddButton('Ниже',418,91,110);
   Button.Tag:=1;
   Button.OnClick:=MoveSource;
-  Button:=AddButton('Применить порядок',223,255,189);
+  FMetadataMatches:=TCheckBox.Create(Self);
+  FMetadataMatches.Name:='cbMarkMetadataDuplicates';
+  FMetadataMatches.Parent:=Self;
+  FMetadataMatches.SetBounds(12,255,516,22);
+  FMetadataMatches.Caption:='Отмечать также совпадения по названию, авторам и языку';
+  HintLabel:=TLabel.Create(Self);
+  HintLabel.Parent:=Self;
+  HintLabel.AutoSize:=False;
+  HintLabel.WordWrap:=True;
+  HintLabel.SetBounds(30,282,498,36);
+  HintLabel.Caption:='У таких книг могут различаться издания и форматы. Проверьте копии перед удалением.';
+  Button:=AddButton('Отметить копии',223,323,189);
   Button.Default:=True;
   Button.ModalResult:=mrOk;
-  Button:=AddButton('Отмена',418,255,110);
+  Button:=AddButton('Отмена',418,323,110);
   Button.Cancel:=True;
   Button.ModalResult:=mrCancel;
   ScaleForPPI(PopupParent.CurrentPPI);
@@ -197,6 +211,11 @@ begin
   for var I:=0 to High(Result) do Result[I]:=FList.Items[I];
 end;
 
+function TDuplicateSourcePriorityForm.GetIncludeMetadataMatches: Boolean;
+begin
+  Result:=FMetadataMatches.Checked;
+end;
+
 constructor TDuplicateScanWorker.Create(Plan: TBookDuplicatePlan);
 begin inherited Create(INVALID_COLLECTION_ID); FPlan:=Plan; end;
 
@@ -214,9 +233,9 @@ begin
   SetComment('Выбор повторов по порядку источников…');
   if Assigned(FLinkedPlan) then
     FPlan.SelectCombinedSourcePriority(FLinkedPlan,FSourcePriority,
-      function: Boolean begin Result:=Canceled; end,LinkedSelected)
+      function: Boolean begin Result:=Canceled; end,LinkedSelected,FIncludeMetadataMatches)
   else FPlan.SelectSourcePriority(FSourcePriority,
-    function: Boolean begin Result:=Canceled; end);
+    function: Boolean begin Result:=Canceled; end,False,FIncludeMetadataMatches);
   FPriorityApplied:=True;
 end;
 
@@ -372,7 +391,7 @@ begin
   LabelText.Width:=974;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Top,'book-duplicates','Как выбрать и убрать дубли',
     'Нажмите «Найти дубли». Выберите книгу слева, чтобы увидеть её копии и пути справа.',
-    'В «Выбрать, что оставить…» можно поднять выше «Локальные файлы». Сюда входят свои файлы и живые папки. При совпадении только по сведениям о книге проверьте предложенную копию и вручную отметьте лишние.'+sLineBreak+sLineBreak+
+    'В «Выбрать, что оставить…» поставьте нужный источник первым. «Локальные файлы» включают свои файлы и живые папки. Чтобы отметить и совпадения по названию, авторам и языку, включите галочку в этом окне.'+sLineBreak+sLineBreak+
     'Сверьте отметки «Основная» и «К удалению». «Объединить в каталоге…» убирает повторные записи и сохраняет файлы. «Удалить копии с диска…» удаляет отмеченные копии.',
     110,'duplicates');
   FToolGuide.Name:='DuplicatesContextGuide';
@@ -411,8 +430,10 @@ begin
     FStatus.Left:=ScaleValue(172);
     FStatus.Width:=FStatus.Parent.ClientWidth-FStatus.Left-ScaleValue(12);
     ShownCount:=VisibleGroupCount;
-    FStatus.Caption:=Format('Книг с копиями: %d · Показано: %d–%d'+sLineBreak+'Выбрано книг: %d',
-      [FUnified.GroupCount,Ord(ShownCount>0)*(FOffset+1),FOffset+Length(FPage),FUnified.SelectedCount]);
+    RegularMarks:=FRegularPlan.SelectedRemovedCount;
+    LinkedMarks:=FLinkedPlan.SelectedRemovedCount;
+    FStatus.Caption:=Format('Книг с копиями: %d · Показано: %d–%d'+sLineBreak+'Отмечено книг: %d · Копий к удалению: %d',
+      [FUnified.GroupCount,Ord(ShownCount>0)*(FOffset+1),FOffset+Length(FPage),FUnified.SelectedCount,RegularMarks+LinkedMarks]);
     FPrevious.Enabled:=FOffset>0; FNext.Enabled:=FOffset+50<ShownCount;
     FKeep.Visible:=True;
     FKeep.Enabled:=Assigned(FCopies.Selected) and (FCopies.Selected.Index<Length(FUnifiedBooks));
@@ -421,12 +442,12 @@ begin
     FUseGroup.Caption:='Убрать остальные копии этой книги';
     FApply.Visible:=True; FApply.Enabled:=FRegularPlan.SelectedCount>0;
     FDelete.Left:=FApply.Left+FApply.Width+ScaleValue(12);
-    FDelete.Enabled:=(FRegularPlan.SelectedRemovedCount+FLinkedPlan.SelectedRemovedCount)>0;
+    FDelete.Enabled:=RegularMarks+LinkedMarks>0;
     FClearSelection.Enabled:=FDelete.Enabled;
     FUnmarkedOnly.Visible:=True; FUnmarkedOnly.Enabled:=True;
     FSelectSource.Left:=ScaleValue(12); FSelectSource.Anchors:=[akTop,akLeft];
     FSelectSource.Caption:='Выбрать, что оставить…';
-    FSelectSource.Enabled:=(ShownCount>0) and (Length(FSourcePriority)>=2);
+    FSelectSource.Enabled:=(FUnified.GroupCount>0) and (Length(FSourcePriority)>=2);
     FModeHelp.Caption:='Одна строка — одна книга. Справа — её копии. Оставьте одну по порядку источников или вручную.';
     Exit;
   end;
@@ -853,9 +874,10 @@ end;
 
 procedure TfrmBookDuplicates.SelectSource(Sender: TObject);
 var Worker: TDuplicateScanWorker; Progress: TImportProgressFormEx;
-  Dialog: TDuplicateSourcePriorityForm; Ranked: Boolean; Marked: Integer;
+  Dialog: TDuplicateSourcePriorityForm; Ranked, IncludeMetadataMatches: Boolean; Marked: Integer;
 begin
   if not FSelectSource.Enabled then Exit;
+  IncludeMetadataMatches:=False;
   Ranked:=(Assigned(FUnified) and FUnified.Ready) or not FPlan.LinkedMode or (not FDetailed and (Length(FSourcePriority)>=2));
   if Ranked then
   begin
@@ -863,6 +885,7 @@ begin
     try
       if Dialog.ShowModal<>mrOk then Exit;
       FSourcePriority:=Dialog.ReadPriority;
+      IncludeMetadataMatches:=Dialog.IncludeMetadataMatches;
       try
         SaveSourcePriority;
       except
@@ -882,6 +905,7 @@ begin
   else
   begin
     Worker.FSourcePriority:=FSourcePriority;
+    Worker.FIncludeMetadataMatches:=IncludeMetadataMatches;
     if FLinkedResultsValid then Worker.FLinkedPlan:=FLinkedPlan;
   end;
   Worker.FUnified:=FUnified;
@@ -900,9 +924,12 @@ begin
       if FLinkedResultsValid then Inc(Marked,FLinkedPlan.SelectedRemovedCount);
       if Marked>0 then
         FDetails.Lines.Text:=Format('К удалению отмечено копий: %d. Проверьте список перед удалением.',[Marked])
+      else if IncludeMetadataMatches then
+        FDetails.Lines.Text:='Копии не отмечены. Проверьте группы, где у нескольких копий одинаковый приоритет, '+
+          'неизвестен источник или есть личные данные.'
       else
-        FDetails.Lines.Text:='Порядок применён. Отметок к удалению нет.'+sLineBreak+
-          'Если совпали только сведения о книге, проверьте предложенную основную копию и отметьте лишние вручную.';
+        FDetails.Lines.Text:='Копии не отмечены. Для совпадений по названию, авторам и языку включите галочку '+
+          'в окне «Выбрать, что оставить…» или отметьте копии вручную.';
     end
     else FDetails.Lines.Text:=Format('Отмечено файлов к удалению: %d.',[FPlan.SelectedRemovedCount]);
   finally Progress.Free; Worker.Free; UpdateStatus; end;
@@ -1039,7 +1066,7 @@ begin
   if (Group.ID < 0) or ((Group.Identity = '') and FPlan.LinkedMode) then
     Exit('Копии связаны с одной карточкой книги в каталоге.');
   if Group.Identity.StartsWith(LOCAL_DUPLICATE_KEY_PREFIX) then
-    Exit('Совпали название, авторы и язык. Порядок источников предлагает основную копию. Сверьте издания и форматы перед отметкой.');
+    Exit('Совпали название, авторы и язык. Проверьте издания и форматы перед удалением.');
   Key := Group.Identity.Split([#1]);
   if Length(Key) <> 3 then Exit('');
   if Key[1] <> '' then Language := Key[1] else Language := 'не указан';
