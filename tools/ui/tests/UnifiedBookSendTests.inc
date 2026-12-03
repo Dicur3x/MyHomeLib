@@ -16,6 +16,7 @@ type
     Worker: TExportToDeviceThread;
     Results: TBookExportResults;
     Messages: TStringList;
+    InspectCatalogueOption: TProc<TBookSendOptionsForm>;
     procedure ModalBegin(Sender: TObject);
     procedure Shown(Sender: TObject);
     procedure Finished;
@@ -147,6 +148,8 @@ begin
       Inc(Dialogs);
       var Formats:=TComboBox(Dialog.FindComponent('SendFormat'));
       var Images:=TComboBox(Dialog.FindComponent('SendImages'));
+      if Assigned(InspectCatalogueOption) then
+      begin InspectCatalogueOption(TBookSendOptionsForm(Dialog)); Exit; end;
       if Length(ExpectedKnownSizes)>0 then
       begin
         var KnownFiles:=TListView(Dialog.FindComponent('SaveBookSizes'));

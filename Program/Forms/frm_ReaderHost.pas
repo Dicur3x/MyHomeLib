@@ -749,7 +749,7 @@ begin
     end;
     var Initial: PBookSendOptions:=nil; if FResumingSave then Initial:=@FSaveContinuation.Options;
     if not ChooseBookSendOptions(1,Settings.SyncExportDir,Settings.ExportMode,
-      Options,False,[FExportBook],Initial,DisplayTitle,SourceName) then
+      Options,False,[FExportBook],Initial,DisplayTitle,SourceName,not IsStandaloneBook) then
     begin
       if Options.RequiredComponent<>'' then
       begin
@@ -759,6 +759,11 @@ begin
       end;
       Exit;
     end;
+    // The exported stream can have a cache name instead of the selected filename.
+    Member:=FSession.OriginalMember;
+    if Length(FOpenedMembers)>0 then Member:=FOpenedMembers[High(FOpenedMembers)];
+    Options.SourceFileTitle:=ExtractFileName(FBook.FileName.Replace('/','\'));
+    if Member<>'' then Options.SourceFileTitle:=ChangeFileExt(ExtractFileName(Member.Replace('/','\')),'');
     Results:=SaveFileBook(FExportBook,Options,Required,BookSaveProgressClass);
     if Length(Required)>0 then
     begin

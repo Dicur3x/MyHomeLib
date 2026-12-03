@@ -25,7 +25,7 @@ type
     FRevision: Integer;
     FBookBudget: Cardinal;
     FDeadline: UInt64;
-    FComplete, FGrayscale, FSkipDamagedFB2Image: Boolean;
+    FComplete, FGrayscale, FSkipDamagedFB2Image, FFillCatalogueMetadata: Boolean;
     function TimeLimitReached: Boolean;
     function ShouldStop: Boolean;
     procedure Stage(const Text: string);
@@ -35,7 +35,8 @@ type
   public
     constructor Create(const Books: TArray<TBookRecord>; const Plan: TBookSaveChoice;
       const AppPath, TempRoot: string; Grayscale: Boolean = False; BudgetMilliseconds: Cardinal = 0;
-      const InitialItems: TBookSaveEstimateItems = nil; SkipDamagedFB2Image: Boolean = False);
+      const InitialItems: TBookSaveEstimateItems = nil; SkipDamagedFB2Image: Boolean = False;
+      FillCatalogueMetadata: Boolean = False);
     destructor Destroy; override;
     function Poll(var Revision: Integer; out Items: TBookSaveEstimateItems;
       out Status: string; out Complete: Boolean): Boolean;
@@ -141,13 +142,14 @@ end;
 
 constructor TBookSendEstimateThread.Create(const Books: TArray<TBookRecord>;
   const Plan: TBookSaveChoice; const AppPath, TempRoot: string; Grayscale: Boolean; BudgetMilliseconds: Cardinal;
-  const InitialItems: TBookSaveEstimateItems; SkipDamagedFB2Image: Boolean);
+  const InitialItems: TBookSaveEstimateItems; SkipDamagedFB2Image, FillCatalogueMetadata: Boolean);
 begin
   inherited Create(True); FreeOnTerminate:=False;
   FBookBudget:=BudgetMilliseconds;
   FBooks:=Copy(Books); FPlan:=Plan; FAppPath:=AppPath; FTempRoot:=TPath.GetFullPath(TempRoot);
   FTXTEncoding:=Settings.TXTEncoding; FGrayscale:=Grayscale;
   FSkipDamagedFB2Image:=SkipDamagedFB2Image;
+  FFillCatalogueMetadata:=FillCatalogueMetadata;
   FLock:=TCriticalSection.Create;
   if Length(InitialItems)=Length(Books) then FItems:=Copy(InitialItems)
   else FItems:=KnownBookSaveEstimates(Books,Plan,Grayscale,SkipDamagedFB2Image);
@@ -189,7 +191,8 @@ end;
 
 function TBookSendEstimateThread.Estimate(const Book: TBookRecord): TBookSaveEstimateItem;
 const Layouts: array[0..2] of string = ('keep','split','auto');
-var Prepared, Work, Candidate, Token, OutputProfile: string; Pin: TStream; Warnings, PartialNotices: TStringList;
+var Prepared, Work, Candidate, Token, OutputProfile, Title, Author, Language: string;
+  Pin: TStream; Warnings, PartialNotices: TStringList;
   Captured: Boolean; Item: TBookSaveEstimateItem;
   IsCanceled: TFunc<Boolean>;
   function PackedBytes(Input: TStream): Int64;
@@ -250,6 +253,12 @@ begin
         Pin:=OpenCachedBookFile(Prepared);
         Item.SourceExtension:=BookSaveFileExtension(Prepared,Item.SourceExtension);
         Item.TargetExtension:=BookSaveTargetExtension(Item.SourceExtension,FPlan.Mode,FPlan.KeepOriginal,FPlan.KeepFB2EPUB);
+        Title:=ExtractFileName(Book.FileName.Replace('/','\'));
+        if FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(Item.SourceExtension,FPlan) then
+        begin
+          if Book.Title<>'' then Title:=Book.Title;
+          Author:=TAuthorsHelper.GetList(Book.Authors); Language:=Book.Lang;
+        end;
         var RecoverImage:=FSkipDamagedFB2Image and (Item.SourceExtension='.fb2');
         if (OutputProfile='') and not FGrayscale and not RecoverImage and SameText(Item.SourceExtension,Item.TargetExtension) then
         begin
@@ -282,7 +291,7 @@ begin
             var ProfileName:=BOOK_IMAGE_PROFILES[Q];
             var Quality:=ProfileName; if L>0 then Quality:=Quality+'|'+Layouts[L];
             ConvertBasicBook(FAppPath,FTempRoot,Prepared,Item.SourceExtension,Candidate,Pin,Warnings,
-              IsCanceled,Book.Title,'',Book.Lang,False,
+              IsCanceled,Title,Author,Language,False,
               procedure(Percent, Completed, Total: Integer; const Text: string)
               begin Stage(Format('Оценка %s · %s · %d%%',[UpperCase(Item.TargetExtension.TrimLeft(['.'])),ProfileName,Percent])); end,
               Quality,nil,False,'',False,OutputProfile,False,FGrayscale,False,RecoverImage,
@@ -307,7 +316,7 @@ begin
           begin
             var TextFB2:=TPath.Combine(Work,'text-source.fb2');
             ConvertBasicBook(FAppPath,FTempRoot,Prepared,Item.SourceExtension,TextFB2,Pin,Warnings,
-              IsCanceled,Book.Title,'',Book.Lang,False,
+              IsCanceled,'','','',False,
               procedure(Percent, Completed, Total: Integer; const Text: string)
               begin Stage(Format('Оценка TXT · %d%%',[Percent])); end,
               'none',nil,False,'',False,'',True);
@@ -322,7 +331,7 @@ begin
         else
         try
           ConvertBasicBook(FAppPath,FTempRoot,Prepared,Item.SourceExtension,Candidate,Pin,Warnings,
-            IsCanceled,Book.Title,'',Book.Lang,False,
+            IsCanceled,Title,Author,Language,False,
             procedure(Percent, Completed, Total: Integer; const Text: string)
             begin Stage('Оценка изображений: '+IntToStr(Percent)+'%'); end,'ask',
             function(const Options: TBookImageQualityOptions): string

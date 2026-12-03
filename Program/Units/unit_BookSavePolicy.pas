@@ -28,6 +28,8 @@ function BookSaveZipsTarget(const TargetExtension: string; Mode: TExportMode;
   LegacyZipEachBook: Boolean = False): Boolean;
 function BookSaveKeepsSource(const SourceExtension: string;
   Mode: TExportMode; KeepOriginal, KeepFB2EPUB: Boolean): Boolean;
+function BookSaveCanFillCatalogueMetadata(const SourceExtension: string;
+  const Choice: TBookSaveChoice): Boolean;
 function BookSaveKnownExtension(const Book: TBookRecord): string;
 function BookSaveFileExtension(const FileName, DeclaredExtension: string): string;
 function OpenArchivedBookSaveSource(const Book: TBookRecord; out Extension: string;
@@ -38,7 +40,7 @@ function BookSaveRelativeFolder(const Expanded: string): string;
 
 implementation
 
-uses System.IOUtils, unit_ReaderFormats, unit_Templater, unit_BookMetadataCache,
+uses System.IOUtils, System.StrUtils, unit_ReaderFormats, unit_Templater, unit_BookMetadataCache,
   unit_MHLArchiveHelpers, unit_BookConversionRequirements;
 
 function BookSaveFileExtension(const FileName, DeclaredExtension: string): string;
@@ -130,6 +132,16 @@ begin
   Result:=KeepOriginal or ((Mode=emAdvancedPDF) and (Ext='.pdf')) or
     ((Mode=emMarkdown) and ((Ext='.md') or (Ext='.markdown'))) or
     (KeepFB2EPUB and ((Ext='.fb2') or (Ext='.epub')));
+end;
+
+function BookSaveCanFillCatalogueMetadata(const SourceExtension: string;
+  const Choice: TBookSaveChoice): Boolean;
+begin
+  var Ext:=NormalExtension(SourceExtension);
+  Result:=(Choice.Mode in [emFB2,emFB2Zip,emEpub,emEpubZip,emEpub2,emEpub3]) and
+    not BookSaveKeepsSource(Ext,Choice.Mode,Choice.KeepOriginal,Choice.KeepFB2EPUB) and
+    (Ext<>BookSaveTargetExtension(Ext,Choice.Mode,False,False)) and
+    MatchText(Ext,['.fb2','.epub','.pdf','.djvu','.djv','.dju','.djm','.djvm']);
 end;
 
 function BookSaveAdvancedProfile(Mode: TExportMode): string;

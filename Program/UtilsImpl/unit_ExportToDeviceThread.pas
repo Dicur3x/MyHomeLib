@@ -32,7 +32,7 @@ type
       SourceFile: string;
       OriginalSourceFile: string;
       SourceExtension: string;
-      BookTitle, BookAuthor, BookLanguage: string;
+      BookTitle, BookAuthor, BookLanguage, FileTitle: string;
       TargetFile: string;
       CreatedOutputFile: string;
       TargetFolder: string;
@@ -81,7 +81,8 @@ type
     FRequiredComponents: TArray<string>;
     FConverterExitCode: Cardinal;
     FCurrentBookIndex: Integer;
-    FShowImageQualityChoice, FGrayscale, FSkipDamagedFB2Image: Boolean;
+    FShowImageQualityChoice, FGrayscale, FSkipDamagedFB2Image, FFillCatalogueMetadata: Boolean;
+    FSourceFileTitle: string;
     FImageQuality: string;
 
     FMaxTempPathLength: Integer;
@@ -136,6 +137,8 @@ type
     property OnNameCollision: TBookCollisionPrompt read FOnNameCollision write FOnNameCollision;
     property Grayscale: Boolean read FGrayscale write FGrayscale;
     property SkipDamagedFB2Image: Boolean read FSkipDamagedFB2Image write FSkipDamagedFB2Image;
+    property FillCatalogueMetadata: Boolean read FFillCatalogueMetadata write FFillCatalogueMetadata;
+    property SourceFileTitle: string read FSourceFileTitle write FSourceFileTitle;
     property ImageQuality: string read FImageQuality write FImageQuality;
     property FileNameTemplate: string read FFileNameTemplate write FFileNameTemplate;
     property FolderTemplate: string read FFolderTemplate write FFolderTemplate;
@@ -423,6 +426,8 @@ begin
     FFileOprecord.SourceExtension := SourceExtension;
     FFileOprecord.BookTitle:=R.Title; FFileOprecord.BookAuthor:=TAuthorsHelper.GetList(R.Authors);
     FFileOprecord.BookLanguage:=R.Lang;
+    FFileOprecord.FileTitle:=ExtractFileName(R.FileName.Replace('/','\'));
+    if FSourceFileTitle<>'' then FFileOprecord.FileTitle:=FSourceFileTitle;
     FConvertBasic := not FExtractOnly and
       (FExplicitFormat or ProcessSourceImages or
         (not FCurrentKeepSource and (FExportMode in ([emMobi,emAZW3]+BOOK_SAVE_ADVANCED_MODES))) or
@@ -764,7 +769,7 @@ var
   Warnings: TStringList;
   Quality, ConversionTarget, OriginalTemp: string;
   OriginalStream: TStream;
-  OriginalSource: string;
+  OriginalSource, Title, Author, Language: string;
 begin
   Result := False;
   Quality:='original';
@@ -794,11 +799,20 @@ begin
   Warnings := TStringList.Create;
   try
     try
+      var Choice:=Default(TBookSaveChoice);
+      Choice.Mode:=FExportMode; Choice.KeepOriginal:=FCurrentKeepSource;
+      Title:=FFileOprecord.FileTitle;
+      if FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(FFileOprecord.SourceExtension,Choice) then
+      begin
+        if FFileOprecord.BookTitle<>'' then Title:=FFileOprecord.BookTitle;
+        Author:=FFileOprecord.BookAuthor;
+        Language:=FFileOprecord.BookLanguage;
+      end;
       ConvertBasicBook(FAppPath, FTempPath, FFileOprecord.SourceFile,
         FFileOprecord.SourceExtension, ConversionTarget,
         FFileOprecord.Stream, Warnings,
         function: Boolean begin Result := Canceled or Terminated; end,
-        FFileOprecord.BookTitle,FFileOprecord.BookAuthor,FFileOprecord.BookLanguage,False,
+        Title,Author,Language,False,
         procedure(Percent, Completed, Total: Integer; const Stage: string)
         var DisplayPercent: Integer; StageComment: string; Measured: Boolean;
         begin

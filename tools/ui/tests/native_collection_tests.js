@@ -132,7 +132,7 @@ modes.push('export-cache-lifecycle');
 modes.push('save-settings-sync');
 modes.push('script-export-paths');
 modes.push('catalog-metadata-editor','selector-counts','export-progress-colors');
-const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source'];
+const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source', 'save-catalogue-metadata'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "missing-record-selection": ["PASS owner-data missing book preview enables Delete for a native Shift range"],
@@ -392,6 +392,7 @@ function requiredPasses(executable, mode) {
   if (mode==='reader-story') return ['PASS interactive story independent interface hiding and F11 full screen restore window menu answers and exact scene','PASS native SM false suffix, real controls, conditional branch, Unicode input, FB2 EPUB route export, verified resume, existing target and cancellation cleanup'];
   if (mode==='save-host-resume') return ['PASS actual reader host consumes restarted Save As once, restores options over visible book, cancels without output and preserves source'];
   if (mode==='known-copy-estimates') return ['PASS known ZIP copy sizes appear in the normal Save As dialog without extraction or guessed conversion output'];
+  if (mode==='save-catalogue-metadata') return ['PASS catalogue metadata checkbox controls exported fields and stays hidden for standalone files and copies'];
   if (mode==='save-planning') return ['PASS real mixed save keep-fb2-epub-other-epub book_count='+(saveDocInventoryArg?7:6),'PASS real illustrated and scan size estimates include all image modes and ZIP without source changes','PASS save continuation exact Unicode options remaining identities one consumer live owner stale source unrelated update and bounded count','PASS save estimate known bytes four modes native ZIP unavailable module cancellation and unchanged source','PASS native packed image profiles estimates content integrity and single core capability repair','PASS native mixed TXT exports PDF and DjVu text layers'];
   if (mode==='minimum-save') return ['PASS minimum save byte-exact FB2 EPUB and native ZIP without converter or 7-Zip; real changes report one missing-module request'];
   if (mode==='kindle-save') return ['PASS native Kindle Save As real output estimates image modes and unchanged originals',
@@ -839,6 +840,11 @@ function run(executable, mode, subcase = "") {
       if (packing) {
         fs.mkdirSync(path.join(folder,'tools/7zip'),{recursive:true});
         fs.copyFileSync(path.join(runtime,'tools/7zip/7za.exe'),path.join(folder,'tools/7zip/7za.exe'));
+      }
+    }
+    if (mode === 'save-catalogue-metadata') {
+      for (const name of ['python', 'bookconvert']) {
+        fs.cpSync(path.join(runtime, 'tools', name), path.join(folder, 'tools', name), {recursive: true});
       }
     }
     if (['unified-send','save-planning','kindle-save','advanced-save','builtin-export','export-cache-lifecycle','diagnostics-cache-age','paged-export-progress','reader-story'].includes(mode)) {

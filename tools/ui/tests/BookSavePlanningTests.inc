@@ -8,6 +8,7 @@ begin
   Options.NameCollision:=bncReplace;
   Options.FolderTemplate:='%f\[%s]'; Options.ImageQuality:='maximum|auto|except=1,9-10'; Options.Grayscale:=True;
   Options.SkipDamagedFB2Image:=True;
+  Options.FillCatalogueMetadata:=True;
   ComponentID:='BookConverter'; SourceFile:=ParamStr(3);
   if SourceFile.StartsWith('--target=') then
   begin
@@ -182,7 +183,8 @@ begin
   Require(Plan.Options.KeepFB2EPUB and Plan.Options.ZipEachBook and (Plan.Options.NameCollision=bncReplace) and
     (Plan.Options.Mode=emEpub) and (Plan.Options.FolderTemplate='%f\[%s]') and
     (Plan.Options.ImageQuality='maximum|auto|except=1,9-10') and Plan.Options.Grayscale and
-    Plan.Options.SkipDamagedFB2Image,'Save restart lost source policy, ZIP, folders or image controls');
+    Plan.Options.SkipDamagedFB2Image and Plan.Options.FillCatalogueMetadata,
+    'Save restart lost source policy, ZIP, folders, image or metadata controls');
   Require(not TakeBookSaveContinuation(Name,Plan),'Save restart can be consumed twice');
   ClearBookSaveContinuation(Name,'wrong-token');
   Require(FileExists(BookSaveContinuationFile(Name)),'Old dialog removed a newer save plan');
@@ -380,6 +382,77 @@ begin
     Require((Probe.Dialogs=1) and (Probe.Failure=''),'Restored FB2 ZIP choice did not appear');
   finally Probe.Timer.Free; Probe.Free; end;
   Writeln('PASS restored Save As dialog keeps mixed policy image quality ZIP masks path and scan exclusions');
+end;
+
+procedure TestCatalogueMetadataSave;
+const SourceTitle='Title in the file'; CatalogueAuthor='Author in the catalogue';
+var Probe: TUnifiedSendProbe; Book: TBookRecord; Options: TBookSendOptions;
+  Source, SourceHash, Required, Destination: string; SavedLayout: Integer;
+  Results: TBookExportResults; Zip: TZipFile; Data: TBytes;
+  procedure Choose(HasCatalogue, Checked: Boolean);
+  begin
+    Probe.InspectCatalogueOption:=
+      procedure(Dialog: TBookSendOptionsForm)
+      begin
+        var Control:=Dialog.FindComponent('SaveFillCatalogueMetadata') as TCheckBox;
+        var Formats:=Dialog.FindComponent('SendFormat') as TComboBox;
+        Formats.ItemIndex:=0; Formats.OnChange(Formats);
+        Require(not Control.Visible,'Metadata control shown for a source copy');
+        Formats.ItemIndex:=Formats.Items.IndexOf('Преобразовать в EPUB');
+        Require(Formats.ItemIndex>=0,'EPUB conversion is unavailable');
+        Formats.OnChange(Formats);
+        Require(Control.Visible=HasCatalogue,'Metadata control visibility does not match the book origin');
+        if HasCatalogue then
+        begin
+          Require(Control.Checked and Control.Enabled,'Catalogue fallback is not initially available and checked');
+          Control.Checked:=Checked;
+        end;
+        (Dialog.FindComponent('SendDestination') as TEdit).Text:=Destination;
+        (Dialog.FindComponent('SaveNameTemplate') as TEdit).Text:='%t';
+        (Dialog.FindComponent('SendBooks') as TButton).Click;
+      end;
+    Probe.Deadline:=GetTickCount64+10000; Probe.Timer.Enabled:=True;
+    try Require(ChooseBookSendOptions(1,Destination,emEpub,Options,False,[Book],nil,'','',HasCatalogue),
+      'Could not accept export settings');
+    finally Probe.Timer.Enabled:=False; Probe.InspectCatalogueOption:=nil; end;
+    Require(Options.FillCatalogueMetadata=(HasCatalogue and Checked),'Export lost the user metadata choice');
+  end;
+begin
+  RequireIsolatedRegression;
+  Source:=Settings.AppPath+'metadata-choice.fb2';
+  TFile.WriteAllText(Source,'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description>'+
+    '<title-info><genre>sf</genre><author><nickname>Не указан</nickname></author><book-title>'+SourceTitle+
+    '</book-title><lang>und</lang></title-info></description>'+
+    '<body><section><p>Text of the book.</p></section></body></FictionBook>',TEncoding.UTF8);
+  SourceHash:=UpdateSHA256(Source);
+  Book:=FileBook(Source); Book.Title:='Title in the catalogue'; Book.Lang:='ru';
+  TAuthorsHelper.Add(Book.Authors,CatalogueAuthor,'','');
+  Probe:=TUnifiedSendProbe.Create; SavedLayout:=Settings.SaveAsLayout; Settings.SaveAsLayout:=0;
+  try
+    Probe.Timer:=TTimer.Create(nil); Probe.Timer.Enabled:=False;
+    Probe.Timer.Interval:=50; Probe.Timer.OnTimer:=Probe.Tick;
+    Destination:=Settings.AppPath+'metadata-standalone'; ForceDirectories(Destination);
+    Choose(False,False);
+    for var Checked in [False,True] do
+    begin
+      Destination:=Settings.AppPath+'metadata-output-'+IntToStr(Ord(Checked)); ForceDirectories(Destination);
+      Choose(True,Checked);
+      Results:=SaveFileBook(Book,Options,Required);
+      Require((Required='') and (Length(Results)=1),'Metadata test could not export a book: '+Required);
+      Require(Results[0].State=besSucceeded,Results[0].ErrorText);
+      Zip:=TZipFile.Create;
+      try
+        Zip.Open(Results[0].OutputFile,zmRead); Zip.Read('OEBPS/package.opf',Data);
+        var PackageText:=TEncoding.UTF8.GetString(Data);
+        Require(PackageText.Contains('>'+SourceTitle+'<'),'Catalogue title replaced embedded title');
+        Require((PackageText.Contains('>'+CatalogueAuthor+'<')=Checked) and
+          (PackageText.Contains('<dc:language>ru</dc:language>')=Checked),
+          'Exported author or language did not respect the metadata checkbox');
+      finally Zip.Free; end;
+    end;
+    Require(UpdateSHA256(Source)=SourceHash,'Export modified the source book');
+  finally Settings.SaveAsLayout:=SavedLayout; Probe.Timer.Free; Probe.Free; end;
+  Writeln('PASS catalogue metadata checkbox controls exported fields and stays hidden for standalone files and copies');
 end;
 
 procedure TestCompactSavePrompt;
@@ -715,6 +788,7 @@ begin
   TestBookSaveEstimates;
   TestBookSaveContinuation;
   TestRestoredSaveOptions;
+  TestCatalogueMetadataSave;
   TestCompactSavePrompt;
   TestRealMixedBookSaving;
   TestImageContainerBookSaving;

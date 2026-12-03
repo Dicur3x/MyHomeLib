@@ -8358,7 +8358,7 @@ begin
     end;
     var Initial: PBookSendOptions:=nil;
     if FResumingSave then Initial:=@FSaveContinuation.Options;
-    if not ChooseBookSendOptions(Length(BookIDList),AFolder,Settings.ExportMode,SendOptions,True,SaveBooks,Initial) then
+    if not ChooseBookSendOptions(Length(BookIDList),AFolder,Settings.ExportMode,SendOptions,True,SaveBooks,Initial,'','',True) then
     begin
       if SendOptions.RequiredComponent<>'' then
       begin
@@ -8445,7 +8445,7 @@ begin
         procedure(ID: string) begin Required:=ID; end, ImageQuality,
         KeepSourceFormat, KeepFB2EPUB, ZipEachBook,
         procedure(IDs:TArray<string>) begin RequiredIDs:=IDs; if Length(IDs)>0 then Required:=IDs[0]; end,
-        NameCollision,SendOptions.Grayscale,SendOptions.SkipDamagedFB2Image);
+        NameCollision,SendOptions.Grayscale,SendOptions.SkipDamagedFB2Image,SendOptions.FillCatalogueMetadata);
       StatusMessage := Format('Экспортировано книг: %d из %d. Остальные отметки сохранены.',
         [SuccessfulBookExportCount(Results), Length(BookIDList)]);
     end;

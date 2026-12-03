@@ -7734,6 +7734,7 @@ begin
       else if ParamStr(1) = 'advanced-save' then TestAdvancedBookSaving(ParamStr(2)='kindle')
       else if ParamStr(1) = 'known-copy-estimates' then TestArchivedKnownBookSaveEstimates
       else if ParamStr(1) = 'save-planning' then TestBookSavePlanning
+      else if ParamStr(1) = 'save-catalogue-metadata' then TestCatalogueMetadataSave
       else if ParamStr(1) = 'save-continuation' then
       begin
         RequireIsolatedRegression;

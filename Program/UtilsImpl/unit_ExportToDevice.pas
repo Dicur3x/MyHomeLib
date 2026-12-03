@@ -39,7 +39,8 @@ procedure ExportToDevice(
   const OnMissingComponents: TProc<TArray<string>> = nil;
   const NameCollision: TBookNameCollision = bncKeepBoth;
   const Grayscale: Boolean = False;
-  const SkipDamagedFB2Image: Boolean = False
+  const SkipDamagedFB2Image: Boolean = False;
+  const FillCatalogueMetadata: Boolean = False
   ); overload;
 
 procedure ExportToDevice(
@@ -60,7 +61,8 @@ procedure ExportToDevice(
   const OnMissingComponents: TProc<TArray<string>> = nil;
   const NameCollision: TBookNameCollision = bncKeepBoth;
   const Grayscale: Boolean = False;
-  const SkipDamagedFB2Image: Boolean = False
+  const SkipDamagedFB2Image: Boolean = False;
+  const FillCatalogueMetadata: Boolean = False
   ); overload;
 
 procedure DownloadBooks(const IdList: TBookIdList);
@@ -103,13 +105,14 @@ procedure ExportToDevice(
   const ZipEachBook: Boolean;
   const OnMissingComponents: TProc<TArray<string>>;
   const NameCollision: TBookNameCollision;
-  const Grayscale, SkipDamagedFB2Image: Boolean
+  const Grayscale, SkipDamagedFB2Image, FillCatalogueMetadata: Boolean
   );
 var Ignored: TBookExportResults;
 begin
   ExportToDevice(DeviceDir, IdList, Mode, ExtractOnly, ProcessedFiles, Ignored,
     ADeviceShellItem, AUseMTP, ExplicitFormat, OnMissingComponent, ImageQuality,
-    KeepSourceFormat, KeepFB2EPUB, ZipEachBook, OnMissingComponents, NameCollision, Grayscale, SkipDamagedFB2Image);
+    KeepSourceFormat, KeepFB2EPUB, ZipEachBook, OnMissingComponents, NameCollision, Grayscale, SkipDamagedFB2Image,
+    FillCatalogueMetadata);
 end;
 
 procedure ExportToDevice(
@@ -129,7 +132,7 @@ procedure ExportToDevice(
   const ZipEachBook: Boolean;
   const OnMissingComponents: TProc<TArray<string>>;
   const NameCollision: TBookNameCollision;
-  const Grayscale, SkipDamagedFB2Image: Boolean
+  const Grayscale, SkipDamagedFB2Image, FillCatalogueMetadata: Boolean
   );
 var
   worker: TExportToDeviceThread;
@@ -166,6 +169,7 @@ begin
     worker.KeepFB2EPUB:=KeepFB2EPUB; worker.ZipEachBook:=ZipEachBook;
     worker.NameCollision:=NameCollision; worker.Grayscale:=Grayscale;
     worker.SkipDamagedFB2Image:=SkipDamagedFB2Image;
+    worker.FillCatalogueMetadata:=FillCatalogueMetadata;
 
     if AUseMTP and Assigned(ADeviceShellItem) then
     begin
