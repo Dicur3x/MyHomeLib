@@ -124,6 +124,37 @@ class ConversionTests(unittest.TestCase):
                                 ('identifier', 'urn:isbn:5-699-01480-2'), ('description', 'Первый абзац.\nВторой абзац.')):
                 self.assertIn(value, [c.plain(node) for node in c.children(metadata, name)])
 
+    def test_catalogue_fills_missing_author_and_language_across_epub_and_fb2(self):
+        source = self.generic()
+        missing = self.root / 'missing-metadata.epub'
+        with zipfile.ZipFile(source) as original, zipfile.ZipFile(missing, 'w') as archive:
+            for entry in original.infolist():
+                data = original.read(entry)
+                if entry.filename == 'OPS/package.opf':
+                    package = ET.fromstring(data)
+                    metadata = c.first(package, 'metadata')
+                    metadata.remove(c.first(metadata, 'creator'))
+                    c.first(metadata, 'language').text = 'und'
+                    data = ET.tostring(package, encoding='utf-8')
+                archive.writestr(entry, data)
+
+        catalogue = dict(title='Название из каталога', author='Анна Автор', language='ru')
+        output = self.root / 'catalogued.fb2'
+        c.convert_book(missing, output, **catalogue)
+        self.validate_fb2(output)
+        info = c.first(c.first(c.xml(output.read_bytes()), 'description'), 'title-info')
+        self.assertEqual(c.plain(c.first(info, 'book-title')), 'Проверка EPUB')
+        self.assertEqual(c.plain(c.first(info, 'author')), 'Анна Автор')
+        self.assertEqual(c.plain(c.first(info, 'lang')), 'ru')
+
+        exported = self.root / 'catalogued.epub'
+        c.convert_book(output, exported, title='Другое название', author='Другой автор', language='en')
+        with zipfile.ZipFile(exported) as result:
+            metadata = c.first(c.xml(result.read('OEBPS/package.opf')), 'metadata')
+            self.assertEqual(c.plain(c.first(metadata, 'title')), 'Проверка EPUB')
+            self.assertEqual(c.plain(c.first(metadata, 'creator')), 'Анна Автор')
+            self.assertEqual(c.plain(c.first(metadata, 'language')), 'ru')
+
     def test_epub_people_keep_authors_and_translators_in_their_own_roles(self):
         extra = ('<dc:creator id="translator">Анна Переводчик</dc:creator>'
                  '<meta refines="#translator" property="role" scheme="marc:relators">trl</meta>'

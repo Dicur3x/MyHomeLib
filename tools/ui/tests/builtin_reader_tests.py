@@ -21,13 +21,16 @@ p.add_argument('--headers-json', type=pathlib.Path, help='Selected format header
 p.add_argument('--raster-catalog', type=pathlib.Path, help='Selected DjVu/comic/TIFF archive inventory')
 p.add_argument('--djvu-navigation-book', type=pathlib.Path, help='Read-only DjVu fixture for rapid page turns')
 p.add_argument('--scan-navigation-book', type=pathlib.Path, help='Read-only PDF, TIFF or comic archive for rapid page turns')
+p.add_argument('--legacy-scan-book', type=pathlib.Path, help='Read-only twenty-page FB2 scan export with generated labels')
 p.add_argument('--jpeg-book',type=pathlib.Path,help='Read-only FB2 or single-FB2 ZIP for compressed-picture regression')
-p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation','scan-navigation'))
+p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation','scan-navigation','inline-page-jump','search-pagination','legacy-scan-fb2'))
 a = p.parse_args()
 if a.pdf_repair_fixture and a.case != 'pdf-current-page-search':
     p.error('--pdf-repair-fixture requires --case pdf-current-page-search')
 if a.case == 'djvu-navigation' and (not a.djvu_navigation_book or not a.djvu_navigation_book.is_file()):
     p.error('--djvu-navigation-book must name a readable DjVu fixture')
+if a.case == 'legacy-scan-fb2' and (not a.legacy_scan_book or not a.legacy_scan_book.is_file()):
+    p.error('--legacy-scan-book must name a readable FB2 fixture')
 scan_extensions = {'.pdf': 'PDF', '.tiff': 'TIFF', '.tif': 'TIFF',
                    '.cbz': 'Комикс', '.cbr': 'Комикс', '.cb7': 'Комикс'}
 if a.case == 'scan-navigation' and (not a.scan_navigation_book or not a.scan_navigation_book.is_file()
@@ -68,6 +71,8 @@ try:
     (root/'myhomelib2.ini').write_text('[SYSTEM]\nCheckUpdates=0\n[OPDS]\nEnabled=0\n',encoding='utf-8')
     if a.case=='djvu-navigation':
         shutil.copy2(a.djvu_navigation_book, root/'navigation.djvu')
+    if a.case=='legacy-scan-fb2':
+        shutil.copy2(a.legacy_scan_book, root/'legacy-scan.fb2')
     if a.case=='scan-navigation':
         extension = a.scan_navigation_book.suffix.lower()
         shutil.copy2(a.scan_navigation_book, root/('navigation'+extension))
@@ -479,6 +484,8 @@ try:
         arguments.append(a.case)
     if a.case=='scan-navigation':
         arguments.append(extension)
+    if a.case=='legacy-scan-fb2':
+        arguments.append('legacy-scan.fb2')
     try:
         with native_output.open('wb') as output_file:
             r=subprocess.run(arguments,cwd=root,stdout=output_file,stderr=subprocess.STDOUT,

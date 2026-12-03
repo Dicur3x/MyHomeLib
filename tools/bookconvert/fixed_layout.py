@@ -333,6 +333,7 @@ class PDF:
             'FPDF_InitLibrary': (None, []), 'FPDF_DestroyLibrary': (None, []),
             'FPDF_LoadCustomDocument': (P, [C.POINTER(PDFFileAccess), C.c_char_p]), 'FPDF_CloseDocument': (None, [P]),
             'FPDF_GetLastError': (C.c_ulong, []),
+            'FPDF_GetMetaText': (C.c_ulong, [P, C.c_char_p, P, C.c_ulong]),
             'FPDF_GetPageCount': (I, [P]), 'FPDF_LoadPage': (P, [P, I]), 'FPDF_ClosePage': (None, [P]),
             'FPDF_GetPageWidth': (D, [P]), 'FPDF_GetPageHeight': (D, [P]),
             'FPDFBookmark_GetFirstChild': (P, [P, P]), 'FPDFBookmark_GetNextSibling': (P, [P, P]),
@@ -357,6 +358,15 @@ class PDF:
                 function.restype = I
                 function.argtypes = [P, I]
             setattr(self, name, function)
+
+    def metadata_text(self, document, name):
+        size = self.FPDF_GetMetaText(document, name, None, 0)
+        if not 2 < size <= 8194 or size % 2:
+            return ''
+        buffer = C.create_string_buffer(size)
+        if self.FPDF_GetMetaText(document, name, buffer, size) != size:
+            return ''
+        return buffer.raw[:-2].decode('utf-16le', 'replace').strip()
 
     def page_outline(self, document, count, warnings):
         pending = [(self.FPDFBookmark_GetFirstChild(document, None), 1)]
@@ -711,6 +721,20 @@ def estimate_mixed_pdf(book, convert_page, groups, count, measure_text, check):
     export.finish_mixed_measurement(samples, count, text_baseline)
 
 
+def should_read_scan_metadata(book):
+    export = book.image_export
+    return export and export.get('target') in {'.fb2', '.epub'} and not export.get('measure_scans')
+
+
+def apply_scan_metadata(book, fields):
+    for field in ('title', 'author', 'language'):
+        value = fields.get(field, '').strip()
+        if field == 'language' and not re.fullmatch(r'[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*', value):
+            continue
+        if value and value.casefold() not in {'und', 'не указан', 'неизвестный'}:
+            setattr(book, field, value)
+
+
 def read_pdf(book, tools):
     if not (tools / 'pdfium' / 'pdfium.dll').is_file():
         book.require('PDFium', 'Для этой книги нужен модуль чтения PDF.')
@@ -719,6 +743,9 @@ def read_pdf(book, tools):
         with ExitStack() as working_files, ExitStack() as documents:
             source = book.source
             document = documents.enter_context(api.open_document(source, book.fail))
+            if should_read_scan_metadata(book):
+                apply_scan_metadata(book, {'title': api.metadata_text(document, b'Title'),
+                                           'author': api.metadata_text(document, b'Author')})
             count = api.FPDF_GetPageCount(document)
             if not 0 < count <= 5000: book.fail('Недопустимое число страниц PDF (предел 5000).')
             work_root = getattr(book, 'work_root', None)
@@ -878,6 +905,24 @@ _DJVU_RUSSIAN_WORDS = set(
     'и в на не по как для что это из от с у о за при или его к году до после журнал наук ссср '
     'лет век только между является чтобы котором мы они может так все'.split()
 )
+
+
+def djvu_bibliography(data):
+    def invalid(message):
+        raise ValueError(message)
+
+    fields = {}
+    for row in data.decode('utf-8-sig', 'replace').splitlines():
+        match = re.fullmatch(r'\s*(title|author|language)\s+("(?:\\.|[^"\\])*")\s*', row, re.I)
+        if not match:
+            continue
+        try:
+            [[value]] = sexpressions(f'({match[2]})', invalid)
+        except ValueError:
+            continue
+        if '\ufffd' not in value and '\0' not in value:
+            fields[match[1].casefold()] = value
+    return fields
 
 
 def djvu_text_encoding(data):
@@ -1258,6 +1303,14 @@ def read_djvu_pages(book, used, renderer, source, recovered):
     book.page_count=count
     context = book.image_export
     quick_estimate = bool(context and context.get('quick_scan_estimate'))
+    if should_read_scan_metadata(book):
+        try:
+            metadata = run([used, '-n', '-u', '-e', 'print-meta', source], 256 * 1024,
+                           timeout=2, retry_individually=True)
+        except (OSError, book.c.ConversionError):
+            metadata = None
+        if metadata:
+            apply_scan_metadata(book, djvu_bibliography(metadata))
     if not book.omit_images and not quick_estimate:
         book.page_outline = djvu_page_outline(book, run, used, count, source=source)
     book.progress('pages', 0, count)

@@ -140,7 +140,7 @@ begin
 end;
 
 function RequestObject(const Request: TReaderSessionRequest): TJSONObject;
-var Locator, Entry: TJSONObject; Recent: TJSONArray;
+var Locator, Entry: TJSONObject; Recent, Authors: TJSONArray;
 begin
   Result:=TJSONObject.Create;
   Result.AddPair('format',TJSONNumber.Create(1));
@@ -160,6 +160,17 @@ begin
   Locator.AddPair('size',TJSONNumber.Create(Request.Book.Size));
   Locator.AddPair('lib_id',Request.Book.LibID); Locator.AddPair('title',Request.Book.Title);
   Locator.AddPair('language',Request.Book.Lang);
+  if Length(Request.Book.Authors)>0 then
+  begin
+    Authors:=TJSONArray.Create; Locator.AddPair('authors',Authors);
+    for var Author in Request.Book.Authors do
+    begin
+      Entry:=TJSONObject.Create; Authors.AddElement(Entry);
+      Entry.AddPair('last',Author.LastName);
+      Entry.AddPair('first',Author.FirstName);
+      Entry.AddPair('middle',Author.MiddleName);
+    end;
+  end;
   if Length(Request.CatalogueRecent)>0 then
   begin
     Recent:=TJSONArray.Create; Result.AddPair('catalogue_recent',Recent);
@@ -179,7 +190,7 @@ begin
 end;
 
 function LoadReaderSession(const RequestFile: string): TReaderSessionRequest;
-var Root, Locator, Entry: TJSONObject; Value: TJSONValue; Recent: TJSONArray;
+var Root, Locator, Entry: TJSONObject; Value, Author: TJSONValue; Recent: TJSONArray;
 begin
   Result:=Default(TReaderSessionRequest); Result.RequestFile:=AbsoluteFile(RequestFile);
   Root:=ReadObject(Result.RequestFile);
@@ -219,6 +230,15 @@ begin
     Result.Book.LibID:=Text(Locator,'lib_id',8192,False);
     Result.Book.Title:=Text(Locator,'title',16384,False);
     Result.Book.Lang:=Text(Locator,'language',128,False);
+    Value:=Locator.GetValue('authors');
+    if Value is TJSONArray then
+      for Author in TJSONArray(Value) do
+        if Author is TJSONObject then
+        begin
+          Entry:=TJSONObject(Author);
+          TAuthorsHelper.Add(Result.Book.Authors,Text(Entry,'last',1024,False),
+            Text(Entry,'first',1024,False),Text(Entry,'middle',1024,False));
+        end;
     Include(Result.Book.BookProps,bpIsLocal);
     if not SameFileName(AbsoluteFile(Result.Book.GetBookFileName),Result.SourceFile) then
       raise Exception.Create('Путь книги не совпадает с данными выбранной записи.');

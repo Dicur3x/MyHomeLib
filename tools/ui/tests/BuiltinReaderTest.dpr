@@ -1647,17 +1647,17 @@ end;
 
 procedure AuditInlinePageJump;
 const FileName='inline-page-jump.txt';
-var Reader: TfrmBuiltinReader; Text: TStringList; Edit: TEdit; Total: TLabel; Panel: TPanel;
-  OriginalCount, NextCount: Integer; Key: Word;
+var Reader: TfrmBuiltinReader; Text: TStringList; Edit: TEdit; Indicator, Contents: TButton; Panel, Footer, Navigation: TPanel;
+  OriginalCount, NextCount, FooterHeight, NavigationHeight: Integer; Key: Word;
   function WaitForTotal: Integer;
-  var Deadline: UInt64;
+  var Deadline: UInt64; Parts: TArray<string>;
   begin
     Deadline:=GetTickCount64+15000;
     while not Reader.GlobalPaginationReady and (GetTickCount64<Deadline) do
     begin Application.ProcessMessages; CheckSynchronize(5); end;
-    Require(Reader.GlobalPaginationReady and string(Total.Caption).StartsWith('из '),
-      'Inline page count is missing');
-    Result:=StrToInt(Copy(Total.Caption,4,MaxInt));
+    Parts:=string(Indicator.Caption).Split(['/']);
+    Require(Reader.GlobalPaginationReady and (Length(Parts)=2),'Footer page count is missing');
+    Result:=StrToInt(Parts[1].Trim);
   end;
 begin
   Text:=TStringList.Create; Reader:=TfrmBuiltinReader.Create(nil);
@@ -1666,32 +1666,76 @@ begin
     Text.SaveToFile(FileName,TEncoding.UTF8);
     Reader.Show; Reader.OpenBook(FileName,FileName,FileName,'page-jump.ini',''); WaitReady(Reader);
     Reader.SetBounds(30,30,1100,780); Reader.SetPageLayout(rplSingle);
-    (Reader.FindComponent('ReaderContents') as TButton).Click;
     Panel:=Reader.FindComponent('ReaderPageJumpPanel') as TPanel;
+    Footer:=Reader.FindComponent('ReaderFooter') as TPanel;
+    Navigation:=Reader.FindComponent('ReaderContentsRow') as TPanel;
     Edit:=Reader.FindComponent('ReaderPageNumber') as TEdit;
-    Total:=Reader.FindComponent('ReaderPageTotal') as TLabel;
-    Require(Panel.Visible and Edit.Focused,'Page number does not receive focus in the navigation row');
+    Indicator:=Reader.FindComponent('ReaderPageIndicator') as TButton;
+    Contents:=Reader.FindComponent('ReaderContents') as TButton;
+    FooterHeight:=Footer.Height; NavigationHeight:=Navigation.Height;
+    Indicator.Click;
+    Require(Panel.Visible and (Panel.Parent=Footer) and Edit.Focused,'Page number does not receive focus in the footer');
+    Require((Footer.Height=FooterHeight) and (Navigation.Height=NavigationHeight),'Opening page entry changed the chrome height');
     OriginalCount:=WaitForTotal;
     Require(OriginalCount>=3,'Page counting fixture is too short');
     Edit.Text:='99999';
     if Edit.Perform(CN_KEYDOWN,VK_RETURN,1)=0 then Edit.Perform(WM_KEYDOWN,VK_RETURN,1);
-    Require(string(Total.Caption).StartsWith('От 1 до ') and (Reader.TextPosition=0),
+    Require(string(Reader.ReaderStatus.Caption).Contains('номер от 1 до ') and (Reader.TextPosition=0),
       'Invalid page did not keep the reading position and show the allowed range');
     Edit.Text:='2';
     if Edit.Perform(CN_KEYDOWN,VK_RETURN,1)=0 then Edit.Perform(WM_KEYDOWN,VK_RETURN,1);
-    Require((Reader.GlobalPageAt(Reader.TextPosition)=2) and Panel.Visible,'Enter did not jump to the requested page');
+    Require((Reader.GlobalPageAt(Reader.TextPosition)=2) and Indicator.Visible and not Edit.Visible,
+      'Enter did not jump and restore the page indicator');
     Reader.ChangeSize(8);
     NextCount:=WaitForTotal;
     Require(NextCount>OriginalCount,'Page total was not recalculated after changing the font size');
     Reader.SetPageLayout(rplDouble);
     Require((Reader.VisiblePageCount=2) and (WaitForTotal>=3),'Spread did not count separate visible pages');
-    Edit.Text:='2'; (Reader.FindComponent('ReaderPageJumpApply') as TButton).Click;
+    Key:=Ord('G'); Reader.OnKeyDown(Reader,Key,[ssCtrl]);
+    Require((Key=0) and Edit.Focused,'Ctrl+G did not focus the page number');
+    Edit.Text:='2'; Key:=VK_RETURN; Reader.OnKeyDown(Reader,Key,[]);
     Require(Reader.GlobalPageAt(Reader.TextPosition)=2,'Jump missed the second page of the spread');
+    Indicator.Click;
     Key:=VK_ESCAPE; Reader.OnKeyDown(Reader,Key,[]);
-    Require(not Panel.Visible and (Reader.FindComponent('ReaderContents') as TButton).Visible,
-      'Escape did not restore the navigation command');
+    Require(Indicator.Visible and not Edit.Visible and not Contents.Visible,
+      'Escape did not restore the footer indicator');
+
+    var HeadingsFile:='inline-page-jump-chapters.fb2';
+    TFile.WriteAllText(HeadingsFile,'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'+
+      '<body><section><title><p>Первая глава</p></title>'+StringReplace(Text.Text,sLineBreak,'</p><p>',[rfReplaceAll]).Insert(0,'<p>')+
+      '</p></section><section><title><p>Вторая глава</p></title><p>Конец книги</p></section></body></FictionBook>',TEncoding.UTF8);
+    Reader.OpenBook(HeadingsFile,HeadingsFile,HeadingsFile,'page-jump.ini',''); WaitReady(Reader);
+    Require((Reader.ChapterCount=2) and Contents.Visible and Indicator.Visible,
+      Format('A book with contents lost either navigation control: chapters=%d contents=%d page=%d status=%s',
+        [Reader.ChapterCount,Ord(Contents.Visible),Ord(Indicator.Visible),Reader.ReaderStatus.Caption]));
+    FooterHeight:=Footer.Height; NavigationHeight:=Navigation.Height;
+    Indicator.Click;
+    Require(Edit.Focused and Contents.Visible and (Footer.Height=FooterHeight) and (Navigation.Height=NavigationHeight),
+      'Page navigation with contents changed the layout or command visibility');
   finally Reader.Free; Text.Free; end;
   Writeln('PASS inline page jump, validation and recalculated page totals in single and spread layouts');
+end;
+
+procedure AuditLegacyScanFB2;
+var Reader: TfrmBuiltinReader; Book: TReaderDocument; Deadline: UInt64; Indicator: TButton;
+begin
+  Book:=TReaderDocument.Create;
+  Reader:=TfrmBuiltinReader.Create(nil);
+  try
+    Book.Load(ParamStr(2));
+    Require((Book.ImageCount=20) and not Book.PlainText.Contains('Страница 10'),
+      'Legacy scan headings were not removed without losing any images');
+    Reader.SetBounds(0,0,1045,1035); Reader.SetPageLayout(rplSingle); Reader.Show;
+    Reader.OpenBook(ParamStr(2),'Scan fixture','legacy-scan','legacy-scan.ini','');
+    WaitReady(Reader);
+    Deadline:=GetTickCount64+15000;
+    while not Reader.GlobalPaginationReady and (GetTickCount64<Deadline) do
+    begin Application.ProcessMessages; CheckSynchronize(5); end;
+    Indicator:=Reader.FindComponent('ReaderPageIndicator') as TButton;
+    Require(Reader.GlobalPaginationReady and string(Indicator.Caption).EndsWith(' / 20'),
+      'Twenty scans did not produce twenty reading pages: '+Indicator.Caption);
+  finally Reader.Free; Book.Free; end;
+  Writeln('PASS twenty legacy FB2 scans render as twenty pages without detached headings');
 end;
 
 procedure AuditPersistentFootnotePreference;
@@ -3216,7 +3260,7 @@ end;
 
 procedure AuditSearchPagination;
 const Query = 'ЛЮБЛЮ';
-var Reader: TfrmBuiltinReader; Progress: TLabel; Text: TStringBuilder;
+var Reader: TfrmBuiltinReader; Progress: TButton; Text: TStringBuilder;
   MatchStart, PreviousStart, Total, LargerTotal: Integer; Parts: TArray<string>;
   Watch: TStopwatch;
   function WaitForTotal: Integer;
@@ -3244,9 +3288,9 @@ begin
     Reader.SetBounds(30,30,680,480); Reader.SetPageLayout(rplSingle); Reader.Show;
     Reader.OpenBook('search-pagination.txt','Search pagination','search-pagination','search-pagination.ini','pdfium.dll');
     WaitReady(Reader);
-    Progress:=TLabel(Reader.FindComponent('ReaderReadingPercent'));
+    Progress:=TButton(Reader.FindComponent('ReaderPageIndicator'));
     Total:=WaitForTotal;
-    Require((Total>2) and string(Progress.Caption).Contains('1/'),'Opening page number is incorrect');
+    Require((Total>2) and string(Progress.Caption).StartsWith('1 /'),'Opening page number is incorrect');
     Reader.FindText(Query);
     MatchStart:=Reader.TextPosition;
     Require((MatchStart>0) and Reader.PageText.Contains(Query) and (Reader.HighlightCount=1),'The search result is missing');
@@ -3798,6 +3842,7 @@ begin
       else if ParamStr(1)='reader-formats-scrollbar' then AuditReaderFormatsScrollbar
       else if ParamStr(1)='flat-fb2-outline' then AuditFlatFB2Outline
       else if ParamStr(1)='inline-page-jump' then AuditInlinePageJump
+      else if ParamStr(1)='legacy-scan-fb2' then AuditLegacyScanFB2
       else if ParamStr(1)='footnote-preference' then AuditPersistentFootnotePreference
       else if ParamStr(1)='split-fb2-preview' then AuditSplitFB2Preview
       else if ParamStr(1)='djvu-quality' then AuditDjvuQuality

@@ -138,7 +138,9 @@ type
     FContentsRow, FPageJumpPanel: TPanel;
     FPageJumpEdit: TEdit;
     FPageJumpTotal: TLabel;
-    FPageJumpButton: TButton;
+    FPageIndicator: TButton;
+    FPageJumpError, FPageJumpPreviousStatus: string;
+    FContentsDialog: TForm;
     FChapterOutline, FChapterSourceTitles: TStringList;
     FChapterDepths: TList<Integer>;
     FChapterPageBreaks: TArray<TPoint>; // destination and end of preceding visible text
@@ -369,9 +371,12 @@ type
     procedure LayoutChoiceChanged(Sender: TObject);
     procedure ChapterClick(Sender: TObject);
     procedure ContentsClick(Sender: TObject);
+    procedure BeginPageJump(Sender: TObject);
+    procedure EndPageJump(Sender: TObject);
     procedure PageJumpClick(Sender: TObject);
-    procedure UpdatePageJump(RefreshNumber: Boolean = False);
+    procedure UpdatePageJump;
     function PageJumpCount: Integer;
+    function ChapterPageLabel(Index: Integer): string;
     procedure RememberShowFootnotes(Value: Boolean);
     procedure GoToTextPage(PageNumber: Integer);
     procedure CancelTextPageJump;
@@ -1124,17 +1129,20 @@ type
     FGo: TButton;
     FNumbers: TCheckBox;
     FToolGuide: TContextToolGuide;
+    FLastPageRedraw: UInt64;
     procedure NumbersChanged(Sender: TObject);
     procedure Filter(Sender: TObject);
     procedure OpenSelected(Sender: TObject);
     procedure TreeKey(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure TreeResize(Sender: TObject);
-    procedure DrawNode(Sender: TCustomTreeView; Node: TTreeNode; State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure DrawNode(Sender: TCustomTreeView; Node: TTreeNode; State: TCustomDrawState;
+      Stage: TCustomDrawStage; var PaintImages, DefaultDraw: Boolean);
   protected
     procedure DoShow; override;
   public
     constructor CreateFor(Reader: TfrmBuiltinReader);
     function SelectedChapter: Integer;
+    procedure RefreshPageNumbers;
   end;
 
 constructor TReaderContentsDialog.CreateFor(Reader: TfrmBuiltinReader);
@@ -1168,7 +1176,8 @@ begin
   FTree.ReadOnly:=True; FTree.RowSelect:=True; FTree.HideSelection:=False;
   FTree.ShowLines:=False; FTree.ShowRoot:=True; FTree.ShowButtons:=True; FTree.BorderStyle:=bsNone;
   FTree.Font.Size:=11; FTree.Indent:=22; OnResize:=TreeResize;
-  FTree.OnCustomDrawItem:=DrawNode; FTree.OnDblClick:=OpenSelected; FTree.OnKeyDown:=TreeKey;
+  FTree.Name:='ReaderContentsOutline';
+  FTree.OnAdvancedCustomDrawItem:=DrawNode; FTree.OnDblClick:=OpenSelected; FTree.OnKeyDown:=TreeKey;
   FEmpty:=TLabel.Create(Self); FEmpty.Parent:=Self;
   FEmpty.Caption:='Главы не найдены';
   FEmpty.AutoSize:=False; FEmpty.WordWrap:=True; FEmpty.AlignWithMargins:=True;
@@ -1183,6 +1192,7 @@ end;
 procedure TReaderContentsDialog.DoShow;
 begin
   inherited;
+  FReader.RequestGlobalPages;
   FToolGuide.FirstUse;
 end;
 
@@ -1192,28 +1202,63 @@ begin
     SendMessage(FTree.Handle,TVM_SETITEMHEIGHT,MulDiv(28,CurrentPPI,96),0);
 end;
 
-procedure DrawReaderOutline(Canvas: TCanvas; const Bounds: TRect; const Title: string; Depth, PPI: Integer; Selected: Boolean; Background, Foreground: TColor);
-var TextBounds: TRect;
+procedure DrawReaderChapterLabel(Canvas: TCanvas; Bounds: TRect; const Title, Page: string;
+  PPI: Integer; Bold: Boolean; Background, Foreground: TColor);
+var PageBounds: TRect;
 begin
-  Canvas.Brush.Color:=Background; Canvas.Font.Color:=Foreground;
-  if Selected then begin Canvas.Brush.Color:=RGB(51,102,168); Canvas.Font.Color:=clWhite; end;
-  Canvas.FillRect(Bounds);
-  if Depth=0 then Canvas.Font.Style:=[fsBold] else Canvas.Font.Style:=[];
-  TextBounds:=Bounds; Inc(TextBounds.Left,MulDiv(10+Max(0,Depth)*18,PPI,96)); Dec(TextBounds.Right,MulDiv(8,PPI,96));
-  DrawText(Canvas.Handle,PChar(Title),Length(Title),TextBounds,DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
+  Dec(Bounds.Right,MulDiv(8,PPI,96));
+  Canvas.Font.Style:=[];
+  if Page<>'' then
+  begin
+    PageBounds:=Bounds;
+    PageBounds.Left:=Max(Bounds.Left,Bounds.Right-Max(MulDiv(44,PPI,96),Canvas.TextWidth(Page)));
+    Canvas.Font.Color:=ReaderBlendColor(Background,Foreground,171);
+    DrawText(Canvas.Handle,PChar(Page),Length(Page),PageBounds,DT_RIGHT or DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX);
+    Bounds.Right:=PageBounds.Left-MulDiv(8,PPI,96);
+  end;
+  Canvas.Font.Color:=Foreground;
+  if Bold then Canvas.Font.Style:=[fsBold];
+  if Bounds.Right>Bounds.Left then
+    DrawText(Canvas.Handle,PChar(Title),Length(Title),Bounds,DT_SINGLELINE or DT_VCENTER or DT_END_ELLIPSIS or DT_NOPREFIX);
 end;
 
-procedure TReaderContentsDialog.DrawNode(Sender: TCustomTreeView; Node: TTreeNode; State: TCustomDrawState; var DefaultDraw: Boolean);
-var Chapter: Integer;
+procedure TReaderContentsDialog.DrawNode(Sender: TCustomTreeView; Node: TTreeNode; State: TCustomDrawState;
+  Stage: TCustomDrawStage; var PaintImages, DefaultDraw: Boolean);
+var Chapter: Integer; Bounds, TextBounds: TRect; Selected, Bold: Boolean; Background: TColor;
 begin
-  Chapter:=NativeInt(Node.Data); FTree.Canvas.Font.Assign(FTree.Font);
-  if (Chapter>=0) and (Chapter<FReader.FChapterDepths.Count) and (FReader.FChapterDepths[Chapter]<=0) then
-    FTree.Canvas.Font.Style:=[fsBold];
-  DefaultDraw:=True;
+  Chapter:=NativeInt(Node.Data);
+  if (Chapter<0) or (Chapter>=FReader.ChapterCount) then Exit;
+  Selected:=(cdsSelected in State) or Node.Selected;
+  Bold:=FReader.FChapterDepths[Chapter]<=0;
+  Background:=FTree.Color;
+  if Selected then Background:=ReaderBlendColor(Background,FTree.Font.Color,36);
+  if Stage=cdPrePaint then
+  begin
+    FTree.Canvas.Brush.Color:=Background;
+    FTree.Canvas.Font.Color:=FTree.Font.Color;
+    Exit;
+  end;
+  if Stage<>cdPostPaint then Exit;
+  // Keep the native expander and hierarchy to the left of the text.
+  Bounds:=Node.DisplayRect(False); TextBounds:=Node.DisplayRect(True);
+  Bounds.Left:=Max(TextBounds.Left,0); Bounds.Right:=FTree.ClientWidth;
+  if Bounds.IsEmpty then Exit;
+  FTree.Canvas.Brush.Color:=Background;
+  FTree.Canvas.FillRect(Bounds);
+  DrawReaderChapterLabel(FTree.Canvas,Bounds,Node.Text,FReader.ChapterPageLabel(Chapter),CurrentPPI,
+    Bold,Background,FTree.Font.Color);
+end;
+
+procedure TReaderContentsDialog.RefreshPageNumbers;
+begin
+  if not (FReader.GlobalPaginationReady or FReader.FGlobalPagesFailed) and
+    (GetTickCount64-FLastPageRedraw<120) then Exit;
+  FLastPageRedraw:=GetTickCount64;
+  FTree.Invalidate;
 end;
 
 procedure TfrmBuiltinReader.DrawChapterItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
-var Title: string; Depth: Integer;
+var Title, Page: string; Depth: Integer; Background, Foreground: TColor;
 begin
   if (Index<0) or (Index>=FChapters.Items.Count) then Exit;
   FChapters.Canvas.Font.Assign(FChapters.Font);
@@ -1222,9 +1267,14 @@ begin
     if Index<FChapterOutline.Count then Title:=FChapterOutline[Index].Trim else Title:=FChapters.Items[Index];
     Depth:=0;
   end
-  else begin Title:=FChapterOutline[Index].Trim; Depth:=FChapterDepths[Index]; end;
-  DrawReaderOutline(FChapters.Canvas,Rect,Title,Depth,CurrentPPI,
-    (odSelected in State) and not (odComboBoxEdit in State),ThemeBackground,ThemeText);
+  else begin Title:=FChapterOutline[Index].Trim; Depth:=FChapterDepths[Index]; Page:=ChapterPageLabel(Index); end;
+  Background:=ThemeBackground; Foreground:=ThemeText;
+  if (odSelected in State) and not (odComboBoxEdit in State) then
+  begin Background:=RGB(51,102,168); Foreground:=clWhite; end;
+  FChapters.Canvas.Brush.Color:=Background;
+  FChapters.Canvas.FillRect(Rect);
+  Inc(Rect.Left,MulDiv(10+Max(0,Depth)*18,CurrentPPI,96));
+  DrawReaderChapterLabel(FChapters.Canvas,Rect,Title,Page,CurrentPPI,Depth=0,Background,Foreground);
 end;
 
 procedure TReaderContentsDialog.NumbersChanged(Sender: TObject);
@@ -1564,28 +1614,35 @@ begin
   TReaderChapterSelector(FChapters).OpenContents:=ContentsClick; FChapters.Parent:=FContentsRow; FChapters.DropDownCount:=20;
   FChapters.Visible:=False;
   FChapters.TextHint:='Содержание книги'; FChapters.Style:=csOwnerDrawFixed; FChapters.ItemHeight:=24; FChapters.OnDrawItem:=DrawChapterItem; FChapters.OnChange:=ChapterClick; FChapters.Hint:='Содержание книги'; FChapters.ShowHint:=True;
-  FPageJumpPanel:=TPanel.Create(Self); FPageJumpPanel.Parent:=FContentsRow;
-  FPageJumpPanel.Name:='ReaderPageJumpPanel'; FPageJumpPanel.Caption:='';
-  FPageJumpPanel.BevelOuter:=bvNone; FPageJumpPanel.Visible:=False;
-  FPageJumpEdit:=TEdit.Create(Self); FPageJumpEdit.Parent:=FPageJumpPanel;
-  FPageJumpEdit.Name:='ReaderPageNumber'; FPageJumpEdit.NumbersOnly:=True; FPageJumpEdit.MaxLength:=10;
-  FPageJumpEdit.TextHint:='Страница'; FPageJumpEdit.Hint:='Номер страницы · Enter — перейти · Esc — закрыть';
-  FPageJumpEdit.ShowHint:=True;
-  FPageJumpTotal:=TLabel.Create(Self); FPageJumpTotal.Parent:=FPageJumpPanel; FPageJumpTotal.Name:='ReaderPageTotal';
-  FPageJumpTotal.Caption:=''; FPageJumpTotal.AutoSize:=False; FPageJumpTotal.Layout:=tlCenter;
-  FPageJumpTotal.EllipsisPosition:=epEndEllipsis;
-  FPageJumpButton:=TReaderPaletteButton.Create(Self); FPageJumpButton.Parent:=FPageJumpPanel;
-  FPageJumpButton.Name:='ReaderPageJumpApply'; FPageJumpButton.Caption:='Перейти'; FPageJumpButton.OnClick:=PageJumpClick;
   FBottom:=TPanel.Create(Self); FBottom.Parent:=Self; FBottom.Align:=alBottom; FBottom.Height:=40; FBottom.BevelOuter:=bvNone;
   FBottom.Name:='ReaderFooter'; FBottom.Caption:='';
   FStatus:=TLabel.Create(Self); FStatus.Parent:=FBottom; FStatus.Align:=alClient; FStatus.Layout:=tlCenter; FStatus.Alignment:=taCenter;
   FStatus.Caption:='Колесо — страницы · Ctrl+колесо — размер · F11 — полный экран · Ctrl+F — поиск';
   FPercentLabel:=TLabel.Create(Self); FPercentLabel.Name:='ReaderReadingPercent';
   FPercentLabel.Parent:=FBottom; FPercentLabel.AlignWithMargins:=True;
-  FPercentLabel.Margins.SetBounds(8,0,8,0); FPercentLabel.AutoSize:=True;
+  FPercentLabel.Margins.SetBounds(8,0,4,0); FPercentLabel.AutoSize:=True;
   FPercentLabel.Align:=alLeft; FPercentLabel.Layout:=tlCenter;
-  FPercentLabel.Hint:='Прочитано · текущая страница / всего страниц';
+  FPercentLabel.Hint:='Прочитано';
   FPercentLabel.ShowHint:=True; FPercentLabel.Visible:=False;
+  FPageJumpPanel:=TPanel.Create(Self); FPageJumpPanel.Parent:=FBottom;
+  FPageJumpPanel.Name:='ReaderPageJumpPanel'; FPageJumpPanel.Caption:='';
+  FPageJumpPanel.BevelOuter:=bvNone; FPageJumpPanel.Width:=106;
+  FPageJumpPanel.Left:=MaxInt; FPageJumpPanel.Align:=alLeft; FPageJumpPanel.Visible:=False;
+  FPageIndicator:=TReaderPaletteButton.Create(Self); FPageIndicator.Parent:=FPageJumpPanel;
+  FPageIndicator.Name:='ReaderPageIndicator'; FPageIndicator.Align:=alClient;
+  TReaderPaletteButton(FPageIndicator).Toolbar:=True;
+  FPageIndicator.Caption:='Страница…'; FPageIndicator.Cursor:=crHandPoint;
+  FPageIndicator.Hint:='Перейти к странице (Ctrl+G)'; FPageIndicator.ShowHint:=True;
+  FPageIndicator.OnClick:=BeginPageJump;
+  FPageJumpEdit:=TEdit.Create(Self); FPageJumpEdit.Parent:=FPageJumpPanel;
+  FPageJumpEdit.Name:='ReaderPageNumber'; FPageJumpEdit.NumbersOnly:=True; FPageJumpEdit.MaxLength:=10;
+  FPageJumpEdit.Align:=alLeft; FPageJumpEdit.Width:=49; FPageJumpEdit.Alignment:=taRightJustify;
+  FPageJumpEdit.AlignWithMargins:=True; FPageJumpEdit.Margins.SetBounds(2,2,2,2);
+  FPageJumpEdit.TextHint:='Страница'; FPageJumpEdit.Hint:='Номер страницы · Enter — перейти · Esc — закрыть';
+  FPageJumpEdit.ShowHint:=True; FPageJumpEdit.Visible:=False; FPageJumpEdit.OnExit:=EndPageJump;
+  FPageJumpTotal:=TLabel.Create(Self); FPageJumpTotal.Parent:=FPageJumpPanel;
+  FPageJumpTotal.Name:='ReaderPageTotal'; FPageJumpTotal.Caption:=' / …'; FPageJumpTotal.AutoSize:=False;
+  FPageJumpTotal.Align:=alClient; FPageJumpTotal.Layout:=tlCenter; FPageJumpTotal.Visible:=False;
   FProgressLine:=TReaderProgress.Create(Self); FProgressLine.Parent:=FBottom; FProgressLine.Align:=alBottom;
   FProgressLine.Name:='ReaderProgressLine';
   FProgressLine.Height:=14; FProgressLine.OnPaint:=PaintProgress; FProgressLine.Cursor:=crHandPoint;
@@ -1767,7 +1824,7 @@ procedure TfrmBuiltinReader.ArrangeToolbar(Sender: TObject);
 var X,Y,W,H,Gap,Padding,RowHeight,Extra,PreviousHeight,DPI,ContentsHeight,PathHeight,
   NavigationWidth,ContentsWidth,HideWidth,ScreenWidth,ContentsY,ContentsRight,RequiredWidth: Integer;
 begin
-  if FArrangingToolbar or not Assigned(FPageJumpButton) or not Assigned(FToolbarItems) then Exit;
+  if FArrangingToolbar or not Assigned(FPageIndicator) or not Assigned(FToolbarItems) then Exit;
   FArrangingToolbar:=True; PreviousHeight:=FTop.Height;
   // CurrentPPI reports the physical monitor even during explicit VCL scaling.
   // Match the controls/font scale, as the note editor does for its layout.
@@ -1796,13 +1853,11 @@ begin
       HideWidth:=MulDiv(132,DPI,96);
       ScreenWidth:=MulDiv(36,DPI,96);
       ContentsWidth:=MulDiv(36,DPI,96);
-      if not FChapters.Visible then ContentsWidth:=MulDiv(164,DPI,96);
       ContentsRight:=Max(0,NavigationWidth-HideWidth-ScreenWidth);
       ContentsY:=0;
       ContentsHeight:=Max(RowHeight,FChapters.Height);
       RequiredWidth:=ContentsWidth+MulDiv(84,DPI,96)*Ord(FChapters.Visible);
-      if FPageJumpPanel.Visible then RequiredWidth:=MulDiv(320,DPI,96);
-      if (FContentsButton.Visible or FPageJumpPanel.Visible) and (ContentsRight<RequiredWidth) then
+      if FContentsButton.Visible and (ContentsRight<RequiredWidth) then
       begin
         ContentsY:=RowHeight;
         ContentsRight:=NavigationWidth;
@@ -1812,17 +1867,6 @@ begin
       FContentsButton.SetBounds(0,ContentsY,ContentsWidth,RowHeight);
       FChapters.SetBounds(ContentsWidth,ContentsY+(ContentsHeight-FChapters.Height) div 2,
         Max(0,ContentsRight-ContentsWidth),FChapters.Height);
-      if FPageJumpPanel.Visible then
-      begin
-        FPageJumpPanel.SetBounds(0,ContentsY,ContentsRight,ContentsHeight);
-        W:=Min(MulDiv(80,DPI,96),ContentsRight div 3);
-        FPageJumpEdit.SetBounds(Padding,(ContentsHeight-FPageJumpEdit.Height) div 2,W,FPageJumpEdit.Height);
-        X:=FPageJumpEdit.Left+W+Gap;
-        W:=Min(MulDiv(84,DPI,96),Max(0,ContentsRight-X-Gap));
-        H:=Min(MulDiv(174,DPI,96),Max(0,ContentsRight-X-W-2*Gap));
-        FPageJumpTotal.SetBounds(X,0,H,ContentsHeight);
-        FPageJumpButton.SetBounds(X+H+Gap,0,W,RowHeight);
-      end;
       Inc(ContentsHeight,ContentsY);
       PathHeight:=MulDiv(22,DPI,96)*Ord(FChapterPath.Visible);
       FTop.Height:=FButtons.Height+ContentsHeight+PathHeight;
@@ -1948,6 +1992,7 @@ procedure TfrmBuiltinReader.OpenBook(const FileName, BookTitle, Identity, Settin
 var Chapter: TPDFChapter;
 begin
   ClosePicture(nil);
+  EndPageJump(nil);
   FPageJumpPanel.Visible:=False;
   FRequiredComponent := '';
   FreeAndNil(FOpeningCoverImage); FOpeningCoverImageLoaded:=False;
@@ -3273,7 +3318,7 @@ begin
   FLastPageInteraction:=GetTickCount64;
   if FSearchStatus<>'' then FStatus.Caption:=FSearchStatus
   else if FSourceWarning<>'' then FStatus.Caption:=FSourceWarning+' · '+FStatus.Caption;
-  UpdatePageJump(True);
+  UpdatePageJump;
   UpdateReadingPercent;
   FProgressLine.Invalidate; FSurface.Invalidate; PrefetchNextPage;
 end;
@@ -7165,23 +7210,7 @@ begin
     finally FChapters.Items.EndUpdate; end;
   finally Rebuilt.Free; end;
   FChapters.Visible := FChapters.Items.Count > 0;
-  if Assigned(FPDF) then
-    FContentsButton.Visible := FChapters.Visible or (FPDF.PageCount > 1)
-  else FContentsButton.Visible := FChapters.Visible or (FLength > 0);
-  if FPageJumpPanel.Visible then FContentsButton.Visible:=False;
-  TReaderPaletteButton(FContentsButton).IconOnly := FChapters.Visible;
-  if FChapters.Visible then
-  begin
-    FContentsButton.Caption := 'Оглавление';
-    FContentsButton.Hint := 'Оглавление (Ctrl+T)';
-    TReaderPaletteButton(FContentsButton).Icon := rciContents;
-  end
-  else
-  begin
-    FContentsButton.Caption := 'Перейти к странице…';
-    FContentsButton.Hint := 'Перейти к странице (Ctrl+T)';
-    TReaderPaletteButton(FContentsButton).Icon := rciNone;
-  end;
+  FContentsButton.Visible := FChapters.Visible;
   ArrangeToolbar(nil);
 end;
 
@@ -7209,21 +7238,44 @@ procedure TfrmBuiltinReader.ContentsClick(Sender: TObject);
 var Dialog: TReaderContentsDialog;
 begin
   if not FReady then Exit;
-  if ChapterCount = 0 then
-  begin
-    if not (FContentsButton.Visible or FPageJumpPanel.Visible) then Exit;
-    FPageJumpPanel.Visible:=True; FContentsButton.Visible:=False;
-    ArrangeToolbar(nil);
-    UpdatePageJump(True);
-    RequestGlobalPages;
-    if FPageJumpEdit.CanFocus then
-    begin FPageJumpEdit.SetFocus; FPageJumpEdit.SelectAll; end;
-    Exit;
-  end;
+  if ChapterCount=0 then begin BeginPageJump(Sender); Exit; end;
   Dialog:=TReaderContentsDialog.CreateFor(Self);
+  FContentsDialog:=Dialog;
   try if (Dialog.ShowModal=mrOk) and (Dialog.SelectedChapter>=0) then GoToChapter(Dialog.SelectedChapter);
-  finally Dialog.Free; end;
+  finally FContentsDialog:=nil; Dialog.Free; end;
   FSurface.SetFocus;
+end;
+
+procedure TfrmBuiltinReader.BeginPageJump(Sender: TObject);
+var Position: Integer;
+begin
+  if not FReady or (FLength<=0) then Exit;
+  if FInterfaceHidden then InterfaceClick(nil);
+  if not FPageJumpPanel.Visible then Exit;
+  if not FPageJumpEdit.Visible then
+  begin
+    FPageJumpPreviousStatus:=FStatus.Caption;
+    Position:=GlobalPageAt(VisibleReadingPosition);
+    if Position>0 then FPageJumpEdit.Text:=IntToStr(Position) else FPageJumpEdit.Clear;
+    FPageJumpTotal.Visible:=True;
+    FPageJumpEdit.Visible:=True;
+    UpdatePageJump;
+  end;
+  if FPageJumpEdit.CanFocus then FPageJumpEdit.SetFocus;
+  FPageIndicator.Visible:=False;
+  FPageJumpEdit.SelectAll;
+  RequestGlobalPages;
+end;
+
+procedure TfrmBuiltinReader.EndPageJump(Sender: TObject);
+begin
+  if not Assigned(FPageJumpEdit) or not FPageJumpEdit.Visible or FClosing or
+    (csDestroying in ComponentState) then Exit;
+  FPageJumpEdit.Visible:=False;
+  FPageJumpTotal.Visible:=False;
+  FPageIndicator.Visible:=True;
+  if (FPageJumpError<>'') and (FStatus.Caption=FPageJumpError) then FStatus.Caption:=FPageJumpPreviousStatus;
+  FPageJumpError:=''; FPageJumpPreviousStatus:='';
 end;
 
 function TfrmBuiltinReader.PageJumpCount: Integer;
@@ -7233,19 +7285,27 @@ begin
   Result:=0;
 end;
 
-procedure TfrmBuiltinReader.UpdatePageJump(RefreshNumber: Boolean);
-var Count, Position: Integer;
+function TfrmBuiltinReader.ChapterPageLabel(Index: Integer): string;
+var Page: Integer;
+begin
+  Page:=GlobalPageAt(NativeInt(FChapters.Items.Objects[Index]));
+  if Page>0 then Exit(IntToStr(Page));
+  if FGlobalPagesFailed then Result:='—' else Result:='…';
+end;
+
+procedure TfrmBuiltinReader.UpdatePageJump;
+var Count, Page: Integer; TotalText: string;
 begin
   if not FPageJumpPanel.Visible then Exit;
   Count:=PageJumpCount;
-  if Count>0 then FPageJumpTotal.Caption:='из '+IntToStr(Count)
-  else if FGlobalPagesFailed then FPageJumpTotal.Caption:='Счёт недоступен'
-  else FPageJumpTotal.Caption:='Считаем страницы…';
-  if RefreshNumber and not FPageJumpEdit.Focused and (FRequestedTextPage=0) then
-  begin
-    Position:=GlobalPageAt(VisibleReadingPosition);
-    if Position>0 then FPageJumpEdit.Text:=IntToStr(Position) else FPageJumpEdit.Clear;
-  end;
+  if Count>0 then TotalText:=IntToStr(Count)
+  else if FGlobalPagesFailed then TotalText:='—' else TotalText:='…';
+  FPageJumpTotal.Caption:=' / '+TotalText;
+  Page:=GlobalPageAt(VisibleReadingPosition);
+  if Page>0 then FPageIndicator.Caption:=IntToStr(Page)+' / '+TotalText
+  else FPageIndicator.Caption:='Страница…';
+  FPageJumpPanel.Width:=MulDiv(100+Max(0,Length(TotalText)-4)*14,Font.PixelsPerInch,96);
+  FPageJumpEdit.Width:=MulDiv(44+Max(0,Length(TotalText)-4)*7,Font.PixelsPerInch,96);
 end;
 
 procedure TfrmBuiltinReader.PageJumpClick(Sender: TObject);
@@ -7254,13 +7314,15 @@ begin
   Count:=PageJumpCount;
   if not TryStrToInt(FPageJumpEdit.Text,Number) or (Number<1) or ((Count>0) and (Number>Count)) then
   begin
-    if Count>0 then FPageJumpTotal.Caption:=Format('От 1 до %d',[Count])
-    else FPageJumpTotal.Caption:='Введите число от 1';
+    if Count>0 then FPageJumpError:=Format('Введите номер от 1 до %d.',[Count])
+    else FPageJumpError:='Введите номер страницы от 1.';
+    FStatus.Caption:=FPageJumpError;
     if FPageJumpEdit.CanFocus then
     begin FPageJumpEdit.SetFocus; FPageJumpEdit.SelectAll; end;
     Exit;
   end;
   CancelTextPageJump;
+  EndPageJump(nil);
   if Assigned(FPDF) then NavigateTo(Number-1) else GoToTextPage(Number);
   if FSurface.CanFocus then FSurface.SetFocus;
   UpdatePageJump;
@@ -7352,7 +7414,7 @@ procedure TfrmBuiltinReader.ResetPagination;
 begin
   FGlobalPages.Clear; FGlobalPages.Add(0); FGlobalPagesDone:=False; FGlobalPagesFailed:=False;
   FLastPageInteraction:=GetTickCount64;
-  if FPageJumpPanel.Visible then
+  if FPageJumpEdit.Visible then
   begin UpdatePageJump; RequestGlobalPages; end;
 end;
 
@@ -7390,17 +7452,17 @@ begin
     // Optional page numbering must never interrupt reading or lose a position.
     FGlobalPagesFailed:=True;
   end;
+  if Assigned(FContentsDialog) then TReaderContentsDialog(FContentsDialog).RefreshPageNumbers;
   if (Requested>0) and (FGlobalPagesDone or FGlobalPagesFailed or (FGlobalPages.Count>=Requested)) then
   begin
     FRequestedTextPage:=0;
     GoToTextPage(Requested);
-    UpdatePageJump(True);
-    if FPageJumpPanel.Visible or (FBottom.Visible and FPercentLabel.Visible) then RequestGlobalPages;
+    UpdatePageJump;
+    if (FBottom.Visible and FPercentLabel.Visible) or Assigned(FContentsDialog) then RequestGlobalPages;
     Exit;
   end;
   if FGlobalPagesDone or FGlobalPagesFailed then
   begin
-    UpdatePageJump(True);
     UpdateReadingPercent;
   end;
   FPaginationTimer.Enabled:=not (FGlobalPagesDone or FGlobalPagesFailed);
@@ -7488,19 +7550,13 @@ begin
 end;
 
 procedure TfrmBuiltinReader.UpdateReadingPercent;
-var Details: string; Total, Page: Integer;
 begin
   FPercentLabel.Visible:=FReady and FStatus.Visible;
+  FPageJumpPanel.Visible:=FPercentLabel.Visible and (FLength>0);
   if not FPercentLabel.Visible then Exit;
-  Details:=IntToStr(EnsureRange(Round(ReadingProgress*100),0,100))+'%';
-  Total:=PageJumpCount;
-  if Total>0 then
-  begin
-    Page:=GlobalPageAt(VisibleReadingPosition);
-    if Page>0 then Details:=Details+Format('  ·  %d/%d',[Page,Total]);
-  end
-  else if FBottom.Visible and not FPaginationTimer.Enabled then RequestGlobalPages;
-  FPercentLabel.Caption:=Details;
+  FPercentLabel.Caption:=IntToStr(EnsureRange(Round(ReadingProgress*100),0,100))+'%';
+  UpdatePageJump;
+  if FBottom.Visible and not FPaginationTimer.Enabled then RequestGlobalPages;
 end;
 
 procedure TfrmBuiltinReader.UpdateProgressVisibility;
@@ -7529,7 +7585,7 @@ begin
     begin
       FInterfaceReturn.Align:=alNone;
       FBottom.Align:=alNone;
-      FStatus.Visible:=False; FPercentLabel.Visible:=False;
+      FStatus.Visible:=False; FPercentLabel.Visible:=False; FPageJumpPanel.Visible:=False;
     end
     else
     begin
@@ -7675,21 +7731,17 @@ begin
     else TReaderPictureOverlay(FPictureOverlay).PictureKey(Key);
     Exit;
   end;
-  if FPageJumpPanel.Visible then
+  if FPageJumpEdit.Focused then
   begin
     if Key=VK_ESCAPE then
     begin
       CancelTextPageJump;
-      FPageJumpPanel.Visible:=False; FContentsButton.Visible:=True;
-      ArrangeToolbar(nil);
+      EndPageJump(nil);
       if FSurface.CanFocus then FSurface.SetFocus;
-      Key:=0; Exit;
+      Key:=0;
     end;
-    if FPageJumpEdit.Focused then
-    begin
-      if Key=VK_RETURN then begin PageJumpClick(nil); Key:=0; end;
-      Exit;
-    end;
+    if Key=VK_RETURN then begin PageJumpClick(nil); Key:=0; end;
+    Exit;
   end;
   if (Key=VK_F11) and (Shift=[]) then
   begin FullScreenClick(nil); Key:=0; Exit; end;
@@ -7699,6 +7751,7 @@ begin
   end;
   if (Key=VK_F3) and (FSearch.Text<>'') then
   begin FindText(FSearch.Text,ssShift in Shift); Key:=0; Exit; end;
+  if (Key=Ord('G')) and (Shift=[ssCtrl]) then begin BeginPageJump(nil); Key:=0; Exit; end;
   if FSearch.Focused then Exit;
   if (Key=Ord('T')) and (Shift=[ssCtrl]) then begin ContentsClick(nil); Key:=0; Exit; end;
   if (Key=Ord('M')) and (Shift=[ssCtrl]) then begin NotesClick(nil); Key:=0; Exit; end;

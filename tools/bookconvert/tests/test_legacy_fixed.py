@@ -32,7 +32,8 @@ TOOLS = Path(os.environ.get('HOMELIB_TEST_TOOLS', ROOT.parents[1] / 'Program/Out
 
 
 def pdf_fixture(text=True, ocr=False, pages=1, image_only_last=False, tiled_scan=False, outline=False,
-                broken_destination=False, font_hyphen=False, ligature_page=None, structure_destination=False):
+                broken_destination=False, font_hyphen=False, ligature_page=None, structure_destination=False,
+                metadata=None):
     # Tiny independent PDF writer for a deterministic text/illustration fixture.
     content = b'q 90 0 0 65 40 170 cm /Im Do Q\n'
     if tiled_scan:
@@ -113,12 +114,16 @@ def pdf_fixture(text=True, ocr=False, pages=1, image_only_last=False, tiled_scan
                 f'<< /Type /StructElem /S /Sect /Pg {kids[0]} 0 R '
                 f'/K [0 << /Type /MCR /Pg {kids[1]} 0 R /MCID 0 >>] >>',
             ))
+    info_ref = ''
+    if metadata:
+        objects.append(metadata)
+        info_ref = f' /Info {len(objects)} 0 R'
     result = bytearray(b'%PDF-1.4\n'); offsets = [0]
     for i, obj in enumerate(objects, 1): offsets.append(len(result)); result.extend(str(i).encode() + b' 0 obj\n' + obj + b'\nendobj\n')
     size = len(objects) + 1
     xref = len(result); result.extend(f'xref\n0 {size}\n0000000000 65535 f \n'.encode())
     for offset in offsets[1:]: result.extend(f'{offset:010} 00000 n \n'.encode())
-    result.extend(f'trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF'.encode()); return bytes(result)
+    result.extend(f'trailer\n<< /Size {size} /Root 1 0 R{info_ref} >>\nstartxref\n{xref}\n%%EOF'.encode()); return bytes(result)
 
 
 def write_large_pdf_fixture(source):
@@ -137,6 +142,23 @@ def pdb_fixture(text, compressed=False, kind=b'TEXtREAd'):
 
 
 class LegacyFixed(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == 'nt' and (TOOLS/'pdfium/pdfium.dll').is_file(), 'bundled Windows PDFium')
+    def test_pdf_export_keeps_file_metadata_and_fills_missing_language(self):
+        source = self.root / 'metadata.pdf'
+        source.write_bytes(pdf_fixture(metadata=b'<< /Author (File author) /Title (File title) >>'))
+        destination = source.with_suffix('.fb2')
+        c.convert_book(source, destination, tools_root=TOOLS, title='Catalogue title',
+                       author='Catalogue author', language='ru')
+        info = c.first(c.first(c.xml(destination.read_bytes()), 'description'), 'title-info')
+        self.assertEqual(c.plain(c.first(info, 'author')), 'File author')
+        self.assertEqual(c.plain(c.first(info, 'book-title')), 'File title')
+        self.assertEqual(c.plain(c.first(info, 'lang')), 'ru')
+
+    def test_djvu_bibliography_decodes_escaped_names_without_using_other_annotations(self):
+        metadata = b'title\t"Title \\"here\\""\nauthor\t"\\320\\230ra"\nlanguage\t"ru"\nsubject\t"ignore"'
+        self.assertEqual(fixed.djvu_bibliography(metadata),
+                         {'title': 'Title "here"', 'author': 'Иra', 'language': 'ru'})
     def setUp(self): self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
     def tearDown(self): self.temp.cleanup()
 

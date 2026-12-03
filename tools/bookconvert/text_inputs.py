@@ -226,7 +226,10 @@ class Book:
 
     def scan_section(self, number):
         section = self.el('section', id=f'page-{number}')
-        section.append(self.el('p', f'Страница {number}', style='text-align:center;font-weight:bold'))
+        # FB2 readers can paginate a label and a full-height scan as two pages.
+        # The image already carries the source page number in its alt text.
+        if not self.image_export or self.image_export.get('target') != '.fb2':
+            section.append(self.el('p', f'Страница {number}', style='text-align:center;font-weight:bold'))
         self.body.append(section)
         return section
 

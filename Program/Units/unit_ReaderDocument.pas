@@ -5150,6 +5150,54 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Result:=Run;
   end;
 
+  function NextElement(Node: IXMLDOMNode): IXMLDOMNode;
+  begin
+    while Assigned(Node) and (Node.nodeType<>NODE_ELEMENT) do Node:=Node.nextSibling;
+    Result:=Node;
+  end;
+
+  function FB2ScanCaption(const Section: IXMLDOMNode; const Alt: string): string;
+  const LeftHalf = ' · левая'; RightHalf = ' · правая';
+  var Caption, SectionID: string; Number: Integer;
+  begin
+    Result:='';
+    if not Assigned(Section) or (LocalName(Section)<>'section') then Exit;
+    Caption:=Alt;
+    if Caption.EndsWith(LeftHalf) then SetLength(Caption,Length(Caption)-Length(LeftHalf))
+    else if Caption.EndsWith(RightHalf) then SetLength(Caption,Length(Caption)-Length(RightHalf));
+    if not Caption.StartsWith('Страница ') or (Length(Caption)>19) or
+      not TryStrToInt(Copy(Caption,10,MaxInt),Number) or (Number<1) then Exit;
+    SectionID:=Attribute(Section,'id');
+    if (SectionID='page-'+IntToStr(Number)) or TRegEx.IsMatch(SectionID,'^id_[0-9a-f]{24}$') then
+      Result:=Caption;
+  end;
+
+  function WrappedFB2ScanImage(const Node: IXMLDOMNode): IXMLDOMNode;
+  begin
+    Result:=nil;
+    if not Assigned(Node) or (LocalName(Node)<>'p') then Exit;
+    var Image:=NextElement(Node.firstChild);
+    if not Assigned(Image) or (LocalName(Image)<>'image') or Assigned(NextElement(Image.nextSibling)) then Exit;
+    if (FB2ScanCaption(Node.parentNode,Attribute(Image,'alt'))<>'') and (Trim(Node.text)='') then Result:=Image;
+  end;
+
+  function RedundantFB2ScanLabel(const Node: IXMLDOMNode): Boolean;
+  var Caption: string; Next, Image, Previous: IXMLDOMNode;
+  begin
+    Result:=False;
+    if not Assigned(Node.parentNode) or (LocalName(Node.parentNode)<>'section') then Exit;
+    Previous:=Node.previousSibling;
+    while Assigned(Previous) and (Previous.nodeType<>NODE_ELEMENT) do Previous:=Previous.previousSibling;
+    if Assigned(Previous) then Exit;
+    Caption:=Trim(Node.text);
+    if not Caption.StartsWith('Страница ') then Exit;
+    if Assigned(DirectChild(Node,'a')) or Assigned(DirectChild(Node,'image')) then Exit;
+    Next:=NextElement(Node.nextSibling);
+    if not Assigned(Next) then Exit;
+    if LocalName(Next)='image' then Image:=Next else Image:=WrappedFB2ScanImage(Next);
+    Result:=Assigned(Image) and (FB2ScanCaption(Node.parentNode,Attribute(Image,'alt'))=Caption);
+  end;
+
   procedure Walk(const N: IXMLDOMNode; Depth: Integer; InsideTitle: Boolean = False;
     StyledContainer: Boolean = False; InheritedFontPercent: Integer = 100; Preformatted: Boolean = False;
     const LegendMarker: TBytes = nil; LegendWidth: Integer = 0; LegendHeight: Integer = 0);
@@ -5551,6 +5599,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Exit;
     end;
     Name:=LocalName(N); NoteStart:=-1; InitialStart:=-1; ChapterInitial:=False; NoteTarget:=''; LinkStart:=-1;
+    if (E='.fb2') and (Name='p') and RedundantFB2ScanLabel(N) then Exit;
     if (Name='section') and Assigned(SavedQuoteSections) and
       SavedQuoteSections.ContainsKey(Attribute(N,'id')) then Name:='blockquote';
     if (E='.fb2') and (Name='section') then RepairSplitFB2Chapter(N);
@@ -5790,6 +5839,9 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     end;
     IsParagraph:=(Name='p') or (Name='v') or (Name='li') or (Name='tr') or
       (Name='subtitle') or (Name='text-author');
+    // Picture already ends this generated scan paragraph. Adding a second
+    // paragraph mark can consume a whole page beside a full-height scan.
+    if (E='.fb2') and (Name='p') and Assigned(WrappedFB2ScanImage(N)) then IsParagraph:=False;
     IsTitle:=(Name='title') or (Name='h') or ((Length(Name)=2) and (Name[1]='h') and CharInSet(Name[2],['1'..'6']));
     HeadingLevel:=1;
     if IsTitle then

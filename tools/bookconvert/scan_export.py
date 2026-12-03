@@ -461,8 +461,9 @@ class ScanExport:
                     self.unsplit.update(self.pending[indices[i]][2] for i in result['_unsplit'])
                     for i,pages in zip(indices,result[self.profile]): encoded[i]=pages
             for (_data,section,number),pages in zip(self.pending,encoded):
+                insert_at = 0 if self.context['target'] == '.fb2' else 1
                 for half,data in enumerate(pages):
-                    paragraph=self.book.el('p'); section.insert(1+half,paragraph)
+                    paragraph=self.book.el('p'); section.insert(insert_at+half,paragraph)
                     image=self.book.image(data)
                     image.set('alt','Страница '+str(number)+(' · '+('левая' if half==0 else 'правая') if len(pages)==2 else ''))
                     paragraph.append(image)

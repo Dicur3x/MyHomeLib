@@ -1083,6 +1083,8 @@ begin
           if Original='' then
           begin FPreparing:=False; FinishSession('closed'); RefreshRecentView; Exit; end;
           FExportBook:=FileBook(ExistingBookCacheFile(Original)); FExportBook.Title:=FBook.Title;
+          FExportBook.Authors:=Copy(FBook.Authors);
+          FExportBook.Lang:=FBook.Lang;
           PrepareReaderFileInBackground(Self,FExportBook,True,
             procedure(Prepared: string)
             begin

@@ -1967,6 +1967,36 @@ def append_fb2_person(title_info, role, name, fields):
     title_info.append(person)
 
 
+def fill_fb2_catalog_fields(title_info, catalog):
+    """Use catalogue values only for missing bibliographic fields."""
+    if title_info is None or not catalog:
+        return
+
+    def set_missing(name, value, before, unknown=()):
+        existing = first(title_info, name)
+        if existing is not None:
+            if plain(existing).casefold() in ('', *unknown):
+                existing.text = value
+        else:
+            index = next((i for i, item in enumerate(title_info) if tag(item) in before), len(title_info))
+            title_info.insert(index, element(FB, name, value))
+
+    if title := (catalog.get('title') or '').strip():
+        set_missing('book-title', title, {'annotation', 'keywords', 'date', 'coverpage', 'lang', 'src-lang', 'translator', 'sequence'})
+    if language := (catalog.get('language') or '').strip():
+        set_missing('lang', language, {'src-lang', 'translator', 'sequence'}, ('und',))
+    if author := (catalog.get('author') or '').strip():
+        people = children(title_info, 'author')
+        if not any(plain(field).casefold() not in ('', 'не указан') for person in people
+                   for field in person if tag(field) in {'first-name', 'middle-name', 'last-name', 'nickname'}):
+            index = next((i for i, item in enumerate(title_info) if tag(item) != 'genre'), len(title_info))
+            for person in people:
+                title_info.remove(person)
+            person = element(FB, 'author')
+            person.append(element(FB, 'nickname', author))
+            title_info.insert(index, person)
+
+
 def read_epub_people(metadata):
     roles = {}
     for entry in children(metadata, 'meta'):
@@ -2853,7 +2883,7 @@ def repair_split_fb2_chapter(section):
     section.remove(caption)
 
 
-def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check=None):
+def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check=None, catalog=None):
     source = Path(source)
     large = source.stat().st_size > MAX_FILE
     legacy_declaration = False
@@ -2917,10 +2947,10 @@ def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check
                                   binary_directory=root, maximum_nodes=10_000_000, part_completed=spool_part,
                                   read_progress=read_progress if progress is not None else None)
             write_fb2_epub(book, source, output, warnings, files, progress, working_directory=root, check=check,
-                           stored_bodies=documents)
+                           stored_bodies=documents, catalog=catalog)
         return
     book, _ = read_fb2(source.read_bytes(), maximum, warnings)
-    write_fb2_epub(book, source, output, warnings, check=check)
+    write_fb2_epub(book, source, output, warnings, check=check, catalog=catalog)
 
 
 def fb2_body_documents(bodies, split=False):
@@ -2958,13 +2988,14 @@ def fb2_body_documents(bodies, split=False):
 
 
 def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=None, *, working_directory=None,
-                  check=None, stored_bodies=None):
+                  check=None, stored_bodies=None, catalog=None):
     if book.tag != '{' + FB + '}FictionBook':
         raise ConversionError('Файл не является книгой FB2.')
     description = first(book, 'description')
     title_info = first(description, 'title-info') if description is not None else None
     if title_info is None:
         raise ConversionError('В FB2 отсутствует описание книги.')
+    fill_fb2_catalog_fields(title_info, catalog)
     quote_sections = {identity for entry in children(description, 'custom-info')
                       if entry.get('info-type') == FB2_QUOTE_SECTIONS
                       for identity in plain(entry).split()}
@@ -4035,7 +4066,7 @@ def epub_subtitle_paragraphs(archive, path, track, resources, warnings):
 
 def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=None, allow_partial_epub=False,
                 maximum_total=None, preserve_image_placement=True, tools_root=None, cancel_check=None,
-                render_math_images=True, generated_sections=None, document_progress=None):
+                render_math_images=True, generated_sections=None, document_progress=None, catalog=None):
     archive = EpubArchive(source, maximum_total)
     composition_cache = None
     staged_images = None
@@ -4293,7 +4324,8 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                 authors = [(name, {}) for name in creators]
             for name, fields in authors or [('Не указан', {})]:
                 append_fb2_person(ti, 'author', name, fields)
-            ti.append(element(FB, 'book-title', next((plain(n) for n in metadata if tag(n) == 'title'), Path(source).stem)))
+            source_title = next((plain(n) for n in metadata if tag(n) == 'title' and plain(n)), '')
+            ti.append(element(FB, 'book-title', source_title or ((catalog or {}).get('title') or '').strip() or Path(source).stem))
             annotation_text = next((plain(n) for n in metadata if tag(n) == 'description' and plain(n)), '')
             source_annotation = first(fb3_description, 'annotation') if fb3_description is not None else None
             if source_annotation is not None and plain(source_annotation):
@@ -4336,6 +4368,7 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
             # Keep all source metadata, including values without a direct FB2
             # counterpart (identifier, publisher, rights and EPUB refinements).
             description.append(element(FB, 'custom-info', base64.b64encode(serialized(metadata)).decode('ascii'), **{'info-type': 'HomeLib Ru: EPUB metadata (XML/base64)'}))
+        fill_fb2_catalog_fields(first(description, 'title-info'), catalog)
         image_ids, image_sizes, binaries = {}, {}, []
         picture_link_targets = {}
         jpeg_notices, jpeg_original_heights = {}, {}
@@ -6876,7 +6909,7 @@ def _convert_book(source, destination, **metadata):
                                        **dict(metadata, omit_images=image_quality == 'none'))
         elif conversion is fb2_to_epub:
             fb2_to_epub(source,temporary,warnings,maximum=limit,
-                        progress=metadata.get('progress') if stream_source_fb2 else None,check=cancel_check)
+                        progress=metadata.get('progress') if stream_source_fb2 else None,check=cancel_check,catalog=metadata)
         elif conversion is epub_to_fb2:
             stream_images = dict(
                 tools=metadata.get('tools_root'),
@@ -6885,7 +6918,7 @@ def _convert_book(source, destination, **metadata):
             epub_to_fb2(source, temporary, warnings, stream_images=stream_images, allow_partial_epub=allow_partial_epub,
                         tools_root=metadata.get('tools_root'), cancel_check=cancel_check,
                         render_math_images=image_quality != 'none',
-                        document_progress=metadata.get('progress') if stream_epub_to_fb2 else None)
+                        document_progress=metadata.get('progress') if stream_epub_to_fb2 else None,catalog=metadata)
         else: conversion(source, temporary, warnings)
         if (not large_jpeg and not stream_epub_to_fb2 and not stream_chm_epub and not stream_text_fb2 and not stream_docx_epub
                 and not metadata.get('reading') and image_quality != 'none' and not text_layer_only

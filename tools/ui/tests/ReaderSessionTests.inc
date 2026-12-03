@@ -76,6 +76,8 @@ begin
     Archive.Add(TEncoding.UTF8.GetBytes('selected second book'),'second.fb2',zcStored);
   finally Archive.Free; end;
   Book.Size:=TFile.GetSize(Book.GetBookFileName);
+  TAuthorsHelper.Add(Book.Authors,'Первый','Имя','Отчество');
+  TAuthorsHelper.Add(Book.Authors,'Второй','Другое имя','');
   SourceHash:=THashSHA2.GetHashStringFromFile(Book.GetBookFileName);
   SetLength(Recent,1);
   Recent[0].Key:=CreateBookKey(42,38); Recent[0].Identity:=StringOfChar('b',40);
@@ -86,6 +88,9 @@ begin
   // An ordinary UTF-8 file writer may add a BOM. It is not part of the JSON.
   TFile.WriteAllText(Request.RequestFile,Original,TEncoding.UTF8);
   Reloaded:=LoadReaderSession(Request.RequestFile);
+  Require((Length(Reloaded.Book.Authors)=2) and
+    (TAuthorsHelper.GetList(Reloaded.Book.Authors)=TAuthorsHelper.GetList(Book.Authors)),
+    'Reader session lost the catalogue authors needed by Save As');
   Require(Reloaded.Book.BookKey.IsSameAs(Book.BookKey) and
     (Reloaded.Book.FileName=Book.FileName) and (Reloaded.Book.InsideNo=0) and
     (Reloaded.Book.Title=Book.Title) and (Reloaded.Book.LibID=Book.LibID) and
