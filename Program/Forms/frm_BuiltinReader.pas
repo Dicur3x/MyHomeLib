@@ -375,6 +375,7 @@ type
     procedure BeginPageJump(Sender: TObject);
     procedure EndPageJump(Sender: TObject);
     procedure PageJumpClick(Sender: TObject);
+    procedure PageJumpKeyPress(Sender: TObject; var Key: Char);
     procedure UpdatePageJump;
     function PageJumpCount: Integer;
     function ChapterPageLabel(Index: Integer): string;
@@ -1655,6 +1656,7 @@ begin
   FPageJumpEdit.AlignWithMargins:=True; FPageJumpEdit.Margins.SetBounds(2,2,2,2);
   FPageJumpEdit.TextHint:='Страница'; FPageJumpEdit.Hint:='Номер страницы · Enter — перейти · Esc — закрыть';
   FPageJumpEdit.ShowHint:=True; FPageJumpEdit.Visible:=False; FPageJumpEdit.OnExit:=EndPageJump;
+  FPageJumpEdit.OnKeyPress:=PageJumpKeyPress;
   FPageJumpTotal:=TLabel.Create(Self); FPageJumpTotal.Parent:=FPageJumpPanel;
   FPageJumpTotal.Name:='ReaderPageTotal'; FPageJumpTotal.Caption:=' / …'; FPageJumpTotal.AutoSize:=False;
   FPageJumpTotal.Align:=alClient; FPageJumpTotal.Layout:=tlCenter; FPageJumpTotal.Visible:=False;
@@ -7343,6 +7345,13 @@ begin
   if FSurface.CanFocus then FSurface.SetFocus;
   UpdatePageJump;
   RequestGlobalPages;
+end;
+
+procedure TfrmBuiltinReader.PageJumpKeyPress(Sender: TObject; var Key: Char);
+begin
+  // The key-down handler performs the action. Consume the translated control
+  // character too, so Windows does not pass it to the numeric edit and beep.
+  if CharInSet(Key,[#7,#13,#27]) then Key:=#0;
 end;
 
 procedure TfrmBuiltinReader.GoToTextPage(PageNumber: Integer);

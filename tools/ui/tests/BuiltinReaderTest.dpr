@@ -1649,6 +1649,7 @@ procedure AuditInlinePageJump;
 const FileName='inline-page-jump.txt';
 var Reader: TfrmBuiltinReader; Text: TStringList; Edit: TEdit; Indicator, Contents: TButton; Panel, Footer, Navigation: TPanel;
   OriginalCount, NextCount, FooterHeight, NavigationHeight: Integer; Key: Word;
+  Character: Char;
   function WaitForTotal: Integer;
   var Deadline: UInt64; Parts: TArray<string>;
   begin
@@ -1676,6 +1677,14 @@ begin
     Indicator.Click;
     Require(Panel.Visible and (Panel.Parent=Footer) and Edit.Focused,'Page number does not receive focus in the footer');
     Require((Footer.Height=FooterHeight) and (Navigation.Height=NavigationHeight),'Opening page entry changed the chrome height');
+    Require(Assigned(Edit.OnKeyPress),'The page field does not intercept translated control characters');
+    for var ControlCharacter in TArray<Char>.Create(#7,#13,#27,'2') do
+    begin
+      Character:=ControlCharacter;
+      Edit.OnKeyPress(Edit,Character);
+      if ControlCharacter='2' then Require(Character='2','Page jump swallowed a digit')
+      else Require(Character=#0,'A translated page shortcut reached the Windows numeric edit');
+    end;
     OriginalCount:=WaitForTotal;
     Require(OriginalCount>=3,'Page counting fixture is too short');
     Edit.Text:='99999';
