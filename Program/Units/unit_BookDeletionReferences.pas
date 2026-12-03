@@ -267,7 +267,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
   end;
 
   procedure CheckRows(Database:TSQLiteDatabase; const SQL,DefaultRoot:string; CID:Integer; HasRoot:Boolean);
-  var Query:TSQLiteQuery; Book:TBookRecord; Path,Key,LastFolder,LastRoot,LastKey,CopyKey,Member,Actual:string;
+  var Query:TSQLiteQuery; Book:TBookRecord; Path,Key,LastFolder,LastRoot,LastKey,CopyKey,Actual:string;
     Format:TBookFormat; Target:TCheckedArchive;
     CachedFolder,MatchesCachedFolder,LastWasLink,IsLink,WholeSource,Descriptor,Resolved,ExactRemoved:Boolean;
     BookID: Integer;
@@ -342,9 +342,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           if not WholeSource and not Target.Task.WholeSource and not Descriptor then
           begin
             Target.LoadInventory(Cancelled,InventoryChars);
-            Member:=Book.FileName;
-            if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
-            Resolved:=Target.MemberIndex.TryResolveName(Member,Actual);
+            Resolved:=Target.MemberIndex.TryResolveBookName(Book,Actual);
           end;
           if not Resolved or Target.RemovedNames.ContainsKey(LowerCase(NormalName(Actual))) then
           begin
@@ -364,8 +362,11 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
             begin
               if ExactRemoved and (CID<>Target.Binding.CollectionID) then
                 Target.Conflict:='На этот файл указывает запись в коллекции «'+Info.DisplayName+'».'
+              else if not Resolved and not (WholeSource or Target.Task.WholeSource or Descriptor) then
+                Target.Conflict:='Не удалось однозначно определить файл другой записи в архиве: '+
+                  Book.FileName+Book.FileExt+'.'
               else
-                Target.Conflict:='Файл используется другой записью или точный путь к нему не удалось проверить.';
+                Target.Conflict:='Файл используется другой записью.';
               if not Assigned(OnConflict) then
                 raise EInOutError.Create(ExtractFileName(Target.Task.Archive)+' — '+Target.Conflict);
             end;

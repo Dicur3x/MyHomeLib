@@ -1643,7 +1643,7 @@ begin
   Catalog:=SystemDB.GetCollection(ID);
   FB2:=AddCopy(FB2Archive,'keep','.fb2','flibusta:480101');
   PDF:=AddCopy(USRArchive,'selected','.pdf','480102');
-  EPUB:=AddCopy(USRArchive,'another','.epub','480103');
+  EPUB:=AddCopy(USRArchive,'another.epub','.epub','480103');
   Extra:=FB2; Extra.Folder:=''; Extra.FileName:='replacement';
   TFile.WriteAllText(Extra.GetBookFileName,'fixture replacement',TEncoding.UTF8);
   Catalog.SetCatalogBookCopy('fixture-original',CollectionName,FB2);
@@ -1654,7 +1654,7 @@ begin
       [FB2.BookKey.BookID,CollectionName,PDF.BookKey.BookID,CollectionName,EPUB.BookKey.BookID,CollectionName]);
   finally DB.Free; end;
   WriteArchive(FB2Archive,['keep.fb2','neighbour.fb2']);
-  WriteArchive(USRArchive,['selected.pdf','another.epub','neighbour.txt']);
+  WriteArchive(USRArchive,['selected.pdf','another.epub.epub','neighbour.txt']);
 
   Probe:=TDuplicateFilePromptProbe.Create;
   Timer:=TTimer.Create(nil); Timer.Enabled:=False; Timer.Interval:=25; Timer.OnTimer:=Probe.Tick;
@@ -1681,7 +1681,7 @@ begin
     var Zip:=TZipFile.Create;
     try
       Zip.Open(Root+USRArchive,zmRead);
-      Require((Zip.FileCount=2) and (Zip.IndexOf('another.epub')>=0) and (Zip.IndexOf('neighbour.txt')>=0),
+      Require((Zip.FileCount=2) and (Zip.IndexOf('another.epub.epub')>=0) and (Zip.IndexOf('neighbour.txt')>=0),
         'Selective removal changed a neighbour or another marked copy');
     finally Zip.Free; end;
 

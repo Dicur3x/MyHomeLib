@@ -11,10 +11,11 @@ type
     FLegacyNames: TDictionary<string,TPair<string,string>>;
     FInventory: TArray<string>;
     function Exact(const Name: string): string;
+    function TryResolveName(const Name: string; out Member: string; out Ambiguous: Boolean): Boolean;
   public
     constructor Create(const Inventory: TArray<string>);
     destructor Destroy; override;
-    function TryResolveName(const Name: string; out Member: string): Boolean;
+    function TryResolveBookName(const Book: TBookRecord; out Member: string): Boolean;
     function Resolve(const Book: TBookRecord): TArray<string>;
   end;
 
@@ -59,7 +60,8 @@ begin
   inherited;
 end;
 
-function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string): Boolean;
+function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string;
+  out Ambiguous: Boolean): Boolean;
 var Key, Extension, Stem: string; Match: TPair<string,string>;
 
   procedure AddAlias(const Alias, Path: string);
@@ -74,6 +76,7 @@ var Key, Extension, Stem: string; Match: TPair<string,string>;
     else FLegacyNames.Add(Folded,TPair<string,string>.Create(Alias,Path));
   end;
 begin
+  Ambiguous:=False;
   Key:=Name.Replace('\','/');
   if FNames.TryGetValue(Key,Member) then
     Exit(not (Member.EndsWith('/') or Member.EndsWith('\')));
@@ -97,8 +100,28 @@ begin
       if FLegacyNames.ContainsKey(Folded) then FLegacyNames[Folded]:=Default(TPair<string,string>);
     end;
   end;
-  Result:=FLegacyNames.TryGetValue(LowerCase(Key),Match) and (Match.Value<>'') and (Match.Key=Key);
+  if not FLegacyNames.TryGetValue(LowerCase(Key),Match) then Exit(False);
+  Ambiguous:=Match.Value='';
+  Result:=not Ambiguous and (Match.Key=Key);
   if Result then Member:=Match.Value;
+end;
+
+function TBookDeletionMemberIndex.TryResolveBookName(const Book: TBookRecord; out Member: string): Boolean;
+var Found, Ambiguous, FullFound, FullAmbiguous: Boolean; FullMember: string;
+begin
+  Member:='';
+  if Book.FileName='' then Exit(False);
+  Found:=TryResolveName(Book.FileName+Book.FileExt,Member,Ambiguous);
+  if Ambiguous then Exit(False);
+  if (Book.FileExt='') or not SameText(ExtractFileExt(Book.FileName),Book.FileExt) then Exit(Found);
+
+  // INPX stores the stem, which can itself end in the extension. Older
+  // locators can instead store a complete member name. A collision between
+  // the two spellings cannot be resolved using the shifting archive ordinal.
+  FullFound:=TryResolveName(Book.FileName,FullMember,FullAmbiguous);
+  if FullAmbiguous or (Found and FullFound and (Member<>FullMember)) then Exit(False);
+  if not Found and FullFound then Member:=FullMember;
+  Result:=Found or FullFound;
 end;
 
 function TBookDeletionMemberIndex.Exact(const Name:string):string;
@@ -110,19 +133,17 @@ begin
 end;
 
 function TBookDeletionMemberIndex.Resolve(const Book:TBookRecord):TArray<string>;
-var Format:TBookFormat; Member,Actual,Descriptor,Payload:string; PairCount:Integer;
+var Format:TBookFormat; Actual,Descriptor,Payload:string; PairCount:Integer;
 begin
   Format:=Book.GetBookFormat(TPath.Combine(Book.CollectionRoot,Book.Folder));
   if not (Format in [bfFb2Archive,bfRawArchive,bfFbd]) then
     raise EArgumentException.Create('Эта книга не является файлом внутри общего архива.');
   if Format<>bfFbd then
   begin
-    Member:=Book.FileName;
-    if Member='' then
+    if Book.FileName='' then
       raise EReadError.Create('Для удаления недостаточно номера файла внутри архива. Нужен его точный путь.');
-    if not SameText(ExtractFileExt(Member),Book.FileExt) then Member:=Member+Book.FileExt;
-    if not TryResolveName(Member,Actual) then
-      raise EReadError.Create('В архиве не найден однозначный путь книги: '+Member);
+    if not TryResolveBookName(Book,Actual) then
+      raise EReadError.Create('В архиве не найден однозначный путь книги: '+Book.FileName+Book.FileExt);
     Exit(TArray<string>.Create(Actual));
   end;
   if (Book.FileExt='') or SameText(Book.FileExt,'.fbd') then

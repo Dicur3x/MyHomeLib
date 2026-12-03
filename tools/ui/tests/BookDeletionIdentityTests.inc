@@ -249,6 +249,14 @@ begin
       'Deletion did not resolve a full path trimmed by an older INPX import');
     Members:=ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/book.epub']);
     Require(Members[0]='nested/book.epub','An archive alias overrode an exact path');
+    MemberBook.FileName:='nested/book.epub';
+    Members:=ExactBookDeletionMembers(MemberBook,['nested/book.epub.epub','other/book.epub']);
+    Require(Members[0]='nested/book.epub.epub','An INPX stem containing its extension did not resolve');
+    Rejected:=False;
+    try ExactBookDeletionMembers(MemberBook,['nested/book.epub','nested/book.epub.epub']);
+    except on E:EReadError do Rejected:=True; end;
+    Require(Rejected,'Deletion guessed between a legacy full name and a stem with its extension');
+    MemberBook.FileName:='nested/book';
     Rejected:=False;
     try ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/book .epub']);
     except on E:EReadError do Rejected:=True; end;
