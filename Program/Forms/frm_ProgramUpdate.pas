@@ -2,7 +2,7 @@
 
 interface
 
-uses System.Classes, System.SysUtils, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Controls,
+uses System.Classes, System.SysUtils, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls,
   Winapi.Windows, Winapi.Messages, unit_ProgramUpdates, unit_ComponentUpdates, unit_UpdateNotes, unit_MHLTheme, unit_ContextToolGuide;
 
 type
@@ -24,6 +24,10 @@ type
   private
     FStatus, FVersion, FBytes: TLabel;
     FNotes: TUpdateNotesView;
+    FNotesSplitter: TPaintBox;
+    FPreferredNotesHeight, FMinNotesHeight, FMaxNotesHeight: Integer;
+    FNotesDragStartY, FNotesDragStartHeight: Integer;
+    FDraggingNotes: Boolean;
     FToolGuide:TContextToolGuide;
     FProgress: TProgressBar;
     FPrimary, FLater, FPage: TButton;
@@ -136,6 +140,10 @@ type
     procedure Present;
     function UpdateWindowVisible: Boolean;
     procedure LayoutWindow;
+    procedure PaintNotesSplitter(Sender: TObject);
+    procedure NotesSplitterMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure NotesSplitterMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure NotesSplitterMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure LayoutShown(Sender: TObject);
     procedure ZoomClick(Sender: TObject);
     procedure ZoomChanged(Sender: TObject);
@@ -454,6 +462,16 @@ begin
   FStatus.SetBounds(20, 88, 700, 60); FStatus.AutoSize := False; FStatus.WordWrap := True;
   FNotes := TUpdateNotesView.Create(Self); FNotes.Parent := Self;
   FNotes.SetBounds(20, 155, 700, 238);
+  FNotesSplitter:=TPaintBox.Create(Self);
+  FNotesSplitter.Name:='UpdateNotesSplitter';
+  FNotesSplitter.Parent:=Self;
+  FNotesSplitter.Cursor:=crVSplit;
+  FNotesSplitter.Hint:='Потяните, чтобы изменить высоту списка изменений';
+  FNotesSplitter.ShowHint:=True;
+  FNotesSplitter.OnPaint:=PaintNotesSplitter;
+  FNotesSplitter.OnMouseDown:=NotesSplitterMouseDown;
+  FNotesSplitter.OnMouseMove:=NotesSplitterMouseMove;
+  FNotesSplitter.OnMouseUp:=NotesSplitterMouseUp;
   FBytes := TLabel.Create(Self); FBytes.Parent := Self;
   FBytes.Name:='UpdateBytes';
   FBytes.Caption:=''; FBytes.AutoSize:=False; FBytes.ShowHint:=True;
@@ -629,6 +647,7 @@ end;
 
 procedure TfrmProgramUpdate.LayoutWindow;
 var Margin, Gap, Width, ButtonTop, NotesTop, NotesBottom, StatusHeight, TableHeight: Integer;
+  BodyHeight, DividerHeight, DesiredNotesHeight: Integer;
   TextHeight, ButtonHeight, TopHeight, TabsTop, TableTop, PageWidth, LaterWidth, FooterHeight,
   BytesHeight, TransferHeight, OptionalHeight: Integer;
   Bounds: TRect;
@@ -703,9 +722,16 @@ begin
       Bounds:=FComponentsView.Items[0].DisplayRect(drBounds);
       TableHeight:=Max(TableHeight,Bounds.Top+Bounds.Height*Min(FComponentsView.Items.Count,Length(UPDATE_COMPONENTS)+1)+S(8));
     end;
-    // When a small window also shows transfer progress, let the component
-    // list scroll rather than painting details over the footer controls.
-    TableHeight:=Min(TableHeight,Max(S(100),NotesBottom-TableTop-2*Gap-StatusHeight-OptionalHeight-S(100)));
+    DividerHeight:=S(10);
+    if FTabs.TabIndex=0 then
+    begin
+      BodyHeight:=Max(0,NotesBottom-TableTop-2*Gap-StatusHeight-OptionalHeight-DividerHeight);
+      FMinNotesHeight:=Min(S(112),BodyHeight div 2);
+      FMaxNotesHeight:=BodyHeight-Min(S(120),BodyHeight div 2);
+      if FPreferredNotesHeight>0 then DesiredNotesHeight:=S(FPreferredNotesHeight)
+      else DesiredNotesHeight:=Max(BodyHeight-TableHeight,BodyHeight*2 div 5);
+      TableHeight:=BodyHeight-EnsureRange(DesiredNotesHeight,FMinNotesHeight,FMaxNotesHeight);
+    end;
     FComponentsView.SetBounds(Margin,TableTop,Width,TableHeight);
     FComponentsView.Columns[0].Width:=Width*42 div 100;
     FComponentsView.Columns[1].Width:=Width*16 div 100;
@@ -734,6 +760,13 @@ begin
     NotesTop := FStatus.Top + StatusHeight + Gap;
     if OptionalHeight>0 then FNotifyOptional.SetBounds(Margin,NotesTop,Width,OptionalHeight-Gap);
     Inc(NotesTop,OptionalHeight);
+    FNotesSplitter.Visible:=FTabs.TabIndex=0;
+    if FNotesSplitter.Visible then
+    begin
+      FNotesSplitter.SetBounds(Margin,NotesTop,Width,DividerHeight);
+      Inc(NotesTop,DividerHeight);
+    end
+    else FDraggingNotes:=False;
     NotesBottom := ButtonTop - Gap;
     if FProgress.Visible then NotesBottom := FProgress.Top - Gap;
     FNotes.SetBounds(Margin, NotesTop, Width, Max(0, NotesBottom - NotesTop));
@@ -746,6 +779,50 @@ begin
     EnableAlign;
     {$IFDEF MHL_RELEASE_PERFORMANCE}Inc(ProgramUpdateProfile.LayoutMS,GetTickCount64-ProfileStarted);{$ENDIF}
   end;
+end;
+
+procedure TfrmProgramUpdate.PaintNotesSplitter(Sender: TObject);
+var Y, GripHalfWidth: Integer;
+begin
+  Y:=FNotesSplitter.Height div 2;
+  GripHalfWidth:=MulDiv(16,CurrentPPI,96);
+  with FNotesSplitter.Canvas do
+  begin
+    if MHLThemeDark then Pen.Color:=RGB(65,67,71) else Pen.Color:=RGB(208,211,216);
+    MoveTo(0,Y);
+    LineTo(FNotesSplitter.Width,Y);
+    if MHLThemeDark then Pen.Color:=RGB(127,130,137) else Pen.Color:=RGB(127,132,142);
+    MoveTo(FNotesSplitter.Width div 2-GripHalfWidth,Y);
+    LineTo(FNotesSplitter.Width div 2+GripHalfWidth,Y);
+  end;
+end;
+
+procedure TfrmProgramUpdate.NotesSplitterMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if (Button<>mbLeft) or not FNotesSplitter.Visible then Exit;
+  FNotesDragStartY:=FNotesSplitter.ClientToScreen(Point(X,Y)).Y;
+  FNotesDragStartHeight:=FNotes.Height;
+  FDraggingNotes:=True;
+end;
+
+procedure TfrmProgramUpdate.NotesSplitterMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var DesiredHeight: Integer;
+begin
+  if not FDraggingNotes or not (ssLeft in Shift) then Exit;
+  DesiredHeight:=EnsureRange(FNotesDragStartHeight+FNotesDragStartY-
+    FNotesSplitter.ClientToScreen(Point(X,Y)).Y,FMinNotesHeight,FMaxNotesHeight);
+  if DesiredHeight=FNotes.Height then Exit;
+  FPreferredNotesHeight:=MulDiv(DesiredHeight,96,CurrentPPI);
+  LayoutWindow;
+end;
+
+procedure TfrmProgramUpdate.NotesSplitterMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if (Button<>mbLeft) or not FDraggingNotes then Exit;
+  try NotesSplitterMouseMove(Sender,Shift+[ssLeft],X,Y);
+  finally FDraggingNotes:=False; end;
 end;
 
 procedure TfrmProgramUpdate.ViewTabChanged(Sender: TObject);
@@ -784,7 +861,7 @@ begin
 end;
 
 procedure TfrmProgramUpdate.LoadViewPreferences;
-var Root: TJSONValue; Width, Height, Zoom, Tab: Integer; Maximized: Boolean;
+var Root: TJSONValue; Width, Height, Zoom, Tab, NotesHeight: Integer; Maximized: Boolean;
 begin
   Root := TJSONObject.ParseJSONValue(ReadCachedHistory('view.json', 4096));
   try
@@ -794,6 +871,8 @@ begin
     if TJSONObject(Root).TryGetValue<Integer>('height', Height) then
       ClientHeight := EnsureRange(Height, 560, Max(560, MulDiv(Screen.WorkAreaHeight - 70, 96, Screen.PixelsPerInch)));
     if TJSONObject(Root).TryGetValue<Integer>('zoom', Zoom) then FNotes.ZoomPercent := Zoom;
+    if TJSONObject(Root).TryGetValue<Integer>('notesHeight',NotesHeight) then
+      FPreferredNotesHeight:=EnsureRange(NotesHeight,0,8192);
     if TJSONObject(Root).TryGetValue<Integer>('tab',Tab) then FTabs.TabIndex:=EnsureRange(Tab,0,1);
     if TJSONObject(Root).TryGetValue<Boolean>('maximized', Maximized) and Maximized then WindowState := wsMaximized;
   finally Root.Free; end;
@@ -809,6 +888,7 @@ begin
     Root.AddPair('height', TJSONNumber.Create(FNormalHeight));
     Root.AddPair('zoom', TJSONNumber.Create(FNotes.ZoomPercent));
     Root.AddPair('tab',TJSONNumber.Create(FTabs.TabIndex));
+    if FPreferredNotesHeight>0 then Root.AddPair('notesHeight',TJSONNumber.Create(FPreferredNotesHeight));
     Root.AddPair('maximized', TJSONBool.Create(WindowState = wsMaximized));
     WriteUpdateHistory(IncludeTrailingPathDelimiter(FCache) + 'view.json', Root.ToJSON);
   finally Root.Free; end;
