@@ -18,7 +18,7 @@ type
     // commit it; the filesystem worker never touches a database connection.
     CatalogueBinding: string;
     AdditionalRecords: Integer;
-    WholeSource, AllowSevenZipRepack: Boolean;
+    WholeSource, AllowSevenZipRepack, KeepZipOffsets: Boolean;
     Companions: TArray<TArchiveDeletionCompanion>;
   end;
 
@@ -549,7 +549,7 @@ begin
             Deletion:=TZipMemberDeletion.Prepare(Item.Archive,FTasks[I].Members,
               procedure(const Stage: string; Done,Total: Int64) begin Report(Stage,Done,Total); end,
               function: Boolean begin Result:=TInterlocked.CompareExchange(FStop,0,0)<>0; end,
-              FTasks[I].SourceIdentity,FTasks[I].AllowSevenZipRepack,Item.WorkDirectory);
+              FTasks[I].SourceIdentity,FTasks[I].AllowSevenZipRepack,Item.WorkDirectory,FTasks[I].KeepZipOffsets);
           Deletion.BindContext(BindingHash(Item.WorkDirectory));
           if FWaitForCatalogue then Deletion.EnableWholeRemoval;
           if Assigned(FReview) and (Deletion.WholeSourceIdentity='') then

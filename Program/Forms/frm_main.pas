@@ -1065,6 +1065,7 @@ type
     procedure ShowBookDuplicates(Sender: TObject);
     procedure OpenDuplicateBookCopy(const Book: TBookRecord);
     procedure CheckBookDuplicateApply(Sender: TObject);
+    procedure BookDuplicateCopyDeleted(const State: TBookDeletionOperationStatus);
     procedure ApplyBookColumnFilters(Tree: TBookTree);
     procedure ResetColumnFiltersClick(Sender: TObject);
     procedure ClearBookSorting(Sender: TObject);
@@ -5191,6 +5192,13 @@ begin
     end;
 end;
 
+procedure TfrmMain.BookDuplicateCopyDeleted(const State: TBookDeletionOperationStatus);
+begin
+  FBookDeletionNeedsRecovery:=State.PendingJournal<>'';
+  if State.Error<>'' then LogDiagnosticMessage('book-delete',State.Error);
+  if State.CleanupWarning<>'' then LogDiagnosticMessage('book-delete-cleanup',State.CleanupWarning);
+end;
+
 procedure TfrmMain.ShowBookDuplicates(Sender: TObject);
 var Dialog: TfrmBookDuplicates; Changed: Boolean; Operation: TBookDeletionOperation;
 begin
@@ -5205,6 +5213,7 @@ begin
     try
       Dialog.OnBeforeApply:=CheckBookDuplicateApply;
       Dialog.OnOpenCopy:=OpenDuplicateBookCopy;
+      Dialog.OnCopyDeleted:=BookDuplicateCopyDeleted;
       Dialog.ShowModal; Changed:=Dialog.CatalogChanged;
       try
         Operation:=Dialog.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],BookDeletionJournalRoot);

@@ -260,6 +260,21 @@ begin
     Verify;
     Writeln('PASS exact ZIP member deletion preserves bytes names comments and bounded workspace'); Flush(Output);
 
+    Fixture; Interrupted:=False; FaultStage:='half-metadata';
+    Delete:=TZipMemberDeletion.Prepare(Archive,['каталог/book.fb2'],nil,nil,'',False,'',True);
+    try
+      Require((Delete.BytesToProcess=0) and (Delete.JournalBytes<128*1024),
+        'Central-directory removal planned to scan or move retained payloads');
+      try Delete.Execute(JournalParent,nil,FaultCallback);
+      except on E:EAbort do if not Interrupted then raise; end;
+      Job:=Delete.JobDirectory;
+    finally Delete.Free; end;
+    Require(Interrupted and DirectoryExists(Job),'Fast removal did not publish its journal before writing');
+    Delete:=TZipMemberDeletion.Recover(Archive,Job);
+    try Delete.Execute(JournalParent); Delete.Acknowledge; finally Delete.Free; end;
+    Expected.Remove('каталог/book.fb2'); Verify;
+    Writeln('PASS ZIP central-directory-only removal recovers without moving retained files'); Flush(Output);
+
     Fixture;
     Delete:=TZipMemberDeletion.Prepare(Archive,['literal[1]*?.fb2']);
     try

@@ -68,7 +68,8 @@ type
     destructor Destroy; override;
     procedure Preview(const Canceled: TMergeCanceled = nil; const Progress: TMergeProgress = nil);
     procedure DiscardPreview;
-    procedure PreviewLinked(const Canceled: TMergeCanceled = nil; const Progress: TMergeProgress = nil);
+    procedure PreviewLinked(const Canceled: TMergeCanceled = nil; const Progress: TMergeProgress = nil;
+      OnlyBookID: Integer = 0);
     function Groups(Offset, Limit: Integer; UnmarkedOnly: Boolean = False): TArray<TDuplicateGroup>;
     function Books(GroupID: Integer): TArray<TDuplicateBook>;
     function Sources: TArray<string>;
@@ -89,6 +90,7 @@ type
     function PreviewSingleRemoval(GroupID: Integer; const Target: TDuplicateBook;
       LinkedPlan: TBookDuplicatePlan): TSingleDuplicateRemoval;
     procedure SelectSingleRemoval(const Selection: TSingleDuplicateRemoval);
+    function SingleRemovalPlan(const Selection: TSingleDuplicateRemoval): TBookDuplicatePlan;
     procedure Apply(const BackupFolder: string; const Canceled: TMergeCanceled = nil;
       const Progress: TMergeStageProgress = nil);
     procedure PrepareDeletionBatches(const Info: TCollectionInfo; const Canceled: TMergeCanceled;
@@ -135,6 +137,9 @@ type
     procedure Build(const Canceled:TMergeCanceled = nil; const Progress:TMergeProgress = nil);
     procedure RefreshMarks;
     procedure RefreshFamilyMarks(GroupID:Integer);
+    procedure ReleaseSnapshots;
+    function RefreshAfterSingleRemoval(const Selection: TSingleDuplicateRemoval;
+      CatalogueChanged: Boolean): Integer;
     procedure Choose(GroupID,CopyIndex:Integer; Selected:Boolean);
     function GroupCount(UnmarkedOnly:Boolean = False): Integer;
     function SelectedCount: Integer;
@@ -623,7 +628,8 @@ begin
   FreeAndNil(FStage);
 end;
 
-procedure TBookDuplicatePlan.PreviewLinked(const Canceled: TMergeCanceled; const Progress: TMergeProgress);
+procedure TBookDuplicatePlan.PreviewLinked(const Canceled: TMergeCanceled; const Progress: TMergeProgress;
+  OnlyBookID: Integer);
 const MaxCachedArchives = 8192;
 var Previous: TSQLiteCancelCallback; Q, Insert, AddPrimary, AddOriginal: TSQLiteQuery;
   CopyBook: TBookRecord; Identity, PrimaryIdentity, PrimaryName, CopyKey: string;
@@ -720,7 +726,8 @@ begin
         'Root TEXT NOT NULL,Origin TEXT NOT NULL,Caption TEXT,PriorityRoot TEXT NOT NULL,PriorityCaption TEXT)');
       Q:=FSource.NewQuery('SELECT c.SourceKey,c.BookID,c.SourceName,c.Root,c.LibID,c.Folder,c.FileName,c.Ext,c.InsideNo,'+
         'b.LibID,b.Folder,b.FileName,b.Ext,b.InsideNo,p.SourceName FROM CatalogBookCopies c JOIN Books b USING(BookID) '+
-        'LEFT JOIN CatalogPreferredSource p USING(BookID) WHERE b.IsDeleted=0 ORDER BY c.BookID');
+        'LEFT JOIN CatalogPreferredSource p USING(BookID) WHERE b.IsDeleted=0'+
+        IfThen(OnlyBookID>0,' AND c.BookID='+IntToStr(OnlyBookID))+' ORDER BY c.BookID');
       Insert:=FStage.NewQuery('INSERT INTO LinkedCopies(CopyKey,BookID,SourceID,Archive,PhysicalIdentity) VALUES(?,?,?,?,?)');
       AddPrimary:=FStage.NewQuery('INSERT INTO LinkedPrimarySources(BookID,Name,SourceID) VALUES(?,?,?) '+
         'ON CONFLICT(BookID) DO UPDATE SET Name=CASE WHEN Name=excluded.Name THEN Name ELSE '''' END,'+
@@ -1636,6 +1643,68 @@ begin
   except FStage.Rollback; raise; end;
   if not FLinkedMode then FSingleRemovalID:=BookID;
   FSelectionCountsValid:=False;
+end;
+
+function TBookDuplicatePlan.SingleRemovalPlan(const Selection: TSingleDuplicateRemoval): TBookDuplicatePlan;
+var BookID, KeepID: Integer; Current: TBookRecord; Caption, Identity: string; Query: TSQLiteQuery;
+
+  procedure CheckLocation(const Confirmed, Actual: TBookRecord);
+  begin
+    if (Confirmed.LibID<>Actual.LibID) or
+      (ReaderBookPhysicalIdentity(Confirmed)<>ReaderBookPhysicalIdentity(Actual)) then
+      raise EReadError.Create('Путь выбранной копии изменился. Обновите список дублей.');
+  end;
+
+  procedure AddCard(const Confirmed: TBookRecord);
+  begin
+    if DuplicateQueryDigest(FSource,'SELECT * FROM Books WHERE BookID=?',[Confirmed.BookKey.BookID])<>
+      DuplicateQueryDigest(Result.FSource,'SELECT * FROM Books WHERE BookID=?',[Confirmed.BookKey.BookID]) then
+      raise EReadError.Create('Карточка книги изменилась. Обновите список дублей.');
+    Query:=Result.FSource.NewQuery('SELECT LibID,Folder,FileName,Ext,InsideNo FROM Books '+
+      'WHERE BookID=? AND IsDeleted=0',[Confirmed.BookKey.BookID]);
+    try
+      Query.Open;
+      if Query.Eof then raise EReadError.Create('Карточка книги изменилась. Обновите список дублей.');
+      CheckLocation(Confirmed,ReadDuplicateLocation(Query,0,FRoot,Confirmed.BookKey));
+    finally Query.Free; end;
+    Result.FStage.ExecSQL('INSERT INTO Candidates VALUES(?,?,?,0)',[Confirmed.BookKey.BookID,Identity,
+      FStage.QuerySingleString('SELECT SourceName FROM Candidates WHERE BookID=?',[Confirmed.BookKey.BookID])]);
+  end;
+
+begin
+  BookID:=Selection.Removed.BookKey.BookID;
+  Result:=TBookDuplicatePlan.Create(FFile,FRoot,FNamespace,FSystemFile,FReaderFile,FCID,FWorkRoot);
+  try
+    if FLinkedMode then
+    begin
+      Result.PreviewLinked(nil,nil,BookID);
+      CheckLocation(Selection.Removed,Result.LinkedCopy(Selection.CopyKey,BookID,Caption));
+      if Selection.ReplacementKey<>'' then
+      begin
+        Current:=Result.Books(BookID)[0].Book;
+        CheckLocation(Selection.Retained,Result.PreferredLinkedLocation(Current,Selection.ReplacementKey,Caption));
+      end;
+    end
+    else
+    begin
+      Result.FSource:=TSQLiteDatabase.CreateReadOnly(FFile); Result.FSource.Start;
+      Result.FStage:=TSQLiteDatabase.Create('');
+      Result.FStage.ExecSQL('CREATE TABLE Candidates(BookID INTEGER PRIMARY KEY,Identity TEXT,SourceName TEXT,SourceID INTEGER)');
+      Result.FStage.ExecSQL('CREATE TABLE RegularSourceChoices(SourceID INTEGER PRIMARY KEY,PriorityCaption TEXT)');
+      Result.FStage.ExecSQL('CREATE TABLE DuplicateGroups(GroupID INTEGER PRIMARY KEY,Identity TEXT,Count INTEGER,'+
+        'KeepID INTEGER,Selected INTEGER,Manual INTEGER)');
+      Identity:=FStage.QuerySingleString('SELECT Identity FROM DuplicateGroups WHERE GroupID=?',[Selection.GroupID]);
+      KeepID:=Selection.Retained.BookKey.BookID;
+      AddCard(Selection.Removed);
+      AddCard(Selection.Retained);
+      Result.FStage.ExecSQL('INSERT INTO DuplicateGroups VALUES(?,?,2,?,0,0)',[Selection.GroupID,Identity,KeepID]);
+      Result.FCatalogueKey:=FCatalogueKey;
+      Result.FBaseDigest:=FBaseDigest;
+      Result.FTitle:=FTitle;
+      Result.FReady:=True;
+    end;
+    Result.SelectSingleRemoval(Selection);
+  except Result.Free; raise; end;
 end;
 
 procedure TBookDuplicatePlan.ReadSelectionCounts;
@@ -2590,6 +2659,106 @@ begin
    except FLinked.FStage.Rollback; raise; end;
    FRegular.FStage.Commit;
   except FRegular.FStage.Rollback; raise; end;
+end;
+
+procedure TUnifiedDuplicateView.ReleaseSnapshots;
+begin
+  FreeAndNil(FRegular.FSource);
+  FreeAndNil(FLinked.FSource);
+end;
+
+function TUnifiedDuplicateView.RefreshAfterSingleRemoval(const Selection: TSingleDuplicateRemoval;
+  CatalogueChanged: Boolean): Integer;
+var BookID, GroupID, Count: Integer; Stage: TSQLiteDatabase; Query: TSQLiteQuery; Promoted: Boolean;
+begin
+  if FRegular.Ready then
+  begin FRegular.FSource:=TSQLiteDatabase.CreateReadOnly(FRegular.FFile); FRegular.FSource.Start; end;
+  if FLinked.Ready then
+  begin FLinked.FSource:=TSQLiteDatabase.CreateReadOnly(FLinked.FFile); FLinked.FSource.Start; end;
+  GroupID:=Selection.GroupID;
+  Result:=GroupID;
+  if not CatalogueChanged then Exit;
+  BookID:=Selection.Removed.BookKey.BookID;
+  Stage:=FRegular.FStage;
+  if Selection.CopyKey='' then
+  begin
+    Stage.Start;
+    try
+      Stage.ExecSQL('DELETE FROM Candidates WHERE BookID=?',[BookID]);
+      Stage.ExecSQL('UPDATE DuplicateGroups SET Count=Count-1,KeepID=CASE WHEN KeepID=? THEN ? ELSE KeepID END '+
+        'WHERE GroupID=?',[BookID,Selection.Retained.BookKey.BookID,GroupID]);
+      if FReady then Stage.ExecSQL('DELETE FROM '+TableName+' WHERE BookID=?',[BookID]);
+      Count:=Stage.QuerySingleInt('SELECT Count FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
+      if Count<2 then
+      begin
+        Stage.ExecSQL('DELETE FROM DuplicateGroups WHERE GroupID=?',[GroupID]);
+        if FReady then
+        begin
+          Stage.ExecSQL('UPDATE '+TableName+' SET FamilyID=-BookID WHERE FamilyID=?',[GroupID]);
+          Result:=-Selection.Retained.BookKey.BookID;
+        end;
+      end;
+      Stage.Commit;
+    except Stage.Rollback; raise; end;
+    if Count<2 then Dec(FRegular.FGroupCount);
+    FRegular.FSelectionCountsValid:=False;
+    if FLinked.Ready then
+      FLinked.FStage.ExecSQL('DELETE FROM MixedSelection WHERE GroupID=? AND (KeepID=? OR ?<2)',[GroupID,BookID,Count]);
+    Exit;
+  end;
+  Stage:=FLinked.FStage;
+  Stage.Start;
+  try
+    // Undo an unapplied promotion for this owner before applying the live
+    // change. Pending decisions for the other families stay in the preview.
+    Stage.ExecSQL('DELETE FROM LinkedCopies WHERE CopyKey=(SELECT PreviousKey FROM LinkedPromotions WHERE BookID=?)',[BookID]);
+    Stage.ExecSQL('INSERT INTO LinkedCopies(CopyKey,BookID,SourceID,Archive,PhysicalIdentity) '+
+      'SELECT PreferredKey,BookID,PreferredSourceID,PreferredArchive,PreferredIdentity FROM LinkedPromotions WHERE BookID=?',[BookID]);
+    Stage.ExecSQL('DELETE FROM LinkedPromotions WHERE BookID=?',[BookID]);
+    var KeptKey:=Selection.ReplacementKey;
+    Promoted:=False;
+    if KeptKey<>'' then
+    begin
+      Query:=FLinked.FSource.NewQuery('SELECT LibID,Folder,FileName,Ext,InsideNo FROM Books WHERE BookID=?',[BookID]);
+      try
+        Query.Open;
+        Promoted:=not Query.Eof and (ReaderBookPhysicalIdentity(ReadDuplicateLocation(Query,0,FLinked.FRoot,
+          Selection.Removed.BookKey))=ReaderBookPhysicalIdentity(Selection.Retained));
+      finally Query.Free; end;
+    end;
+    if Promoted then
+    begin
+      KeptKey:=Stage.QuerySingleString('SELECT coalesce((SELECT Representative FROM LinkedFileAliases WHERE CopyKey=?),?)',[KeptKey,KeptKey]);
+      Stage.ExecSQL('INSERT INTO LinkedPrimarySources(BookID,Name,Manual,SourceID) '+
+        'SELECT c.BookID,s.Name,0,c.SourceID FROM LinkedCopies c JOIN LinkedSourceChoices s USING(SourceID) WHERE c.CopyKey=? '+
+        'ON CONFLICT(BookID) DO UPDATE SET Name=excluded.Name,Manual=0,SourceID=excluded.SourceID',[KeptKey]);
+      Stage.ExecSQL('INSERT OR IGNORE INTO LinkedCopies(CopyKey,BookID,SourceID,Archive,PhysicalIdentity) '+
+        'SELECT CopyKey,BookID,SourceID,Archive,PhysicalIdentity FROM LinkedOriginals WHERE BookID=?',[BookID]);
+      Stage.ExecSQL('DELETE FROM LinkedOriginals WHERE BookID=?',[BookID]);
+      Stage.ExecSQL('INSERT INTO LinkedOriginals(BookID,CopyKey,Archive,PhysicalIdentity,SourceID) '+
+        'SELECT BookID,CopyKey,Archive,PhysicalIdentity,SourceID FROM LinkedCopies WHERE CopyKey=?',[KeptKey]);
+      Stage.ExecSQL('DELETE FROM LinkedCopies WHERE CopyKey=?',[KeptKey]);
+    end;
+    var RemovedKey:=Stage.QuerySingleString('SELECT coalesce((SELECT Representative FROM LinkedFileAliases WHERE CopyKey=?),?)',
+      [Selection.CopyKey,Selection.CopyKey]);
+    if FLinked.FSource.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM CatalogBookCopies WHERE SourceKey=?)',[RemovedKey])=0 then
+    begin
+      Stage.ExecSQL('DELETE FROM LinkedCopies WHERE CopyKey=?',[RemovedKey]);
+      Stage.ExecSQL('DELETE FROM LinkedFileAliases WHERE Representative=?',[RemovedKey]);
+    end;
+    Count:=Stage.QuerySingleInt('SELECT count(*) FROM LinkedCopies WHERE BookID=?',[BookID]);
+    if Count=0 then Stage.ExecSQL('DELETE FROM LinkedGroups WHERE BookID=?',[BookID])
+    else Stage.ExecSQL('UPDATE LinkedGroups SET Count=? WHERE BookID=?',[Count+1,BookID]);
+    Stage.Commit;
+  except Stage.Rollback; raise; end;
+  if Count=0 then Dec(FLinked.FGroupCount);
+  FLinked.FSelectionCountsValid:=False;
+  if FReady then
+  begin
+    if Count=0 then FRegular.FStage.ExecSQL('DELETE FROM '+TableName+' WHERE BookID=?',[BookID])
+    else FRegular.FStage.ExecSQL('UPDATE '+TableName+' SET ExtraCopies=? WHERE BookID=?',[Count,BookID]);
+    RefreshFamilyMarks(GroupID);
+  end;
 end;
 
 function TUnifiedDuplicateView.SelectedCount:Integer;

@@ -227,7 +227,7 @@ type
     FOnFullScreenModeChanged: TNotifyEvent;
     FFullScreenButton: TButton;
     FPan, FDrag: TPoint;
-    FRasterPanBar: TScrollBar;
+    FRasterPanBar, FRasterHorizontalPanBar: TScrollBar;
     FInspect: Boolean;
     FInspectZoom: Integer;
     FInspectionPercent: Integer;
@@ -1716,6 +1716,13 @@ begin
   FRasterPanBar.Width:=GetSystemMetrics(SM_CXVSCROLL); FRasterPanBar.Visible:=False; FRasterPanBar.TabStop:=False;
   FRasterPanBar.Hint:='Прокрутить увеличенную страницу'; FRasterPanBar.ShowHint:=True;
   FRasterPanBar.OnScroll:=RasterPanScroll;
+  FRasterHorizontalPanBar:=TScrollBar.Create(Self);
+  FRasterHorizontalPanBar.Name:='ReaderRasterHorizontalScroll';
+  FRasterHorizontalPanBar.Kind:=sbHorizontal; FRasterHorizontalPanBar.Height:=GetSystemMetrics(SM_CYHSCROLL);
+  FRasterHorizontalPanBar.Visible:=False; FRasterHorizontalPanBar.TabStop:=False;
+  FRasterHorizontalPanBar.Parent:=Self; FRasterHorizontalPanBar.Top:=0; FRasterHorizontalPanBar.Align:=alBottom;
+  FRasterHorizontalPanBar.Hint:='Прокрутить страницу влево или вправо'; FRasterHorizontalPanBar.ShowHint:=True;
+  FRasterHorizontalPanBar.OnScroll:=RasterPanScroll;
   FPDFSelectionAnchor:=-1; FPDFSelectionEnd:=-1; FTextSelectionStart:=-1; FTextSelectionEnd:=-1; FInspectionHold:=True; FSelectionEnabled:=True;
   FCopyMenu:=TPopupMenu.Create(Self); FCopyMenu.Name:='ReaderSelectionMenu'; FCopyMenu.OnPopup:=CopyMenuPopup;
   FAnnotationMenu:=TPopupMenu.Create(Self); FAnnotationMenu.Name:='ReaderAnnotationMenu'; FAnnotationClick:=-1;
@@ -3205,10 +3212,8 @@ begin
   for var View in Views do
     if not View.Unreadable then
     begin FLastReadableRasterPage:=View.Page; Break; end;
-  if (TargetWidth<0) and (Width>FSurface.ClientWidth) then
-    FPan:=Point(EnsureRange(FPan.X,FSurface.ClientWidth-Width,0),0)
-  else FPan:=Point(Max(0,(FSurface.ClientWidth-Width) div 2),Max(0,(FSurface.ClientHeight-Height) div 2));
-  SyncRasterPanBar;
+  FPan.Y:=Max(0,(FSurface.ClientHeight-Height) div 2);
+  ClampPan;
   if ContinuousReading then
   begin
     if (FScrollRestore>0) and ((Count=2) or (FPage+1>=FPDF.PageCount)) then
@@ -4795,35 +4800,68 @@ procedure TfrmBuiltinReader.ThemeClick(Sender: TObject);
 begin SetTheme(FThemes.ItemIndex); FSurface.SetFocus; end;
 
 procedure TfrmBuiltinReader.ClampPan;
-var Width: Integer;
+var Size: TPoint;
 begin
-  Width:=PageRasterSize.X;
-  if Width<=FSurface.ClientWidth then FPan.X:=(FSurface.ClientWidth-Width) div 2
-  else FPan.X:=EnsureRange(FPan.X,FSurface.ClientWidth-Width,0);
-  if ContinuousReading then FPan.Y:=0
-  else if PageRasterSize.Y<=FSurface.ClientHeight then FPan.Y:=(FSurface.ClientHeight-PageRasterSize.Y) div 2
-  else FPan.Y:=EnsureRange(FPan.Y,-RasterScrollLimit,0);
   SyncRasterPanBar;
+  Size:=PageRasterSize;
+  if Size.X<=FSurface.ClientWidth then FPan.X:=(FSurface.ClientWidth-Size.X) div 2
+  else FPan.X:=EnsureRange(FPan.X,FSurface.ClientWidth-Size.X,0);
+  if ContinuousReading then FPan.Y:=0
+  else if Size.Y<=FSurface.ClientHeight then FPan.Y:=(FSurface.ClientHeight-Size.Y) div 2
+  else FPan.Y:=EnsureRange(FPan.Y,-RasterScrollLimit,0);
 end;
 
 procedure TfrmBuiltinReader.SyncRasterPanBar;
-var ShowBar: Boolean;
+var ShowVertical, ShowHorizontal: Boolean; AvailableWidth, AvailableHeight: Integer; Size: TPoint;
+
+  procedure SetScrollRange(Bar: TScrollBar; Viewport, Extent, Position: Integer);
+  begin
+    Bar.SetParams(EnsureRange(Position,0,Max(0,Extent-Viewport)),0,Extent-1);
+    Bar.PageSize:=Viewport;
+    Bar.SmallChange:=Max(1,MulDiv(30,CurrentPPI,96));
+    Bar.LargeChange:=Max(1,Viewport-Bar.SmallChange);
+  end;
+
 begin
-  if not Assigned(FRasterPanBar) then Exit;
-  ShowBar:=FReady and Assigned(FPDF) and not ContinuousReading and not FInspect and (RasterScrollLimit>0);
-  if FRasterPanBar.Visible<>ShowBar then FRasterPanBar.Visible:=ShowBar;
-  if not ShowBar then Exit;
-  FRasterPanBar.SetParams(EnsureRange(-FPan.Y,0,RasterScrollLimit),0,PageRasterSize.Y-1);
-  FRasterPanBar.PageSize:=FSurface.ClientHeight;
-  FRasterPanBar.SmallChange:=Max(1,MulDiv(30,CurrentPPI,96));
-  FRasterPanBar.LargeChange:=Max(1,FSurface.ClientHeight-FRasterPanBar.SmallChange);
+  if not Assigned(FRasterHorizontalPanBar) then Exit;
+  ShowVertical:=False; ShowHorizontal:=False;
+  Size:=PageRasterSize;
+  if FReady and Assigned(FPDF) and not FInspect then
+  begin
+    AvailableWidth:=FSurface.ClientWidth;
+    AvailableHeight:=FSurface.ClientHeight;
+    if FRasterPanBar.Visible then Inc(AvailableWidth,FRasterPanBar.Width);
+    if FRasterHorizontalPanBar.Visible then Inc(AvailableHeight,FRasterHorizontalPanBar.Height);
+    ShowHorizontal:=Size.X>AvailableWidth;
+    if ShowHorizontal then Dec(AvailableHeight,FRasterHorizontalPanBar.Height);
+    ShowVertical:=not ContinuousReading and (Size.Y>AvailableHeight);
+    if ShowVertical then ShowHorizontal:=Size.X>AvailableWidth-FRasterPanBar.Width;
+  end;
+  if (FRasterPanBar.Visible<>ShowVertical) or (FRasterHorizontalPanBar.Visible<>ShowHorizontal) then
+  begin
+    DisableAlign;
+    try
+      FRasterPanBar.Visible:=ShowVertical;
+      FRasterHorizontalPanBar.Visible:=ShowHorizontal;
+    finally EnableAlign; end;
+  end;
+  if ShowVertical then SetScrollRange(FRasterPanBar,FSurface.ClientHeight,Size.Y,-FPan.Y);
+  if ShowHorizontal then SetScrollRange(FRasterHorizontalPanBar,FSurface.ClientWidth,Size.X,-FPan.X);
 end;
 
 procedure TfrmBuiltinReader.RasterPanScroll(Sender: TObject; ScrollCode: TScrollCode; var ScrollPos: Integer);
 begin
-  if not FRasterPanBar.Visible then Exit;
-  ScrollPos:=EnsureRange(ScrollPos,0,RasterScrollLimit);
-  FPan.Y:=-ScrollPos;
+  if not TScrollBar(Sender).Visible then Exit;
+  if Sender=FRasterHorizontalPanBar then
+  begin
+    ScrollPos:=EnsureRange(ScrollPos,0,Max(0,PageRasterSize.X-FSurface.ClientWidth));
+    FPan.X:=-ScrollPos;
+  end
+  else
+  begin
+    ScrollPos:=EnsureRange(ScrollPos,0,RasterScrollLimit);
+    FPan.Y:=-ScrollPos;
+  end;
   FSurface.Invalidate;
 end;
 

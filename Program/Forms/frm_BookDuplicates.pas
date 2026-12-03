@@ -8,10 +8,11 @@ uses System.Classes, System.Types, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Me
 
 type
   TOpenDuplicateCopy = procedure(const Book: TBookRecord) of object;
+  TDuplicateCopyDeleted = procedure(const State: TBookDeletionOperationStatus) of object;
   TfrmBookDuplicates = class(TSourceDialogForm)
   private
     FPlan, FRegularPlan, FLinkedPlan: TBookDuplicatePlan;
-    FSingleRemovalPlan: TBookDuplicatePlan;
+    FCopyDeleted: TDuplicateCopyDeleted;
     FUnified: TUnifiedDuplicateView;
     FUnifiedBooks: TArray<TUnifiedDuplicateCopy>;
     FGroups, FCopies: TListView;
@@ -65,13 +66,14 @@ type
   public
     constructor CreateForCollection(AOwner: TComponent; const Collection: IBookCollection);
     destructor Destroy; override;
-    procedure RenderPage;
+    procedure RenderPage(PreferredGroup: Integer = 0; PreferredRow: Integer = 0);
     function TakeDeletionOperation(const UserFile, JournalRoot: string): TBookDeletionOperation;
     property Plan: TBookDuplicatePlan read FPlan;
     property LinkedPlan:TBookDuplicatePlan read FLinkedPlan;
     property CatalogChanged: Boolean read FChanged;
     property OnBeforeApply: TNotifyEvent read FBeforeApply write FBeforeApply;
     property OnOpenCopy: TOpenDuplicateCopy read FOpenCopy write FOpenCopy;
+    property OnCopyDeleted: TDuplicateCopyDeleted read FCopyDeleted write FCopyDeleted;
   end;
 
 implementation
@@ -79,7 +81,8 @@ implementation
 uses Winapi.Windows, System.SysUtils, System.IOUtils, System.Variants, System.StrUtils, System.Math, System.JSON, System.IniFiles, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.Dialogs, unit_Settings, unit_Consts, unit_CollectionWorkerThread,
   frm_ImportProgressFormEx, frm_BuiltinReader, dm_user, unit_AtomicIniFile, unit_MHLTheme,
-  System.Generics.Collections, System.Generics.Defaults, SQLiteWrap, unit_BookCompressionPlanStore, unit_Errors;
+  System.Generics.Collections, System.Generics.Defaults, SQLiteWrap, unit_BookCompressionPlanStore, unit_Errors,
+  unit_BookDeletionDialog;
 
 const
   DuplicateMinWidth = 900;
@@ -805,18 +808,22 @@ begin
 end;
 
 procedure TfrmBookDuplicates.DeleteSelectedCopy(Sender: TObject);
-var GroupID: Integer; Selection: TSingleDuplicateRemoval; Review: TDuplicateSelectionForm;
-  SelectedPlan: TBookDuplicatePlan;
+var GroupID, Row: Integer; Selection: TSingleDuplicateRemoval; Review: TDuplicateSelectionForm;
+  RegularRemoval, LinkedRemoval: TBookDuplicatePlan; Operation: TBookDeletionOperation;
+  State: TBookDeletionOperationStatus; Confirmation, Failure: string;
 begin
   if FUpdating or not Assigned(FGroups.Selected) or not Assigned(FCopies.Selected) or
     (Length(FBooks)<2) or (FCopies.Selected.Index>=Length(FBooks)) then Exit;
-  GroupID:=FPage[FGroups.Selected.Index].ID;
+  Row:=FGroups.Selected.Index;
+  GroupID:=FPage[Row].ID;
   if FPlan.LinkedMode and not (Assigned(FUnified) and FUnified.Ready) then GroupID:=-GroupID;
   try
     if Assigned(FBeforeApply) then FBeforeApply(Self);
     Selection:=FRegularPlan.PreviewSingleRemoval(GroupID,FBooks[FCopies.Selected.Index],FLinkedPlan);
-    Review:=TDuplicateSelectionForm.CreateForSelection(Self,
-      'Удалить выбранную копию с диска? Проверьте путь к файлу. Отметки в других строках здесь не применяются.',
+    Confirmation:='Удалить выбранную копию с диска? Проверьте путь к файлу. Отметки в других строках здесь не применяются.';
+    if SameText(ExtractFileExt(Selection.Removed.GetBookFileName),'.zip') then
+      Confirmation:=Confirmation+sLineBreak+'В общем ZIP копия исчезнет из списка файлов. Её место внутри архива освободится при полной перепаковке.';
+    Review:=TDuplicateSelectionForm.CreateForSelection(Self,Confirmation,
       'Удалить эту копию',1,True,
       procedure(Offset, Limit: Integer; const Visit: TDuplicatePairVisitor)
       begin
@@ -825,12 +832,36 @@ begin
     try if Review.ShowModal<>mrYes then Exit;
     finally Review.Free; end;
     if Assigned(FBeforeApply) then FBeforeApply(Self);
-    SelectedPlan:=FRegularPlan;
-    if Selection.CopyKey<>'' then SelectedPlan:=FLinkedPlan;
-    SelectedPlan.SelectSingleRemoval(Selection);
-    FSingleRemovalPlan:=SelectedPlan;
-    FDeleteInBatches:=True;
-    ModalResult:=mrOk;
+    RegularRemoval:=nil; LinkedRemoval:=nil;
+    try
+      if Selection.CopyKey='' then RegularRemoval:=FRegularPlan.SingleRemovalPlan(Selection)
+      else LinkedRemoval:=FLinkedPlan.SingleRemovalPlan(Selection);
+      Operation:=TBookDeletionOperation.CreateDuplicateCleanup(RegularRemoval,LinkedRemoval,
+        FCollectionInfo.ID,Settings.SystemFileName[sfSystemDB],TPath.Combine(Settings.DataPath,'BookDeletion'));
+      try
+        Operation.QuickZipRemoval:=True;
+        FUnified.ReleaseSnapshots;
+        State:=Default(TBookDeletionOperationStatus);
+        try
+          State:=RunBookDeletionModal(Self,Operation);
+          FChanged:=FChanged or State.CatalogueChanged;
+          if Assigned(FCopyDeleted) then FCopyDeleted(State);
+        finally
+          GroupID:=FUnified.RefreshAfterSingleRemoval(Selection,State.CatalogueChanged);
+        end;
+      finally Operation.Free; end;
+    finally RegularRemoval.Free; LinkedRemoval.Free; end;
+    FResultKind.Items[0]:=Format('Книги, добавленные несколько раз (%d)',[FRegularPlan.GroupCount]);
+    FResultKind.Items[1]:=Format('Книги с несколькими файлами (%d)',[FLinkedPlan.GroupCount]);
+    if FPlan.LinkedMode then GroupID:=Abs(GroupID);
+    RenderPage(GroupID,Row);
+    Failure:=State.Error;
+    if Failure='' then Failure:=State.DuplicateSkipReport;
+    if State.PendingJournal<>'' then
+      Failure:=Trim(Failure+sLineBreak+'HomeLibre попробует завершить удаление при следующем запуске.');
+    if Failure<>'' then ShowBookDeletionReport(Self,'Не удалось завершить удаление.',Failure)
+    else if State.CleanupWarning<>'' then ShowBookDeletionReport(Self,'Удаление завершено с предупреждением.',State.CleanupWarning)
+    else if State.CompletedBooks+State.CompletedCopies>0 then FStatus.Caption:=FStatus.Caption+' · Копия удалена';
   except
     on E:EAbort do ;
     on E:Exception do MHLShowWarning(E.Message);
@@ -841,8 +872,7 @@ function TfrmBookDuplicates.TakeDeletionOperation(const UserFile, JournalRoot: s
 begin
   if not FDeleteInBatches then Exit(nil);
   FreeAndNil(FUnified);
-  if FSingleRemovalPlan=FLinkedPlan then FRegularPlan.DiscardPreview
-  else if (FSingleRemovalPlan=FRegularPlan) or not FLinkedResultsValid then FLinkedPlan.DiscardPreview;
+  if not FLinkedResultsValid then FLinkedPlan.DiscardPreview;
   Result:=TBookDeletionOperation.CreateDuplicateCleanup(FRegularPlan,FLinkedPlan,FCollectionInfo.ID,UserFile,JournalRoot);
   FPlan:=nil;
   FDeleteInBatches:=False;
@@ -1047,7 +1077,7 @@ begin
     Dec(Result,FPlan.SelectedCount);
 end;
 
-procedure TfrmBookDuplicates.RenderPage;
+procedure TfrmBookDuplicates.RenderPage(PreferredGroup, PreferredRow: Integer);
 var Item: TListItem; ShownCount: Integer;
 begin
   if FPlan.Ready and (FSource.Items.Count=0) then LoadSources;
@@ -1066,7 +1096,12 @@ begin
       Item.SubItems.Add(IfThen(Group.Selected,IntToStr(Group.SelectedCopies),'—'));
     end;
   finally FGroups.Items.EndUpdate; FUpdating:=False; end;
-  if FGroups.Items.Count>0 then FGroups.Items[0].Selected:=True;
+  if FGroups.Items.Count>0 then
+  begin
+    for var I:=0 to High(FPage) do if FPage[I].ID=PreferredGroup then
+    begin PreferredRow:=I; Break; end;
+    FGroups.Items[Min(PreferredRow,FGroups.Items.Count-1)].Selected:=True;
+  end;
   UpdateStatus;
 end;
 

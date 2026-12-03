@@ -39,7 +39,7 @@ type
     FBinding, FRetainedDuplicates: TBookDeletionBinding;
     FBatch: TArray<TBookDeletionBatchItem>;
     FDuplicatePlan, FLinkedDuplicatePlan: TBookDuplicatePlan;
-    FDuplicateCleanup: Boolean;
+    FDuplicateCleanup, FQuickZipRemoval: Boolean;
     FDuplicateCollectionID: Integer;
     FJournalRoot, FUserFile: string;
     FReviewFiles: TArray<string>;
@@ -78,6 +78,7 @@ type
     procedure ConfirmArchive(AllRemaining: Boolean = False);
     function Status: TBookDeletionOperationStatus;
     property ReviewArchives: Boolean write FReviewArchives;
+    property QuickZipRemoval: Boolean write FQuickZipRemoval;
   end;
 
 function IsArchiveBookSource(const Book: TBookRecord): Boolean;
@@ -781,6 +782,8 @@ begin
         if Progress.Error<>'' then raise EReadError.Create(Progress.Error);
         if Progress.Cancelled or Stopping then Exit;
         Tasks:=Preparation.PreparedTasks;
+        if FQuickZipRemoval then
+          for var I:=0 to High(Tasks) do Tasks[I].KeepZipOffsets:=True;
       finally Preparation.Free; end;
 
       Report('Проверка других записей в этих архивах','',0,Length(Tasks));

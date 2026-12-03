@@ -36,6 +36,7 @@ type
     procedure UpdateProgress(const State: TBookDeletionOperationStatus);
   end;
 
+function RunBookDeletionModal(Owner: TForm; Operation: TBookDeletionOperation): TBookDeletionOperationStatus;
 function ConfirmBookDeletion(const CollectionName: string; BookCount, ArchiveCount: Integer;
   RemoveRecords: Boolean; var RemoveFiles: Boolean; const Scope: string = '';
   LinkedCount: Integer = 0): Boolean;
@@ -475,6 +476,59 @@ begin
   ApplyMHLControlTheme(Self);
   FLayoutReady:=True;
   ArrangeControls(PixelsPerInch);
+end;
+
+type
+  TModalBookDeletionProgress = class(TBookDeletionProgress)
+  private
+    FOperation: TBookDeletionOperation;
+    procedure Poll(Sender: TObject);
+    procedure Stop(Sender: TObject);
+    procedure Confirm(AllRemaining: Boolean);
+    procedure CheckClose(Sender: TObject; var CanClose: Boolean);
+  end;
+
+procedure TModalBookDeletionProgress.Poll(Sender: TObject);
+begin
+  var State:=FOperation.Status;
+  UpdateProgress(State);
+  if State.Finished then ModalResult:=mrOk;
+end;
+
+procedure TModalBookDeletionProgress.Stop(Sender: TObject);
+begin
+  FOperation.RequestStop;
+  Poll(Sender);
+end;
+
+procedure TModalBookDeletionProgress.Confirm(AllRemaining: Boolean);
+begin
+  FOperation.ConfirmArchive(AllRemaining);
+end;
+
+procedure TModalBookDeletionProgress.CheckClose(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose:=FOperation.Status.Finished;
+  if not CanClose then FOperation.RequestStop;
+end;
+
+function RunBookDeletionModal(Owner: TForm; Operation: TBookDeletionOperation): TBookDeletionOperationStatus;
+var Progress: TModalBookDeletionProgress; Timer: TTimer;
+begin
+  Progress:=TModalBookDeletionProgress.CreateProgress(Owner,nil,nil);
+  try
+    Progress.FOperation:=Operation;
+    Progress.FStop.OnClick:=Progress.Stop;
+    Progress.FOnConfirm:=Progress.Confirm;
+    Progress.PopupMode:=pmExplicit; Progress.PopupParent:=Owner;
+    Progress.OnClose:=nil;
+    Progress.OnCloseQuery:=Progress.CheckClose;
+    Timer:=TTimer.Create(Progress); Timer.Interval:=100; Timer.OnTimer:=Progress.Poll;
+    Operation.Start;
+    Progress.ShowModal;
+    Operation.WaitFor;
+    Result:=Operation.Status;
+  finally Progress.Free; end;
 end;
 
 procedure TBookDeletionProgress.ArrangeControls(PPI:Integer);

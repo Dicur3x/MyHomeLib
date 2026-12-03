@@ -1609,7 +1609,6 @@ var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: 
   end;
 
   procedure ConfirmRemoval(const Kind: string; FromKeyboard: Boolean);
-  var Operation: TBookDeletionOperation;
   begin
     Probe.Count:=0;
     Timer.Enabled:=True;
@@ -1622,16 +1621,9 @@ var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: 
       end
       else TMenuItem(Copies.PopupMenu.FindComponent('miDeleteDuplicateCopy')).Click;
     finally Timer.Enabled:=False; end;
-    Operation:=Form.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal');
-    Require((Probe.Count=1) and Probe.DefaultNo and (Assigned(Operation)=Probe.Accept),
-      'Unexpected confirmation outcome: '+Kind);
-    if not Assigned(Operation) then Exit;
-    FreeAndNil(Form); // Release the list before the worker writes the catalogue.
-    try
-      var State:=RunLinkedCopyTestOperation(Operation,Kind);
-      Require((State.Error='') and (State.SelectedDuplicates=1) and
-        (State.CompletedBooks+State.CompletedCopies=1),'Single copy removal failed: '+Kind+' '+State.Error);
-    finally Operation.Free; end;
+    Require((Probe.Count=1) and Probe.DefaultNo and Form.Visible and Form.Enabled and
+      not Assigned(Form.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal')),
+      'Single copy confirmation closed the window or queued a batch: '+Kind);
   end;
 
 begin
@@ -1685,12 +1677,17 @@ begin
         'Selective removal changed a neighbour or another marked copy');
     finally Zip.Free; end;
 
-    OpenResults;
+    Require((Copies.Items.Count=3) and (Form.Plan.SelectedRemovedCount=1),
+      'Removing one copy refreshed the wrong rows or discarded another mark');
     SelectCopy('keep.fb2');
     ConfirmRemoval('replace the primary of a linked card',False);
     Catalog.GetBookRecord(FB2.BookKey,FB2,False);
     Require(SameFileName(FB2.GetBookFileName,Extra.GetBookFileName) and FileExists(Extra.GetBookFileName),
       'Selecting a primary file for removal did not preserve its card with the alternative');
+    Require(Copies.Items.Count=2,'Promoted source did not refresh the visible family');
+    SelectCopy('another.epub.epub');
+    ConfirmRemoval('remove the last extra copy',False);
+    Require(Copies.Items.Count=0,'Family without duplicates was left in the results');
   finally Form.Free; Timer.Free; Probe.Free; end;
   Writeln('PASS same-source FB2/USR, exact open, scoped ZIP removal and retained linked-card primary');
 end;

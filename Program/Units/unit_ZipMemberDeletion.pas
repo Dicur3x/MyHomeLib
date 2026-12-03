@@ -56,7 +56,7 @@ type
     constructor Prepare(const Archive: string; const Names: TArray<string>;
       const Progress: TZipDeleteProgress = nil; const Cancelled: TFunc<Boolean> = nil;
       const ExpectedSourceIdentity: string = ''; AllowSevenZipRepack: Boolean = False;
-      const JournalParent: string = '');
+      const JournalParent: string = ''; KeepZipOffsets: Boolean = False);
     constructor PrepareWholeArchive(const Archive, ExpectedSourceIdentity: string);
     // Candidate is already format-validated. Adopt it into a separate
     // compression journal, keeping the source untouched until Execute.
@@ -1114,7 +1114,8 @@ end;
 
 constructor TZipMemberDeletion.Prepare(const Archive: string; const Names: TArray<string>;
   const Progress: TZipDeleteProgress; const Cancelled: TFunc<Boolean>;
-  const ExpectedSourceIdentity: string; AllowSevenZipRepack: Boolean; const JournalParent:string);
+  const ExpectedSourceIdentity: string; AllowSevenZipRepack: Boolean; const JournalParent:string;
+  KeepZipOffsets: Boolean);
 var Zip: TZipFile; Virtual: TZipDirectoryPlanStream; Headers: TArray<TZipHeader>;
   OriginalNames: TArray<string>; Remove: TArray<Boolean>; Order: TArray<Integer>;
   OriginalOffsets, FinalOffsets: TArray<Int64>; RangeSource, RangeTarget, RangeLength: Int64;
@@ -1247,16 +1248,27 @@ begin
       if (Offset < 0) or (Offset >= CurrentEnd) or
         (Headers[Index].CompressedSize64 > UInt64(CurrentEnd-Offset)) then
         raise EReadError.Create('Перекрывающиеся или повреждённые файлы ZIP.');
-      var Prefix := ReadAt(Offset,Integer(Min(Int64(30),CurrentEnd-Offset)));
-      if (Length(Prefix)<>30) or (Prefix[0]<>$50) or (Prefix[1]<>$4B) or
-        (Prefix[2]<>$03) or (Prefix[3]<>$04) or
-        (Int64(30+Word(Prefix[26])+Word(Prefix[27])*256+Word(Prefix[28])+Word(Prefix[29])*256)+
-          Int64(Headers[Index].CompressedSize64)>CurrentEnd-Offset) then
-        raise EReadError.Create('Повреждён локальный заголовок ZIP.');
+      if not KeepZipOffsets or Remove[Index] then
+      begin
+        var Prefix := ReadAt(Offset,Integer(Min(Int64(30),CurrentEnd-Offset)));
+        if (Length(Prefix)<>30) or (Prefix[0]<>$50) or (Prefix[1]<>$4B) or
+          (Prefix[2]<>$03) or (Prefix[3]<>$04) or
+          (Int64(30+Word(Prefix[26])+Word(Prefix[27])*256+Word(Prefix[28])+Word(Prefix[29])*256)+
+            Int64(Headers[Index].CompressedSize64)>CurrentEnd-Offset) then
+          raise EReadError.Create('Повреждён локальный заголовок ZIP.');
+      end;
       OriginalEndByIndex[Index] := CurrentEnd; CurrentEnd := Offset;
     end;
     Total := CurrentEnd;
-    for Index in Order do if not Remove[Index] then
+    if KeepZipOffsets then
+    begin
+      // A replacement central directory can omit entries without moving any
+      // retained data. Keep its original offset while any entries remain.
+      FinalOffsets:=OriginalOffsets;
+      for Index in Order do if not Remove[Index] then
+      begin Total:=OriginalEnd; Break; end;
+    end
+    else for Index in Order do if not Remove[Index] then
     begin
       FinalOffsets[Index]:=Total;
       Inc(Total,OriginalEndByIndex[Index]-OriginalOffsets[Index]);
@@ -1289,22 +1301,26 @@ begin
     FPlan.AddPair('finalSize',TJSONNumber.Create(Total+Length(Metadata)));
     FPlan.AddPair('metadataOffset',TJSONNumber.Create(Total));
     FPlan.AddPair('metadata',TNetEncoding.Base64.EncodeBytesToString(Metadata));
-    Done := 0; UntouchedEnd := 0; Destination := CurrentEnd; RangeSource := 0; RangeTarget := 0; RangeLength := CurrentEnd;
-    for Index in Order do if not Remove[Index] then
+    if KeepZipOffsets then UntouchedEnd:=Total
+    else
     begin
-      Offset := OriginalOffsets[Index]; Remaining := OriginalEndByIndex[Index]-Offset;
-      if FinalOffsets[Index]<>Destination then
-        raise EReadError.Create('Неверное смещение сохранённого файла ZIP.');
-      if (RangeSource+RangeLength=Offset) and (RangeTarget+RangeLength=Destination) then Inc(RangeLength,Remaining)
-      else
+      Done:=0; UntouchedEnd:=0; Destination:=CurrentEnd; RangeSource:=0; RangeTarget:=0; RangeLength:=CurrentEnd;
+      for Index in Order do if not Remove[Index] then
       begin
-        AddRange(RangeSource,RangeTarget,RangeLength);
-        RangeSource := Offset; RangeTarget := Destination; RangeLength := Remaining;
+        Offset:=OriginalOffsets[Index]; Remaining:=OriginalEndByIndex[Index]-Offset;
+        if FinalOffsets[Index]<>Destination then
+          raise EReadError.Create('Неверное смещение сохранённого файла ZIP.');
+        if (RangeSource+RangeLength=Offset) and (RangeTarget+RangeLength=Destination) then Inc(RangeLength,Remaining)
+        else
+        begin
+          AddRange(RangeSource,RangeTarget,RangeLength);
+          RangeSource:=Offset; RangeTarget:=Destination; RangeLength:=Remaining;
+        end;
+        Inc(Destination,Remaining);
       end;
-      Inc(Destination,Remaining);
+      AddRange(RangeSource,RangeTarget,RangeLength);
+      FinishBlock;
     end;
-    AddRange(RangeSource,RangeTarget,RangeLength);
-    FinishBlock;
     FPlan.AddPair('schema',TJSONNumber.Create(IfThen(HasGroupedRanges,ZipGroupedRangesSchema,1)));
     FPlan.AddPair('untouchedEnd',TJSONNumber.Create(UntouchedEnd));
     CheckPlan;
@@ -1594,6 +1610,8 @@ begin
         Progress('Применяем сжатый файл',Done,BytesToProcess)
       else Progress(ArchiveDeletionWriteStage,Done,BytesToProcess);
   end;
+  if Assigned(Progress) and (BytesToProcess=0) and (Length(FHeader)=0) then
+    Progress('Обновляем список файлов ZIP',0,0);
   if Assigned(Fault) and (Length(FMetadata)>0) then
   begin
     FSource.Position := FieldNumber(FPlan,'metadataOffset');
