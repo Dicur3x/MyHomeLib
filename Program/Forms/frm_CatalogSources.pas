@@ -232,6 +232,7 @@ begin
   FPolicy.Items.Add('Сохранить все разные копии');
   FPolicy.Items.Add('Одна запись — предпочитать источник выше в списке');
   FPolicy.Items.Add('Одна запись — предпочитать меньший файл');
+  FPolicy.Items.Add('Пропускать одинаковые файлы');
   FPolicy.ItemIndex:=0; FPolicy.OnChange:=PolicyChanged;
   FPolicyHelp:=LabelAt(Panel,'',158,36,790,42);
   FTargetLabel:=LabelAt(Panel,'Текущая коллекция:',12,86,142,20);
@@ -572,6 +573,7 @@ begin
     0: FPolicyHelp.Caption:='Книги из разных файлов остаются отдельными. Повторное подключение того же файла не создаёт новую запись.';
     1: FPolicyHelp.Caption:='Проверенные копии одной книги показываются одной записью. Для чтения выбирается источник выше в списке; все пути к копиям сохраняются.';
     2: FPolicyHelp.Caption:='Проверенные копии одной книги показываются одной записью. Для чтения выбирается меньший файл; это экономит место в кэше, но не гарантирует качество.';
+    3: FPolicyHelp.Caption:='Проверяет содержимое файлов, в том числе в разных архивах. Одинаковые файлы показываются одной записью. Проверка большой коллекции может занять время.';
   end;
 end;
 
@@ -759,7 +761,10 @@ begin
       else if Worker.Success then
       begin
         FPlan:=Worker.TakePlan; FReport.Lines.Assign(FPlan.Report); FApply.Enabled:=True;
-        SetWorkflowState(cwsReady,Format('Все источники проверены: %d. Новых книг: %d, совпадений: %d. Нажмите «2. Добавить книги в коллекцию».',
+        if FPolicy.ItemIndex=Ord(mpExactFiles) then
+          SetWorkflowState(cwsReady,Format('Новых книг: %d, совпадений: %d, из них по содержимому: %d. Нажмите «2. Добавить книги в коллекцию».',
+            [FPlan.NewBooks,FPlan.Duplicates,FPlan.ExactDuplicates]))
+        else SetWorkflowState(cwsReady,Format('Все источники проверены: %d. Новых книг: %d, совпадений: %d. Нажмите «2. Добавить книги в коллекцию».',
           [Length(FSources),FPlan.NewBooks,FPlan.Duplicates]));
       end
       else

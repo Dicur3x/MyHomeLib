@@ -11,6 +11,9 @@ const
 
 function IsMetadataContainer(const Extension: string): Boolean;
 function IsMetadataPackage(const Extension: string): Boolean;
+function ReadOpfMetadata(Stream: TStream; out Metadata: TFB2CatalogMetadata;
+  out ErrorText: string; CaptureAnnotation: Boolean;
+  const IsCanceled: TFunc<Boolean> = nil): TFB2MetadataStatus;
 function ReadPackageMetadata(Stream: TStream; const Extension: string;
   out Metadata: TFB2CatalogMetadata; out ErrorText: string; CaptureAnnotation: Boolean;
   const IsCanceled: TFunc<Boolean> = nil): TFB2MetadataStatus;
@@ -57,16 +60,141 @@ begin
   if Result='' then Result:=Trim(Title.text);
 end;
 
+function LoadMetadataXML(Stream: TStream): IXMLDOMDocument3;
+var Input: OleVariant;
+begin
+  if Stream.Size > 2*1024*1024 then raise EReadError.Create('Описание книги превышает 2 МБ');
+  Stream.Position := 0;
+  Result := CreateOleObject('Msxml2.DOMDocument.6.0') as IXMLDOMDocument3;
+  Result.async := False;
+  Result.resolveExternals := False;
+  Result.validateOnParse := False;
+  Result.setProperty('ProhibitDTD',True);
+  Result.setProperty('MaxXMLSize',2048);
+  Result.setProperty('MaxElementDepth',128);
+  Input := TStreamAdapter.Create(Stream,soReference) as IStream;
+  try
+    if not Result.load(Input) then raise EReadError.Create(Trim(Result.parseError.reason));
+  finally Input := Unassigned; end;
+end;
+
+procedure ParseOpfMetadata(const Document: IXMLDOMDocument3; var Metadata: TFB2CatalogMetadata;
+  CaptureAnnotation: Boolean; const IsCanceled: TFunc<Boolean>);
+var Root, Node, Ref: IXMLDOMNode;
+  Subjects: TList<string>;
+  Name, Value, Role, ID, Refines, SortName: string;
+  I, J, Year: Integer;
+  SeriesIndex: Double;
+begin
+  Root := Document.selectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]');
+  if not Assigned(Root) then raise EReadError.Create('В OPF отсутствует раздел metadata');
+  Subjects := TList<string>.Create;
+  try
+    for I:=0 to Root.childNodes.length-1 do
+    begin
+      if Assigned(IsCanceled) and IsCanceled() then Abort;
+      Node:=Root.childNodes.item[I];
+      if Node.namespaceURI<>DC then
+      begin
+        if Node.baseName='meta' then
+        begin
+          Name:=Attr(Node,'name');
+          Value:=Attr(Node,'content');
+          if Name=EpubCityMetadataName then Metadata.City:=Value
+          else if Name=EpubKeywordsMetadataName then Metadata.Keywords:=Value
+          else if Name=EpubPublisherSeriesMetadataName then Metadata.PublisherSeriesJSON:=Value
+          else if Name='calibre:series' then Metadata.SeriesTitle:=Value
+          else if (Name='calibre:series_index') and TryStrToFloat(Value, SeriesIndex, TFormatSettings.Invariant) and
+            (SeriesIndex >= 0) and (SeriesIndex <= 5000) and (Frac(SeriesIndex) = 0) then
+            Metadata.SeriesNumber := Trunc(SeriesIndex);
+        end;
+        Continue;
+      end;
+      Name:=LowerCase(Node.baseName); Value:=Trim(Node.text);
+      if (Name='title') and (Metadata.Title='') then Metadata.Title:=Value
+      else if (Name='language') and (Metadata.Language='') then Metadata.Language:=Value
+      else if (Name='publisher') and (Value<>'') then Metadata.Publisher:=Value
+      else if (Name='description') and CaptureAnnotation and (Value<>'') then Metadata.Annotation:=Value
+      else if (Name='subject') and (Value<>'') then Subjects.Add(Value)
+      else if (Name='date') and (Metadata.PubYear=0) and
+        ((Attr(Node,'event')='') or SameText(Attr(Node,'event'),'publication')) then
+      begin if TryStrToInt(Copy(Value,1,4),Year) and (Year>0) then Metadata.PubYear:=Year; end
+      else if Name='identifier' then
+      begin
+        if Value.StartsWith('urn:isbn:',True) then Metadata.ISBN:=Copy(Value,10,MaxInt)
+        else
+        begin
+          Role:=Attr(Node,'scheme'); ID:=Attr(Node,'id');
+          if ID<>'' then for J:=0 to Root.childNodes.length-1 do
+          begin
+            Ref:=Root.childNodes.item[J];
+            if (Ref.baseName='meta') and (Attr(Ref,'refines')='#'+ID) and
+              (Attr(Ref,'property')='identifier-type') and SameText(Attr(Ref,'scheme'),'onix:codelist5') and
+              ((Trim(Ref.text)='15') or (Trim(Ref.text)='02')) then Role:='ISBN';
+          end;
+          if SameText(Role,'ISBN') then Metadata.ISBN:=Value;
+        end;
+      end
+      else if (Name='contributor') or (Name='creator') then
+      begin
+        Role:=Attr(Node,'role'); ID:=Attr(Node,'id');
+        SortName:=Trim(Attr(Node,'file-as'));
+        if ID<>'' then
+          for J:=0 to Root.childNodes.length-1 do
+          begin
+            Ref:=Root.childNodes.item[J]; Refines:=Attr(Ref,'refines');
+            if (Ref.baseName='meta') and (Refines='#'+ID) then
+            begin
+              var PropertyName:=Attr(Ref,'property');
+              if PropertyName='role' then Role:=Trim(Ref.text)
+              else if (PropertyName='file-as') and (Trim(Ref.text)<>'') then SortName:=Trim(Ref.text);
+            end;
+          end;
+        if SameText(Role,'trl') and (Value<>'') then
+        begin
+          if Metadata.Translators<>'' then Metadata.Translators:=Metadata.Translators+'; ';
+          Metadata.Translators:=Metadata.Translators+Value;
+        end
+        else if (Name='creator') and ((Role='') or SameText(Role,'aut')) and (Value<>'') then
+        begin
+          SetLength(Metadata.Authors,Length(Metadata.Authors)+1);
+          Metadata.Authors[High(Metadata.Authors)]:=Value;
+          SetLength(Metadata.AuthorSortNames,Length(Metadata.Authors));
+          Metadata.AuthorSortNames[High(Metadata.AuthorSortNames)]:=SortName;
+        end;
+      end;
+    end;
+    Metadata.Subjects := Subjects.ToArray;
+  finally Subjects.Free; end;
+end;
+
+function ReadOpfMetadata(Stream: TStream; out Metadata: TFB2CatalogMetadata;
+  out ErrorText: string; CaptureAnnotation: Boolean;
+  const IsCanceled: TFunc<Boolean>): TFB2MetadataStatus;
+begin
+  Metadata := Default(TFB2CatalogMetadata);
+  ErrorText := '';
+  try
+    if Assigned(IsCanceled) and IsCanceled() then Abort;
+    ParseOpfMetadata(LoadMetadataXML(Stream),Metadata,CaptureAnnotation,IsCanceled);
+    Result := fmsComplete;
+  except
+    on E: EAbort do begin Metadata:=Default(TFB2CatalogMetadata); Result:=fmsCanceled; end;
+    on E: EOutOfMemory do raise;
+    on E: EAccessViolation do raise;
+    on E: Exception do begin Metadata:=Default(TFB2CatalogMetadata); ErrorText:=E.Message; Result:=fmsInvalid; end;
+  end;
+end;
+
 function ReadPackageMetadata(Stream: TStream; const Extension: string;
   out Metadata: TFB2CatalogMetadata; out ErrorText: string; CaptureAnnotation: Boolean;
   const IsCanceled: TFunc<Boolean>): TFB2MetadataStatus;
 var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLDOMNode;
-  Path, Name, Value, Role, ID, Refines, SortName: string; I,J,Year: Integer; Values: IXMLDOMNodeList;
-  Subjects: TList<string>;
+  Path, Name, Value: string; I,Year: Integer; Values: IXMLDOMNodeList;
   function Canceled: Boolean;
   begin Result:=Assigned(IsCanceled) and IsCanceled(); end;
   function Load(const Entry: string; Optional: Boolean = False): IXMLDOMDocument3;
-  var At,Matches: Integer; Bytes: TBytes; Buffer: TBytesStream; Input: OleVariant;
+  var At,Matches: Integer; Bytes: TBytes; Buffer: TBytesStream;
   begin
     Result:=nil; At:=-1; Matches:=0;
     var Names:=Zip.FileNames;
@@ -78,13 +206,7 @@ var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLD
     if Canceled then Abort;
     Zip.Read(At,Bytes); Buffer:=TBytesStream.Create(Bytes);
     try
-      Result:=CreateOleObject('Msxml2.DOMDocument.6.0') as IXMLDOMDocument3;
-      Result.async:=False; Result.resolveExternals:=False; Result.validateOnParse:=False;
-      Result.setProperty('ProhibitDTD',True); Result.setProperty('MaxXMLSize',2048);
-      Result.setProperty('MaxElementDepth',128);
-      Input:=TStreamAdapter.Create(Buffer,soReference) as IStream;
-      try if not Result.load(Input) then raise EReadError.Create(Trim(Result.parseError.reason));
-      finally Input:=Unassigned; end;
+      Result:=LoadMetadataXML(Buffer);
     finally Buffer.Free; end;
   end;
   procedure AssignValue(const FieldName, Text: string);
@@ -100,7 +222,6 @@ var Zip: TZipFile; Document, Container: IXMLDOMDocument3; Root, Node, Ref: IXMLD
   end;
 begin
   Metadata:=Default(TFB2CatalogMetadata); ErrorText:=''; Result:=fmsInvalid;
-  Subjects:=nil;
   Zip:=TZipFile.Create;
   try
   try
@@ -118,82 +239,7 @@ begin
       if (Path='') and (Values.length=1) then Path:=Attr(Values.item[0],'full-path');
       if (Path='') or Path.Contains('\') or Path.StartsWith('/') or Path.Contains('../') or Path.Contains(':') then
         raise EReadError.Create('Некорректный путь описания EPUB');
-      Document:=Load(Path); Root:=Document.selectSingleNode('/*[local-name()="package"]/*[local-name()="metadata"]');
-      Subjects:=TList<string>.Create;
-      if not Assigned(Root) then raise EReadError.Create('В EPUB отсутствует раздел metadata');
-      for I:=0 to Root.childNodes.length-1 do
-      begin
-        if Canceled then Exit(fmsCanceled);
-        Node:=Root.childNodes.item[I];
-        if Node.namespaceURI<>DC then
-        begin
-          if Node.baseName='meta' then
-          begin
-            Name:=Attr(Node,'name');
-            Value:=Attr(Node,'content');
-            if Name=EpubCityMetadataName then Metadata.City:=Value
-            else if Name=EpubKeywordsMetadataName then Metadata.Keywords:=Value
-            else if Name=EpubPublisherSeriesMetadataName then Metadata.PublisherSeriesJSON:=Value
-            else if Name='calibre:series' then Metadata.SeriesTitle:=Value
-            else if Name='calibre:series_index' then
-              Metadata.SeriesNumber:=StrToIntDef(Value,0);
-          end;
-          Continue;
-        end;
-        Name:=LowerCase(Node.baseName); Value:=Trim(Node.text);
-        if (Name='title') and (Metadata.Title='') then Metadata.Title:=Value
-        else if (Name='language') and (Metadata.Language='') then Metadata.Language:=Value
-        else if Name='publisher' then AssignValue(Name,Value)
-        else if Name='description' then AssignValue(Name,Value)
-        else if (Name='subject') and (Value<>'') then Subjects.Add(Value)
-        else if (Name='date') and (Metadata.PubYear=0) and
-          ((Attr(Node,'event')='') or SameText(Attr(Node,'event'),'publication')) then
-        begin if TryStrToInt(Copy(Value,1,4),Year) and (Year>0) then Metadata.PubYear:=Year; end
-        else if Name='identifier' then
-        begin
-          if Value.StartsWith('urn:isbn:',True) then Metadata.ISBN:=Copy(Value,10,MaxInt)
-          else
-          begin
-            Role:=Attr(Node,'scheme'); ID:=Attr(Node,'id');
-            if ID<>'' then for J:=0 to Root.childNodes.length-1 do
-            begin
-              Ref:=Root.childNodes.item[J];
-              if (Ref.baseName='meta') and (Attr(Ref,'refines')='#'+ID) and
-                (Attr(Ref,'property')='identifier-type') and SameText(Attr(Ref,'scheme'),'onix:codelist5') and
-                ((Trim(Ref.text)='15') or (Trim(Ref.text)='02')) then Role:='ISBN';
-            end;
-            if SameText(Role,'ISBN') then Metadata.ISBN:=Value;
-          end;
-        end
-        else if (Name='contributor') or (Name='creator') then
-        begin
-          Role:=Attr(Node,'role'); ID:=Attr(Node,'id');
-          SortName:=Trim(Attr(Node,'file-as'));
-          if ID<>'' then
-            for J:=0 to Root.childNodes.length-1 do
-            begin
-              Ref:=Root.childNodes.item[J]; Refines:=Attr(Ref,'refines');
-              if (Ref.baseName='meta') and (Refines='#'+ID) then
-              begin
-                var PropertyName:=Attr(Ref,'property');
-                if PropertyName='role' then Role:=Trim(Ref.text)
-                else if (PropertyName='file-as') and (Trim(Ref.text)<>'') then SortName:=Trim(Ref.text);
-              end;
-            end;
-          if SameText(Role,'trl') and (Value<>'') then
-          begin
-            if Metadata.Translators<>'' then Metadata.Translators:=Metadata.Translators+'; ';
-            Metadata.Translators:=Metadata.Translators+Value;
-          end
-          else if (Name='creator') and ((Role='') or SameText(Role,'aut')) and (Value<>'') then
-          begin
-            SetLength(Metadata.Authors,Length(Metadata.Authors)+1);
-            Metadata.Authors[High(Metadata.Authors)]:=Value;
-            SetLength(Metadata.AuthorSortNames,Length(Metadata.Authors));
-            Metadata.AuthorSortNames[High(Metadata.AuthorSortNames)]:=SortName;
-          end;
-        end;
-      end;
+      ParseOpfMetadata(Load(Path),Metadata,CaptureAnnotation,IsCanceled);
     end
     else if SameText(Extension,'.fb3') then
     begin
@@ -272,7 +318,6 @@ begin
     end
     else raise ENotSupportedException.Create('Этот формат метаданных пока не поддерживается');
     if Canceled then Exit(fmsCanceled);
-    if Assigned(Subjects) then Metadata.Subjects:=Subjects.ToArray;
     Result:=fmsComplete;
   except
     on E: EAbort do begin Metadata:=Default(TFB2CatalogMetadata); Result:=fmsCanceled; end;
@@ -281,7 +326,6 @@ begin
     on E: Exception do begin Metadata:=Default(TFB2CatalogMetadata); ErrorText:=E.Message; Result:=fmsInvalid; end;
   end;
   finally
-    Subjects.Free;
     Zip.Free;
   end;
 end;

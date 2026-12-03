@@ -1083,7 +1083,7 @@ begin
 end;
 
 procedure TSystemData_SQLite.RelinkLocalBookSource(const Expected: TBookRecord; const NewFileName: string);
-var Info: TCollectionInfo; OldPath, NewPath: string; IsMember: Boolean;
+var Info: TCollectionInfo; OldPath, NewPath, NewAccessPath: string; IsMember: Boolean;
   Source: TFileStream; Names: TDictionary<string, Byte>; Rows: TList<TBookRecord>;
   Query: TSQLiteQuery; Row: TBookRecord; Format: TBookFormat;
 begin
@@ -1096,6 +1096,9 @@ begin
     raise EInvalidOperation.Create('Исходная локальная коллекция недоступна для изменения.');
   OldPath:=Expected.GetBookFileName;
   NewPath:=TPath.GetFullPath(NewFileName);
+  if Length(OldPath)>=MAX_PATH then OldPath:=DeletionNativePath(OldPath);
+  NewAccessPath:=NewPath;
+  if Length(NewAccessPath)>=MAX_PATH then NewAccessPath:=DeletionNativePath(NewAccessPath);
   if FileExists(OldPath) then
     raise EInvalidOperation.Create('Исходный файл снова доступен. Замена пути не требуется.');
   if not SameText(ExtractFileExt(OldPath),ExtractFileExt(NewPath)) then
@@ -1105,8 +1108,8 @@ begin
 
   Format:=Expected.GetBookFormat;
   IsMember:=Format in [bfFb2Archive,bfRawArchive];
-  CheckArchiveReadable(NewPath);
-  Source:=TFileStream.Create(NewPath,fmOpenRead or fmShareDenyWrite);
+  CheckArchiveReadable(NewAccessPath);
+  Source:=TFileStream.Create(NewAccessPath,fmOpenRead or fmShareDenyWrite);
   Names:=nil;
   Rows:=nil;
   try
@@ -1115,7 +1118,7 @@ begin
       raise EReadError.Create('Выбранный файл слишком велик для каталога.');
     if IsMember then
     begin
-      if not SameText(DetectReaderExtension(NewPath),ExtractFileExt(NewPath)) then
+      if not SameText(DetectReaderExtension(NewAccessPath),ExtractFileExt(NewPath)) then
         raise EReadError.Create('Выбранный файл не является архивом нужного формата.');
       Names:=TDictionary<string,Byte>.Create;
       for var Name in ReadBookDeletionInventory(NewPath,ArchiveDeletionSourceIdentity(NewPath)) do

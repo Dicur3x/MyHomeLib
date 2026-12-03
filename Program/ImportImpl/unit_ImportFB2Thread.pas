@@ -27,7 +27,7 @@ uses
   Classes,
   unit_ImportFB2ThreadBase,
   unit_Globals,
-  unit_MHLArchiveHelpers;
+  unit_MHLArchiveHelpers, unit_FB2PublisherMetadataReader, unit_CalibreLibrary;
 
 type
 
@@ -54,10 +54,17 @@ type
   private
     FSources: TArray<string>;
     FKeepSource: Boolean;
+    FCalibreRoot: string;
+    FCalibreLibrary: TCalibreLibrary;
     procedure AddSelectedBook(const DisplayName, RelativeFolder, Name, Extension, LocalID: string;
-      const Size, ArchiveIndex: Integer; Input: TStream; const MetadataExtension: string = '');
+      const Size, ArchiveIndex: Integer; Input: TStream; const Metadata: TFB2CatalogMetadata;
+      const MetadataExtension: string = '');
   protected
-    function ImportSource(const Source: string): Integer;
+    function ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
+    function ReadCompanionMetadata(const Source, OpfFile, CalibreRoot: string;
+      out Metadata: TFB2CatalogMetadata): Boolean;
+    procedure ApplyCompanionMetadata(const Metadata: TFB2CatalogMetadata; var Book: TBookRecord);
+    procedure Uninitialize; override;
     procedure WorkFunction; override;
   public
     constructor Create(const CollectionID: Integer; const Sources: TArray<string>;
@@ -73,6 +80,8 @@ uses
   SysUtils,
   IOUtils,
   System.JSON,
+  System.NetEncoding,
+  System.RegularExpressions,
   unit_WorkerThread,
   FictionBook_21,
   unit_Helpers,
@@ -80,7 +89,7 @@ uses
   dm_user,
   unit_Templater,
   unit_ReaderFormats, unit_ReaderOffice, unit_ReaderCache, unit_CollectionPacking,
-  unit_LibrarySourceID, unit_PackageBookMetadata, unit_FB2PublisherMetadataReader;
+  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap;
 
 resourcestring
   rstrStructureError         = 'Ошибка структуры FB2 «%s»: %s';
@@ -710,9 +719,142 @@ begin
     (Extension='.wav') or (Extension='.m4b') or IsReaderArchive('book'+Extension);
 end;
 
+function ImportBookOpf(const Source: string): string;
+var Folder, BaseName, Candidate: string; Entry: TSearchRec; Status: Integer;
+  function BookBaseName(const Name: string): string;
+  begin
+    Result := ChangeFileExt(Name,'');
+    if Name.EndsWith('.fb2.zip',True) then Result := ChangeFileExt(Result,'');
+  end;
+begin
+  Result := '';
+  Folder := ExtractFilePath(Source);
+  BaseName := BookBaseName(ExtractFileName(Source));
+  Candidate := Folder+BaseName+'.opf';
+  if FileExists(DeletionNativePath(Candidate)) then Exit(Candidate);
+  Candidate := Folder+'metadata.opf';
+  if not FileExists(DeletionNativePath(Candidate)) then Exit;
+
+  // A generic OPF can describe several formats of the same book, as in calibre.
+  Status := FindFirst(DeletionNativePath(Folder+'*'),faAnyFile,Entry);
+  if Status<>0 then Exit;
+  try
+    repeat
+      if ((Entry.Attr and faDirectory)=0) and not SameText(Entry.Name,'cover.jpg') and
+        IsLocalImportFormat(ExtractFileExt(Entry.Name).ToLowerInvariant) and
+        not SameText(BookBaseName(Entry.Name),BaseName) then Exit;
+      Status := FindNext(Entry);
+    until Status<>0;
+    if Status=ERROR_NO_MORE_FILES then Result := Candidate;
+  finally System.SysUtils.FindClose(Entry); end;
+end;
+
+function TImportLocalBookThread.ReadCompanionMetadata(const Source, OpfFile, CalibreRoot: string;
+  out Metadata: TFB2CatalogMetadata): Boolean;
+  function ReadOpf: Boolean;
+  var Handle: THandle; Info: TByHandleFileInformation; Stream: THandleStream;
+    Details: string; Status: TFB2MetadataStatus;
+  begin
+    Result := False;
+    if OpfFile='' then Exit;
+    Handle := CreateFile(PChar(DeletionNativePath(OpfFile)),GENERIC_READ,FILE_SHARE_READ or FILE_SHARE_DELETE,
+      nil,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,0);
+    if Handle=INVALID_HANDLE_VALUE then Exit;
+    try
+      if not GetFileInformationByHandle(Handle,Info) or
+        ((Info.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT))<>0) then Exit;
+      Stream := THandleStream.Create(Handle);
+      try
+        Status := ReadOpfMetadata(Stream,Metadata,Details,True,
+          function: Boolean begin Result := Canceled; end);
+      finally Stream.Free; end;
+    finally CloseHandle(Handle); end;
+    if Status=fmsCanceled then Abort;
+    Result := Status=fmsComplete;
+  end;
+begin
+  Metadata := Default(TFB2CatalogMetadata);
+  if ReadOpf then Exit(True);
+  Result := False;
+  if (CalibreRoot='') or (CalibreBookID(Source)=0) then Exit;
+  try
+    if not SameText(FCalibreRoot,CalibreRoot) then
+    begin
+      FreeAndNil(FCalibreLibrary);
+      FCalibreRoot := CalibreRoot;
+      FCalibreLibrary := TCalibreLibrary.Create(CalibreRoot);
+    end;
+    if Assigned(FCalibreLibrary) then Result:=FCalibreLibrary.ReadMetadata(Source,Metadata);
+  except
+    on E: ESQLiteException do LogWarning('Calibre metadata could not be read: %s',[E.Message]);
+  end;
+  if not Result then Metadata:=Default(TFB2CatalogMetadata);
+end;
+
+function CompanionLanguage(const Value: string): string;
+const ISO639Aliases =
+  '|aar=aa|afr=af|aka=ak|amh=am|ara=ar|asm=as|aze=az|bak=ba|bam=bm|bel=be|ben=bn|bod=bo'+
+  '|bos=bs|bre=br|bul=bg|cat=ca|ces=cs|che=ce|chu=cu|chv=cv|cor=kw|cos=co|cym=cy|dan=da'+
+  '|deu=de|div=dv|dzo=dz|ell=el|eng=en|epo=eo|est=et|eus=eu|ewe=ee|fao=fo|fas=fa|fin=fi'+
+  '|fra=fr|fry=fy|ful=ff|gla=gd|gle=ga|glg=gl|glv=gv|grn=gn|guj=gu|hau=ha|heb=he|hin=hi'+
+  '|hrv=hr|hun=hu|hye=hy|ibo=ig|iii=ii|iku=iu|ina=ia|ind=id|isl=is|ita=it|jav=jv|jpn=ja'+
+  '|kal=kl|kan=kn|kas=ks|kat=ka|kau=kr|kaz=kk|khm=km|kik=ki|kin=rw|kir=ky|kor=ko|lao=lo'+
+  '|lat=la|lav=lv|lin=ln|lit=lt|ltz=lb|lub=lu|lug=lg|mal=ml|mar=mr|mkd=mk|mlg=mg|mlt=mt'+
+  '|mon=mn|mri=mi|msa=ms|mya=my|nbl=nr|nde=nd|nep=ne|nld=nl|nno=nn|nob=nb|nor=no|oci=oc'+
+  '|ori=or|orm=om|oss=os|pan=pa|pol=pl|por=pt|pus=ps|que=qu|roh=rm|ron=ro|run=rn|rus=ru'+
+  '|sag=sg|san=sa|sin=si|slk=sk|slv=sl|sme=se|sna=sn|snd=sd|som=so|sot=st|spa=es|sqi=sq'+
+  '|srd=sc|srp=sr|ssw=ss|sun=su|swa=sw|swe=sv|tam=ta|tat=tt|tel=te|tgk=tg|tha=th|tir=ti'+
+  '|ton=to|tsn=tn|tso=ts|tuk=tk|tur=tr|uig=ug|ukr=uk|urd=ur|uzb=uz|ven=ve|vie=vi|vol=vo'+
+  '|wol=wo|xho=xh|yid=yi|yor=yo|zho=zh|zul=zu|chi=zh|cze=cs|dut=nl|fre=fr|ger=de|gre=el'+
+  '|ice=is|mac=mk|may=ms|mao=mi|per=fa|rum=ro|slo=sk|tib=bo|wel=cy|alb=sq|arm=hy|geo=ka'+
+  '|baq=eu|bur=my|';
+var Delimiter, AliasAt: Integer;
+begin
+  Result := Value.Trim.ToLowerInvariant;
+  Delimiter := LastDelimiter('-_',Result);
+  if Delimiter>0 then Result:=Result.Split(['-','_'])[0];
+  if Result='und' then Exit('');
+  if Length(Result)<>3 then Exit;
+  AliasAt := Pos('|'+Result+'=',ISO639Aliases);
+  if AliasAt>0 then Result := Copy(ISO639Aliases,AliasAt+5,2);
+end;
+
+procedure TImportLocalBookThread.ApplyCompanionMetadata(const Metadata: TFB2CatalogMetadata; var Book: TBookRecord);
+var Annotation, Language: string;
+begin
+  if Metadata.Title<>'' then Book.Title := Metadata.Title;
+  if Length(Metadata.Authors)>0 then
+  begin
+    Book.Authors := nil;
+    for var I:=0 to High(Metadata.Authors) do
+      AddEpubAuthor(Book.Authors,Metadata.Authors[I],Metadata.AuthorSortNames[I]);
+  end;
+  Language := CompanionLanguage(Metadata.Language);
+  if Language<>'' then Book.Lang := Language;
+  if Metadata.SeriesTitle<>'' then
+  begin
+    if (Book.Series<>Metadata.SeriesTitle) or (Metadata.SeriesNumber<>0) then
+      Book.SeqNumber := Metadata.SeriesNumber;
+    Book.Series := Metadata.SeriesTitle;
+  end;
+  if Metadata.Publisher<>'' then Book.Publisher := Metadata.Publisher;
+  if Metadata.City<>'' then Book.City := Metadata.City;
+  if Metadata.PubYear>0 then Book.PubYear := Metadata.PubYear;
+  if Metadata.ISBN<>'' then Book.ISBN := Metadata.ISBN;
+  if Metadata.Translators<>'' then Book.Translators := Metadata.Translators;
+  if Metadata.Keywords<>'' then Book.KeyWords := Metadata.Keywords
+  else if Length(Metadata.Subjects)>0 then Book.KeyWords := string.Join('; ',Metadata.Subjects);
+  if Metadata.Annotation<>'' then
+  begin
+    Annotation := TRegEx.Replace(Metadata.Annotation,'(?i)</(?:p|div)>|<br\s*/?>',sLineBreak);
+    Annotation := TNetEncoding.HTML.Decode(TRegEx.Replace(Annotation,'</?[A-Za-z][^<>]*>','')).Trim;
+    if Annotation<>'' then Book.Annotation := Annotation;
+  end;
+end;
+
 procedure TImportLocalBookThread.AddSelectedBook(const DisplayName, RelativeFolder,
   Name, Extension, LocalID: string; const Size, ArchiveIndex: Integer; Input: TStream;
-  const MetadataExtension: string);
+  const Metadata: TFB2CatalogMetadata; const MetadataExtension: string);
 var
   Book: TBookRecord;
 begin
@@ -733,26 +875,31 @@ begin
     ReadImportedMetadata(Input, Book);
     Book.FileExt := Extension;
   end;
+  ApplyCompanionMetadata(Metadata,Book);
 
   if Canceled then Abort;
   if FCollection.InsertBook(Book,False,False,FImportCache)=0 then
     raise EInvalidOperation.CreateFmt('Не удалось добавить книгу «%s».',[Book.Title]);
 end;
 
-function TImportLocalBookThread.ImportSource(const Source: string): Integer;
+function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
 const
   LocalFolder = 'HomeLibre-local-books\';
   MaxMetadataMember = 256*1024*1024;
 var
   Extension, Detected, Folder, Path, RelativePath, Name, LocalID, Member, MemberExt, ID: string;
-  BookFolder, StoredExtension: string;
+  BookFolder, StoredExtension, SourcePath: string;
   Attr: DWORD;
   Archive: TMHLZip;
   Input: TStream;
   Added: Integer;
+  Metadata, MemberMetadata: TFB2CatalogMetadata;
+  HasMetadata: Boolean;
 begin
-  if not FileExists(Source) then raise EInOutError.Create('Выбранный файл недоступен.');
-  Detected := DetectReaderExtension(Source);
+  SourcePath := Source;
+  if Length(SourcePath)>=MAX_PATH then SourcePath := DeletionNativePath(SourcePath);
+  if not FileExists(SourcePath) then raise EInOutError.Create('Выбранный файл недоступен.');
+  Detected := DetectReaderExtension(SourcePath);
   Extension := LowerCase(ExtractFileExt(Source));
   // Comic archives remain a single book. Preserve the Kindle suffix when
   // the shared MOBI signature cannot distinguish the container versions.
@@ -765,11 +912,12 @@ begin
   end;
   if not IsLocalImportFormat(Extension) then
     raise ENotSupportedException.Create('Этот файл не распознан как книга или документ.');
+  HasMetadata := ReadCompanionMetadata(Source,OpfFile,CalibreRoot,Metadata);
 
   LocalID := NewLocalBookID(FKeepSource);
   if FKeepSource then
   begin
-    Path := Source;
+    Path := SourcePath;
     RelativePath := Source;
     BookFolder := ExtractFilePath(Source);
     StoredExtension := ExtractFileExt(Source);
@@ -789,7 +937,7 @@ begin
     RelativePath := LocalFolder+Name+Extension;
     Path := TPath.Combine(FCollectionRoot,RelativePath);
     SetComment('Копируем книгу в папку коллекции…');
-    if not CopyForImport(Source,Path) then
+    if not CopyForImport(SourcePath,Path) then
       raise EInOutError.Create('Не удалось создать отдельную копию файла.');
   end;
 
@@ -817,10 +965,24 @@ begin
           begin
             var ArchiveSize := TFile.GetSize(Path);
             if ArchiveSize>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
-            AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Integer(ArchiveSize),0,nil);
+            AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Integer(ArchiveSize),0,nil,Metadata);
             Added := 1;
           end
           else
+          begin
+            MemberMetadata := Default(TFB2CatalogMetadata);
+            if HasMetadata then
+            begin
+              var BooksInArchive := 0;
+              for var I:=0 to Archive.FileCount-1 do
+              begin
+                if Canceled then Abort;
+                MemberExt := ExtractFileExt(Archive.FileNames[I]).ToLowerInvariant;
+                if IsLocalImportFormat(MemberExt) and not IsMetadataContainer(MemberExt) then Inc(BooksInArchive);
+                if BooksInArchive>1 then Break;
+              end;
+              if BooksInArchive=1 then MemberMetadata := Metadata;
+            end;
             for var I:=0 to Archive.FileCount-1 do
             begin
               if Canceled then Abort;
@@ -840,12 +1002,13 @@ begin
                   Input := Archive.ExtractToStream(I);
                 end;
                 AddSelectedBook(Member,RelativePath,Copy(Member,1,Length(Member)-Length(MemberExt)),
-                  MemberExt,ID,MemberSize,I,Input);
+                  MemberExt,ID,MemberSize,I,Input,MemberMetadata);
               finally
                 Input.Free;
               end;
               Inc(Added);
             end;
+          end;
         finally
           Archive.Free;
         end;
@@ -857,7 +1020,7 @@ begin
           if Input.Size=0 then raise EReadError.Create('Выбранный файл пуст.');
           if Input.Size>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
           AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Integer(Input.Size),0,Input,
-            Extension);
+            Metadata,Extension);
           Added := 1;
         finally
           Input.Free;
@@ -884,6 +1047,11 @@ begin
   end;
 end;
 
+procedure TImportLocalBookThread.Uninitialize;
+begin
+  try FreeAndNil(FCalibreLibrary); finally inherited; end;
+end;
+
 procedure TImportLocalBookThread.WorkFunction;
 var
   Source: string;
@@ -903,7 +1071,8 @@ begin
     begin
       if Canceled then Break;
       try
-        Inc(Added, ImportSource(TPath.GetFullPath(Source)));
+        var FullPath := TPath.GetFullPath(Source);
+        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath)));
       except
         on E: Exception do
         begin

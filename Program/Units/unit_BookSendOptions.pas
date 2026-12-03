@@ -10,7 +10,7 @@ type
   TBookSendOptions = record
     Folder: string;
     ShellItem: IShellItem;
-    UseMTP, ExplicitFormat, KeepSourceFormat, KeepFB2EPUB, ZipEachBook, Grayscale, SkipDamagedFB2Image: Boolean;
+    UseMTP, ExplicitFormat, KeepSourceFormat, KeepFB2EPUB, ZipEachBook, Grayscale, StopOnDamage: Boolean;
     FillCatalogueMetadata: Boolean;
     NameCollision: TBookNameCollision;
     Mode: TExportMode;
@@ -26,7 +26,7 @@ type
     FShellItem: IShellItem;
     FDestination, FNameMask, FFolderMask, FExcept: TEdit;
     FFormat, FImages, FScans, FCollision: TComboBox;
-    FSubfolders, FMoreFormats, FGrayscale, FSkipDamagedFB2Image, FFillCatalogueMetadata: TCheckBox;
+    FSubfolders, FMoreFormats, FGrayscale, FRestoreDamaged, FFillCatalogueMetadata: TCheckBox;
     FContent: TScrollBox;
     FSourceInfo, FIntro, FFormatLabel, FImagesLabel, FSummary, FNote, FScanLabel,
       FExceptLabel, FMaskLabel, FMaskHelp, FFolderHelp, FCollisionLabel, FPreview, FStatus: TLabel;
@@ -73,7 +73,6 @@ type
     function Choice: TBookSaveChoice;
     procedure EstimateSize(const Item: TBookSaveEstimateItem; Quality: Integer; out Bytes, Margin: Int64);
     function HasScanConversion: Boolean;
-    function CanCheckFB2Images: Boolean;
     function CanFillCatalogueMetadata: Boolean;
     function CheckOutputRuntime: Boolean;
   protected
@@ -206,7 +205,7 @@ begin
   FFillCatalogueMetadata:=TCheckBox.Create(Self); FFillCatalogueMetadata.Parent:=FContent;
   FFillCatalogueMetadata.Name:='SaveFillCatalogueMetadata';
   FFillCatalogueMetadata.Caption:='Дополнять данными из каталога';
-  FFillCatalogueMetadata.Hint:='Если в исходном файле нет названия, автора или языка, берёт их из карточки книги.';
+  FFillCatalogueMetadata.Hint:='Заполняет пустые поля сведениями из карточки книги, если выбранный формат их поддерживает.';
   FFillCatalogueMetadata.ShowHint:=True; FFillCatalogueMetadata.Checked:=True;
   FFillCatalogueMetadata.OnClick:=Changed;
   FImagesLabel:=LabelControl('ImagesLabel','Изображения:'); FImages:=Combo('SendImages');
@@ -215,11 +214,13 @@ begin
   FGrayscale.Parent:=FContent; FGrayscale.Caption:='Оттенки серого';
   FGrayscale.Hint:='Убрать цвет из растровых изображений. Размер может измениться.';
   FGrayscale.ShowHint:=True; FGrayscale.OnClick:=Changed;
-  FSkipDamagedFB2Image:=TCheckBox.Create(Self); FSkipDamagedFB2Image.Parent:=FContent;
-  FSkipDamagedFB2Image.Name:='SkipDamagedFB2Image';
-  FSkipDamagedFB2Image.Caption:='Проверить картинки в исходных FB2';
-  FSkipDamagedFB2Image.Hint:='Проверяет картинки даже при копировании FB2 без преобразования. Если картинка повреждена, можно сохранить книгу с отметкой на её месте.';
-  FSkipDamagedFB2Image.ShowHint:=True; FSkipDamagedFB2Image.OnClick:=Changed;
+  FRestoreDamaged:=TCheckBox.Create(Self); FRestoreDamaged.Parent:=FContent;
+  FRestoreDamaged.Name:='SaveRestoreDamaged';
+  FRestoreDamaged.Caption:='Восстанавливать повреждённые книги';
+  FRestoreDamaged.Checked:=True;
+  FRestoreDamaged.WordWrap:=True;
+  FRestoreDamaged.Hint:='Если часть книги не читается, HomeLibre предложит сохранить доступное и пометить пропуски.';
+  FRestoreDamaged.ShowHint:=True; FRestoreDamaged.OnClick:=Changed;
   FImages.ItemIndex:=0;
   FCalculate:=TButton.Create(Self); FCalculate.Parent:=FContent; FCalculate.Name:='EstimateSaveSize';
   FCalculate.Caption:='Оценить размер'; FCalculate.OnClick:=Calculate;
@@ -352,8 +353,7 @@ end;
 
 procedure TBookSendOptionsForm.ResetEstimates;
 begin
-  FInitialItems:=KnownBookSaveEstimates(FBooks,Choice,FGrayscale.Checked,
-    (Choice.Mode<>emTxt) and FSkipDamagedFB2Image.Checked);
+  FInitialItems:=KnownBookSaveEstimates(FBooks,Choice,FGrayscale.Checked);
   FItems:=FInitialItems;
 end;
 
@@ -549,7 +549,7 @@ begin
   // until the user explicitly selects another format.
   if (Sender=FFormat) and not FMoreFormats.Checked and (Length(FFormatChoices)>FPrimaryChoiceCount) and
     not (Choice.Mode in BOOK_SAVE_ADVANCED_MODES) then RefreshFormats(nil);
-  if (Sender=FFormat) or (Sender=FGrayscale) or (Sender=FSkipDamagedFB2Image) or
+  if (Sender=FFormat) or (Sender=FGrayscale) or (Sender=FRestoreDamaged) or
     (Sender=FFillCatalogueMetadata) then
   begin
     ResetEstimates; FRequiredComponent:='';
@@ -572,7 +572,7 @@ begin
   if not CanProcess then FImages.ItemIndex:=0;
   FGrayscale.Enabled:=CanProcess and (FImages.ItemIndex<>BOOK_QUALITY_NONE) and not Assigned(FEstimate);
   FFillCatalogueMetadata.Enabled:=CanFillCatalogueMetadata and not Assigned(FEstimate);
-  FSkipDamagedFB2Image.Enabled:=CanCheckFB2Images and not Assigned(FEstimate);
+  FRestoreDamaged.Enabled:=not Assigned(FEstimate);
   FScans.Enabled:=HasScanConversion;
   FScanLabel.Visible:=FScans.Enabled; FScans.Visible:=FScans.Enabled;
   FExcept.Enabled:=FScans.Enabled and (FScans.ItemIndex>0);
@@ -615,14 +615,6 @@ function TBookSendOptionsForm.DisplayTitle(BookIndex: Integer): string;
 begin
   if FSingleBookTitle<>'' then Result:=FSingleBookTitle
   else Result:=FBooks[BookIndex].Title;
-end;
-
-function TBookSendOptionsForm.CanCheckFB2Images: Boolean;
-begin
-  if Choice.Mode=emTxt then Exit(False);
-  for var Item in FItems do
-    if SameText(Item.SourceExtension,'.fb2') then Exit(True);
-  Result:=False;
 end;
 
 function TBookSendOptionsForm.CanFillCatalogueMetadata: Boolean;
@@ -689,11 +681,11 @@ begin
   if not CheckOutputRuntime then Exit;
   FRevision:=-1;
   FEstimate:=TBookSendEstimateThread.Create(FBooks,Choice,Settings.AppPath,Settings.TempPath,
-    FGrayscale.Checked,9500,FInitialItems,FSkipDamagedFB2Image.Enabled and FSkipDamagedFB2Image.Checked,
+    FGrayscale.Checked,9500,FInitialItems,not FRestoreDamaged.Checked,
     FFillCatalogueMetadata.Enabled and FFillCatalogueMetadata.Checked);
   FHasEstimateAttempt:=True;
   FFormat.Enabled:=False; FMoreFormats.Enabled:=False; FGrayscale.Enabled:=False; FSend.Enabled:=False; FCalculate.Caption:='Остановить';
-  FSkipDamagedFB2Image.Enabled:=False;
+  FRestoreDamaged.Enabled:=False;
   FFillCatalogueMetadata.Enabled:=False;
   FStatus.Caption:='Рассчитываем размер · '+FEstimateTime;
   FTimer.Enabled:=True; FEstimate.Start; UpdateSummary; Reflow(nil);
@@ -838,7 +830,7 @@ begin
       FMoreFormats.Visible:=ShowSettings and (FPrimaryChoiceCount<Length(FChoices));
       FFillCatalogueMetadata.Visible:=ShowSettings and CanFillCatalogueMetadata;
       FImagesLabel.Visible:=ShowSettings; FImages.Visible:=ShowSettings; FGrayscale.Visible:=ShowSettings;
-      FSkipDamagedFB2Image.Visible:=ShowSettings and CanCheckFB2Images;
+      FRestoreDamaged.Visible:=ShowSettings;
       FNamesToggle.Visible:=ShowSettings and (FLayout<>2);
       FMaskLabel.Visible:=ShowNames; FMaskHelpToggle.Visible:=ShowNames; FNameMask.Visible:=ShowNames;
       FSubfolders.Visible:=ShowNames;
@@ -870,6 +862,14 @@ begin
         else Text(FFormatLabel);
         Place(FFormat,RowHeight);
         Place(FFillCatalogueMetadata,S(24));
+        if FRestoreDamaged.Visible then
+        begin
+          Canvas.Font.Assign(FRestoreDamaged.Font);
+          var Bounds:=Rect(0,0,W-S(24),0);
+          DrawText(Canvas.Handle,PChar(FRestoreDamaged.Caption),Length(FRestoreDamaged.Caption),
+            Bounds,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+          Place(FRestoreDamaged,Max(S(24),Bounds.Height+S(6)));
+        end;
         FImagesLabel.SetBounds(X,Y,W-S(125),RowHeight);
         FImagesLabel.Layout:=tlCenter;
         FGrayscale.SetBounds(X+W-S(125),Y,S(125),RowHeight); Inc(Y,RowHeight+Gap);
@@ -880,7 +880,6 @@ begin
           FCalculate.SetBounds(X+W-S(150),Y,S(150),RowHeight); Inc(Y,RowHeight+Gap);
         end;
         Dropdown(FFormat); Dropdown(FImages); Dropdown(FScans);
-        Place(FSkipDamagedFB2Image,S(24));
         Text(FScanLabel); Place(FScans,RowHeight); Text(FExceptLabel); Place(FExcept,RowHeight);
         if Columns or not ShowResults then
         begin Names; Text(FNote); end;
@@ -1025,7 +1024,7 @@ begin
         Exit;
       end;
       Dialog.FGrayscale.Checked:=InitialOptions.Grayscale;
-      Dialog.FSkipDamagedFB2Image.Checked:=InitialOptions.SkipDamagedFB2Image;
+      Dialog.FRestoreDamaged.Checked:=not InitialOptions.StopOnDamage;
       Dialog.FFillCatalogueMetadata.Checked:=InitialOptions.FillCatalogueMetadata;
       var Parts:=InitialOptions.ImageQuality.Split(['|']);
       if Length(Parts)>0 then for var I:=0 to High(BOOK_IMAGE_PROFILES) do
@@ -1056,7 +1055,7 @@ begin
     Options.ImageQuality:='original';
     if Dialog.FImages.Enabled then Options.ImageQuality:=BOOK_IMAGE_PROFILES[Dialog.FImages.ItemIndex];
     Options.Grayscale:=Dialog.FGrayscale.Enabled and Dialog.FGrayscale.Checked;
-    Options.SkipDamagedFB2Image:=Dialog.FSkipDamagedFB2Image.Enabled and Dialog.FSkipDamagedFB2Image.Checked;
+    Options.StopOnDamage:=not Dialog.FRestoreDamaged.Checked;
     Options.FillCatalogueMetadata:=Dialog.CanFillCatalogueMetadata and Dialog.FFillCatalogueMetadata.Checked;
     if Dialog.FScans.Enabled and (Dialog.FScans.ItemIndex>0) and (Dialog.FImages.ItemIndex<>BOOK_QUALITY_NONE) then
     begin

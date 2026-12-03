@@ -6,10 +6,12 @@ type
   TBBEExportCapture = class
   public
     Messages, Warnings: TStringList;
+    PartialTimer: TTimer;
     constructor Create;
     destructor Destroy; override;
     function Message(const Text: string; Flags: Longint): Integer;
     procedure Warning(const Text: string; Severity: TTeletypeSeverity);
+    procedure ConfirmPartial(Sender: TObject);
   end;
 
   TBBEExportProgressForm = class(TExportToDeviceProgressForm)
@@ -30,10 +32,12 @@ begin
   inherited;
   Messages := TStringList.Create;
   Warnings := TStringList.Create;
+  PartialTimer:=TTimer.Create(nil); PartialTimer.Interval:=50; PartialTimer.OnTimer:=ConfirmPartial;
 end;
 
 destructor TBBEExportCapture.Destroy;
 begin
+  PartialTimer.Free;
   Warnings.Free;
   Messages.Free;
   inherited;
@@ -51,6 +55,13 @@ procedure TBBEExportCapture.Warning(const Text: string;
   Severity: TTeletypeSeverity);
 begin
   Warnings.Add(Text);
+end;
+
+procedure TBBEExportCapture.ConfirmPartial(Sender: TObject);
+begin
+  for var I:=0 to Screen.FormCount-1 do
+    if Screen.Forms[I].Visible and (Screen.Forms[I].Caption='Частичный экспорт') then
+      Screen.Forms[I].ModalResult:=mrOk;
 end;
 
 procedure TBBEExportProgressForm.EmitWarning(const Text: string);
@@ -429,7 +440,7 @@ var
 
   procedure RunExport(BookID: Integer; Mode: TExportMode; ExplicitMode: Boolean;
     const Folder: string; UseShell: Boolean = False; CancelDuring: Boolean = False;
-    CancelBefore: Boolean = False; ReplaceExisting: Boolean = False; SkipDamagedFB2Image: Boolean = False);
+    CancelBefore: Boolean = False; ReplaceExisting: Boolean = False; StopOnDamage: Boolean = False);
   var
     Worker: TExportToDeviceThread;
     Keys: TBookIdList;
@@ -445,7 +456,7 @@ var
       Worker.BookIdList := Keys; Worker.DeviceDir := Folder;
       Worker.ExportMode := Mode; Worker.ExplicitFormat := ExplicitMode;
       Worker.ExtractOnly := False; Worker.UseMTP := UseShell;
-      Worker.SkipDamagedFB2Image:=SkipDamagedFB2Image;
+      Worker.StopOnDamage:=StopOnDamage;
       if ReplaceExisting then Worker.NameCollision:=bncReplace;
       Worker.OnShowMessage := Capture.Message; Worker.OnTeletype := Capture.Warning;
       if UseShell then
@@ -737,13 +748,13 @@ begin
     Writeln('PASS native conversion warnings use the progress journal, complete saved report and one final summary');
 
     Target:=OutputFolder('damaged-image-strict');
-    RunExport(BrokenImageFB2,emEpub,True,Target);
-    Require((Length(TDirectory.GetFiles(Target))=0) and Capture.Messages.Text.Contains('Пропускать повреждённые изображения'),
+    RunExport(BrokenImageFB2,emEpub,True,Target,False,False,False,False,True);
+    Require((Length(TDirectory.GetFiles(Target))=0) and Capture.Messages.Text.Contains('обрывается иллюстрация'),
       'Strict export lost the actionable recovery explanation or published a file');
     for var Mode in [emFB2,emEpub] do
     begin
       Target:=OutputFolder('damaged-image-'+IntToStr(Ord(Mode)));
-      RunExport(BrokenImageFB2,Mode,True,Target,False,False,False,False,True);
+      RunExport(BrokenImageFB2,Mode,True,Target);
       var Files:=TDirectory.GetFiles(Target);
       Require((Length(Files)=1) and Capture.Messages.Text.Contains('Повреждённая иллюстрация пропущена.'),
         'Recovery did not save one book with an informational result');

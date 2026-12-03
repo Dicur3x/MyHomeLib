@@ -60,7 +60,9 @@ begin
       Stream.Position:=2;
       while Stream.Position<Stream.Size do
       begin
-        if ReadByte<>$FF then Break;
+        // Padding after metadata does not change the following JPEG marker.
+        repeat Marker:=ReadByte; until Marker<>0;
+        if Marker<>$FF then Break;
         repeat Marker:=ReadByte; until Marker<>$FF;
         if (Marker<0) or (Marker in [$D9,$DA]) then Break;
         if (Marker=$01) or (Marker in [$D0..$D8]) then Continue;

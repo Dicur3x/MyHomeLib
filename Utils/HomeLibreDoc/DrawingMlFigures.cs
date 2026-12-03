@@ -1896,8 +1896,8 @@ internal sealed class DrawingMlFigures
     private void ApplyTableStyle(string identity,XElement properties,ref LabelStyle label,int depth=0)
     {
         Require(depth<24);
-        var style=WordStyle(identity);
-        Require(style!=null && (string)style.Attribute(W+"type")=="table" &&
+        var style=WordStyle(identity,"table");
+        Require(style!=null &&
             !style.Elements().Any(n=>n.Name==W+"tblStylePr" || n.Name==W+"trPr" || n.Name==W+"tcPr"));
         var parent=style.Element(W+"basedOn");
         if (parent!=null) ApplyTableStyle(WordValue(parent,""),properties,ref label,depth+1);
@@ -2081,17 +2081,19 @@ internal sealed class DrawingMlFigures
         finally { foreach (var font in fonts.Values) font.Dispose(); }
     }
 
-    private XElement WordStyle(string id)
+    private XElement WordStyle(string id,string type)
     {
         if (String.IsNullOrEmpty(id) || styles==null) return null;
-        return styles.Elements(W+"style").FirstOrDefault(s=>(string)s.Attribute(W+"styleId")==id);
+        // A legacy DOC can reuse the same id for paragraph and character styles.
+        return styles.Elements(W+"style").FirstOrDefault(s=>(string)s.Attribute(W+"styleId")==id &&
+            (string)s.Attribute(W+"type")==type);
     }
 
     private void InheritStyle(ref LabelStyle value,string id,bool paragraph,int depth=0)
     {
         Require(depth<24);
-        var style=WordStyle(id);
-        Require(style!=null && (string)style.Attribute(W+"type")== (paragraph ? "paragraph" : "character"));
+        var style=WordStyle(id,paragraph ? "paragraph" : "character");
+        Require(style!=null);
         var basedOn=style.Element(W+"basedOn");
         if (basedOn!=null) InheritStyle(ref value,(string)basedOn.Attribute(W+"val"),paragraph,depth+1);
         if (paragraph) ParagraphStyle(ref value,style.Element(W+"pPr"));
@@ -2129,8 +2131,16 @@ internal sealed class DrawingMlFigures
             }
             else if (node.Name==W+"shd")
             {
-                Require((string)node.Attribute(W+"val")=="clear" &&
-                    new[]{"FFFFFF","auto"}.Contains((string)node.Attribute(W+"fill")) &&
+                var pattern=WordValue(node,"clear");
+                var foreground=(string)node.Attribute(W+"color")??"auto";
+                var fill=(string)node.Attribute(W+"fill");
+                // DocSharp also writes the legacy automatic color index as
+                // 256 with a named white fill and no visible shading pattern.
+                var legacyWhite=pattern=="auto" && foreground=="256" &&
+                    String.Equals(fill,"white",StringComparison.OrdinalIgnoreCase);
+                var neutralFill=(pattern=="clear" || pattern=="auto" && foreground=="auto") &&
+                    new[]{"FFFFFF","auto"}.Contains(fill,StringComparer.OrdinalIgnoreCase);
+                Require((legacyWhite || neutralFill) &&
                     node.Attributes().All(a=>a.Name==W+"val" || a.Name==W+"fill" || a.Name==W+"color"));
             }
             else if (node.Name==W+"tabs" || singleParagraph && node.Name==W+"contextualSpacing" ||
@@ -2327,9 +2337,9 @@ internal sealed class DrawingMlFigures
                 words.InsertRange(0,prefix);
             }
             var line=new LabelLine { Left=style.Left+style.Indent, Right=style.Right, Align=style.Align };
-            foreach (var next in words)
+            for (var index=0;index<words.Count;index++)
             {
-                var word=next;
+                var word=words[index];
                 if (word.HardBreak)
                 {
                     height=AddLabelLine(lines,line,style,height,true);
@@ -2337,7 +2347,7 @@ internal sealed class DrawingMlFigures
                     continue;
                 }
                 if (word.Space && line.Words.Count==0) continue;
-                if (word.Tab) SetTabWidth(word,properties,listProperties,line.Left+line.Width);
+                if (word.Tab) SetTabWidth(words,index,properties,listProperties,line.Left+line.Width,width-line.Right);
                 while (!word.Space && !word.Tab && line.Width+word.Width>width-line.Left-line.Right)
                 {
                     LabelWord beginning, tail;
@@ -2360,8 +2370,10 @@ internal sealed class DrawingMlFigures
         return lines;
     }
 
-    private static void SetTabWidth(LabelWord tab,XElement properties,XElement listProperties,float position)
+    private static void SetTabWidth(List<LabelWord> words,int index,XElement properties,XElement listProperties,
+        float position,float right)
     {
+        var tab=words[index];
         var stops=properties==null ? null : properties.Element(W+"tabs");
         if (stops==null && listProperties!=null) stops=listProperties.Element(W+"tabs");
         var stop=stops==null ? null : stops.Elements(W+"tab").Where(n=>Number(n,W+"pos")/20f>position)
@@ -2372,7 +2384,7 @@ internal sealed class DrawingMlFigures
             return;
         }
         var alignment=WordValue(stop,"left");
-        Require(alignment=="left" || alignment=="num" && listProperties!=null);
+        Require(alignment=="left" || alignment=="right" || alignment=="num" && listProperties!=null);
         // Older DOC conversions can leave the binary TBD leader bits in the attribute.
         switch ((string)stop.Attribute(W+"leader")??"none")
         {
@@ -2384,6 +2396,20 @@ internal sealed class DrawingMlFigures
             default: throw new UnsupportedDrawing();
         }
         tab.Width=Number(stop,W+"pos")/20f-position;
+        if (alignment=="right")
+        {
+            // The right edge of the following field aligns with the stop.
+            // Reject a field that cannot fit on the current line.
+            var fieldWidth=0f;
+            var visibleWidth=0f;
+            for (var next=index+1;next<words.Count && !words[next].Tab && !words[next].HardBreak;next++)
+            {
+                fieldWidth+=words[next].Width;
+                if (!words[next].Space) visibleWidth=fieldWidth;
+            }
+            Require(tab.Width>=visibleWidth && position+tab.Width<=right);
+            tab.Width-=visibleWidth;
+        }
     }
 
     private static void AppendWord(LabelLine line,LabelWord word)
@@ -2593,7 +2619,8 @@ internal sealed class DrawingMlFigures
             var rStyle=props==null ? null : props.Element(W+"rStyle");
             if (rStyle!=null) InheritStyle(ref runStyle,(string)rStyle.Attribute(W+"val"),false);
             TextStyle(ref runStyle,props);
-            Require(runStyle.Size>=1 && runStyle.Size<=72 && Math.Abs(runStyle.Gap)<runStyle.Size/3);
+            Require(runStyle.Size>=1 && runStyle.Size<=72 && runStyle.Gap>-runStyle.Size/3 &&
+                runStyle.Gap<=72);
             foreach (var segment in LabelSegments(run,runStyle))
                 if (segment.Item1==null) words.Add(new LabelWord { HardBreak=true });
                 else AppendLabelWords(words,segment.Item1,segment.Item2,fonts,surface,format);

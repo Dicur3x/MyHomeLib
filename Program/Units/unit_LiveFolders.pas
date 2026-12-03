@@ -49,6 +49,7 @@ type
     FChangedFiles: Integer;
     FErrorMessage: string;
     FRetryDelay: UInt64;
+    function RefreshCalibreCard(const Source, OpfFile: string; Key: TBookKey): Boolean;
   protected
     procedure WorkFunction; override;
   public
@@ -96,7 +97,12 @@ function LiveFolderMatches(const Watch: TLiveFolderWatch; const Collection: TCol
 implementation
 
 uses
-  Winapi.Windows, System.IOUtils, unit_CollectionPacking, unit_Consts;
+  Winapi.Windows, System.IOUtils, unit_CollectionPacking, unit_Consts, unit_MHLArchiveHelpers,
+  unit_ZipMemberDeletion, unit_CalibreLibrary, unit_FB2PublisherMetadataReader;
+
+const
+  CalibreMetadataName = 'metadata.opf';
+  CalibreDatabaseRevision = 'calibre-db';
 
 function LiveFolderStorePath(const ProfileDir: string): string;
 begin
@@ -124,7 +130,9 @@ begin
     'RootIdentity TEXT NOT NULL DEFAULT '''')');
   FDB.ExecSQL('CREATE TABLE IF NOT EXISTS WatchedFiles (WatchID INTEGER NOT NULL REFERENCES Watches(ID) '+
     'ON DELETE CASCADE, PathKey TEXT NOT NULL, Path TEXT NOT NULL, Identity TEXT NOT NULL,'+
-    'Revision TEXT NOT NULL, PRIMARY KEY(WatchID,PathKey))');
+    'Revision TEXT NOT NULL, MetadataRevision TEXT NOT NULL DEFAULT '''', PRIMARY KEY(WatchID,PathKey))');
+  if FDB.QuerySingleInt('SELECT COUNT(*) FROM pragma_table_info(''WatchedFiles'') WHERE name=''MetadataRevision''')=0 then
+    FDB.ExecSQL('ALTER TABLE WatchedFiles ADD COLUMN MetadataRevision TEXT NOT NULL DEFAULT ''''');
   FDB.ExecSQL('CREATE TABLE IF NOT EXISTS RetryFiles (WatchID INTEGER NOT NULL REFERENCES Watches(ID) '+
     'ON DELETE CASCADE, PathKey TEXT NOT NULL, Identity TEXT NOT NULL, Revision TEXT NOT NULL,'+
     'RetryAfter INTEGER NOT NULL, PRIMARY KEY(WatchID,PathKey))');
@@ -198,7 +206,7 @@ var Query: TSQLiteQuery; Items: TList<TLiveFolderFile>; Item: TLiveFolderFile;
 begin
   Items := TList<TLiveFolderFile>.Create;
   try
-    Query := FDB.NewQuery('SELECT Path,Identity,Revision FROM WatchedFiles WHERE WatchID=?', [ID]);
+    Query := FDB.NewQuery('SELECT Path,Identity,Revision,MetadataRevision FROM WatchedFiles WHERE WatchID=?', [ID]);
     try
       Query.Open;
       while not Query.Eof do
@@ -206,6 +214,7 @@ begin
         Item.Path := Query.FieldAsString(0);
         Item.Identity := Query.FieldAsString(1);
         Item.Revision := Query.FieldAsString(2);
+        Item.MetadataRevision := Query.FieldAsString(3);
         Item.Ready := True;
         Items.Add(Item);
         Query.Next;
@@ -228,21 +237,21 @@ function TLiveFolderStore.CanRetry(ID: Integer; const Item: TLiveFolderFile): Bo
 begin
   Result := FDB.QuerySingleInt('SELECT COUNT(*) FROM RetryFiles WHERE WatchID=? AND PathKey=? '+
     'AND Identity=? AND Revision=? AND RetryAfter > unixepoch()',
-    [ID, PathKey(Item.Path), Item.Identity, Item.Revision])=0;
+    [ID, PathKey(Item.Path), Item.Identity, Item.Revision+'|'+Item.MetadataRevision])=0;
 end;
 
 procedure TLiveFolderStore.RetryLater(ID: Integer; const Item: TLiveFolderFile);
 begin
   FDB.ExecSQL('INSERT OR REPLACE INTO RetryFiles VALUES(?,?,?,?,unixepoch()+120)',
-    [ID, PathKey(Item.Path), Item.Identity, Item.Revision]);
+    [ID, PathKey(Item.Path), Item.Identity, Item.Revision+'|'+Item.MetadataRevision]);
 end;
 
 procedure TLiveFolderStore.SaveFile(ID: Integer; const Source: TLiveFolderFile; const PreviousPath: string);
 begin
   FDB.Start('', 'IMMEDIATE');
   try
-    FDB.ExecSQL('INSERT OR REPLACE INTO WatchedFiles VALUES(?,?,?,?,?)',
-      [ID, PathKey(Source.Path), Source.Path, Source.Identity, Source.Revision]);
+    FDB.ExecSQL('INSERT OR REPLACE INTO WatchedFiles(WatchID,PathKey,Path,Identity,Revision,MetadataRevision) VALUES(?,?,?,?,?,?)',
+      [ID, PathKey(Source.Path), Source.Path, Source.Identity, Source.Revision,Source.MetadataRevision]);
     if PreviousPath<>'' then
       FDB.ExecSQL('DELETE FROM WatchedFiles WHERE WatchID=? AND PathKey=?', [ID,PathKey(PreviousPath)]);
     FDB.ExecSQL('DELETE FROM RetryFiles WHERE WatchID=? AND PathKey=?', [ID,PathKey(Source.Path)]);
@@ -266,14 +275,33 @@ begin
 end;
 
 procedure TLiveFolderCheck.Execute;
+var MetadataName: string;
 begin
   try
+    if FileExists(DeletionNativePath(TPath.Combine(FRoot,CalibreDatabaseName))) then MetadataName := CalibreMetadataName;
     Snapshot := ScanLiveFolder(FRoot,
       function(Path: string): Boolean
       begin
+        // calibre stores this cover beside the book, with its own metadata.opf.
+        if (MetadataName<>'') and SameText(ExtractFileName(Path), CalibreCoverName) and
+          ((CalibreBookID(Path)>0) or FileExists(DeletionNativePath(TPath.Combine(ExtractFilePath(Path), MetadataName)))) then
+          Exit(False);
         Result := IsLocalImportFormat(ExtractFileExt(Path).ToLowerInvariant);
       end,
-      function: Boolean begin Result := Terminated; end);
+      function: Boolean begin Result := Terminated; end, MetadataName,
+      function(Path: string): Boolean
+      var Name: string;
+      begin
+        Path := ExcludeTrailingPathDelimiter(Path);
+        Name := ExtractFileName(Path);
+        if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(False);
+        Result := (MetadataName='') or not SameText(Name,CalibreDataName) or
+          not IsCalibreBookFolder(FRoot,ExtractFileDir(Path));
+      end);
+    if Snapshot.Complete and (MetadataName<>'') then
+      for var I:=0 to High(Snapshot.Files) do
+        if (Snapshot.Files[I].MetadataRevision='') and (CalibreBookID(Snapshot.Files[I].Path)>0) then
+          Snapshot.Files[I].MetadataRevision := CalibreDatabaseRevision;
   except
     on E: Exception do
       if not Terminated then ErrorMessage := E.Message;
@@ -333,6 +361,28 @@ begin
   inherited;
 end;
 
+function TLiveFolderApply.RefreshCalibreCard(const Source, OpfFile: string; Key: TBookKey): Boolean;
+var Before, Updated: TBookRecord; Cycles: TBookSeries; CyclesChanged: Boolean;
+  Metadata: TFB2CatalogMetadata;
+begin
+  Result := ReadCompanionMetadata(Source,OpfFile,FWatch.Root,Metadata);
+  if not Result then Exit;
+  FCollection.GetBookRecord(Key,Before,True);
+  Updated := Before;
+  ApplyCompanionMetadata(Metadata,Updated);
+  CyclesChanged := (Before.Series<>Updated.Series) or (Before.SeqNumber<>Updated.SeqNumber);
+  if CyclesChanged then
+  begin
+    TSeriesHelper.Add(Cycles,0,Updated.Series,Updated.SeqNumber,True);
+    for var Cycle in FCollection.GetBookSeries(Key) do
+      if not Cycle.IsPrimary and not SameText(Cycle.SeriesTitle,Updated.Series) then
+        TSeriesHelper.Add(Cycles,Cycle.SeriesID,Cycle.SeriesTitle,Cycle.SeqNumber,False);
+  end;
+  Updated.PublisherSeriesKnown := False;
+  FCollection.SaveCatalogMetadata(Before,Updated,Cycles,CyclesChanged);
+  CollectionCommitted(FWatch.CollectionID);
+end;
+
 procedure TLiveFolderApply.WorkFunction;
 var
   Catalog: TSQLiteDatabase;
@@ -341,6 +391,7 @@ var
   Original, Existing: TBookRecord;
   SourceHandle: THandle;
   Attempts: Integer;
+  OpfFile, CalibreRoot: string;
 begin
   Info := FSystemData.GetCollectionInfo(FWatch.CollectionID);
   if not LiveFolderMatches(FWatch,Info) or not isLocalCollection(Info.CollectionType) or
@@ -369,21 +420,36 @@ begin
       Inc(Attempts);
       try
         try
+          OpfFile := '';
+          CalibreRoot := '';
+          if Change.Source.MetadataRevision<>'' then
+          begin
+            CalibreRoot := FWatch.Root;
+            if Change.Source.MetadataRevision<>CalibreDatabaseRevision then
+              OpfFile := TPath.Combine(ExtractFilePath(Change.Source.Path),CalibreMetadataName);
+          end;
           if not Change.AlreadyTracked and
             not FindBookAtPath(Catalog,Info,Change.Source.Path,False,Existing) then
           begin
             if Change.PreviousPath='' then
             begin
-              if ImportSource(Change.Source.Path)>0 then Inc(FChangedFiles);
+              if ImportSource(Change.Source.Path,OpfFile,CalibreRoot)>0 then Inc(FChangedFiles);
             end
             else if FindBookAtPath(Catalog,Info,Change.PreviousPath,True,Original) then
             begin
               FSystemData.RelinkLocalBookSource(Original,Change.Source.Path);
               CollectionCommitted(FWatch.CollectionID);
+              if (CalibreRoot<>'') and not IsArchiveExt(Change.Source.Path) then
+                RefreshCalibreCard(Change.Source.Path,OpfFile,Original.BookKey);
               Inc(FChangedFiles);
             end
             else
               Continue; // A manually removed entry is not automatically restored by a rename.
+          end
+          else if Change.MetadataChanged and not IsArchiveExt(Change.Source.Path) and
+            FindBookAtPath(Catalog,Info,Change.Source.Path,True,Existing) then
+          begin
+            if RefreshCalibreCard(Change.Source.Path,OpfFile,Existing.BookKey) then Inc(FChangedFiles);
           end;
           Store.SaveFile(FWatch.ID,Change.Source,Change.PreviousPath);
         except
@@ -490,6 +556,7 @@ begin
     (Length(A.Files)<>Length(B.Files)) then Exit(False);
   for var I := 0 to High(A.Files) do
     if (A.Files[I].Path<>B.Files[I].Path) or (A.Files[I].Revision<>B.Files[I].Revision) or
+      (A.Files[I].MetadataRevision<>B.Files[I].MetadataRevision) or
       (A.Files[I].Identity<>B.Files[I].Identity) or (A.Files[I].Ready<>B.Files[I].Ready) then Exit(False);
   Result := True;
 end;

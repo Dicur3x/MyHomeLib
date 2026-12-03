@@ -54,6 +54,11 @@ var Name, Prefix: string; Match: TMatch; Encoding: TEncoding;
 begin
   Offset:=0;
   if Length(Bytes)=0 then Exit(CP_UTF8);
+  if (Length(Bytes)>=2) and (Bytes[0]=$FF) and (Bytes[1]=$FE) then begin Offset:=2; Exit(1200); end;
+  if (Length(Bytes)>=2) and (Bytes[0]=$FE) and (Bytes[1]=$FF) then begin Offset:=2; Exit(1201); end;
+  while (Offset+3<=Length(Bytes)) and (Bytes[Offset]=$EF) and
+    (Bytes[Offset+1]=$BB) and (Bytes[Offset+2]=$BF) do Inc(Offset,3);
+  if Offset>0 then Exit(CP_UTF8);
   Name:=Trim(Charset);
   if Name='' then
   begin
@@ -63,17 +68,20 @@ begin
   end;
   if Name<>'' then
   begin
-    Encoding:=TEncoding.GetEncoding(Name);
-    try Exit(Encoding.CodePage); finally Encoding.Free; end;
+    Match:=TRegEx.Match(Name,'^(?:win(?:dows)?|cp)[-_]?(125[0-8])$',[roIgnoreCase]);
+    if Match.Success then Exit(StrToInt(Match.Groups[1].Value));
+    try
+      Encoding:=TEncoding.GetEncoding(Name);
+      try Exit(Encoding.CodePage); finally Encoding.Free; end;
+    except
+      on E: EEncodingError do
+      begin
+        // An unknown declaration does not make the file unreadable.
+      end;
+    end;
   end;
-  if (Length(Bytes)>=2) and (Bytes[0]=$FF) and (Bytes[1]=$FE) then begin Offset:=2; Exit(1200); end;
-  if (Length(Bytes)>=2) and (Bytes[0]=$FE) and (Bytes[1]=$FF) then begin Offset:=2; Exit(1201); end;
   if MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,PAnsiChar(@Bytes[0]),Length(Bytes),nil,0)>0 then
-  begin
-    while (Offset+3<=Length(Bytes)) and (Bytes[Offset]=$EF) and
-      (Bytes[Offset+1]=$BB) and (Bytes[Offset+2]=$BF) do Inc(Offset,3);
     Exit(CP_UTF8);
-  end;
   Result:=1251;
 end;
 

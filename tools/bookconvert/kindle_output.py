@@ -273,6 +273,8 @@ def publication_records(api, package):
             continue
         if identity is not None and value:
             records.append((identity, value.encode('utf-8')))
+    if keywords := api.epub_custom_metadata(metadata, api.EPUB_KEYWORDS).strip():
+        records.extend((105, value.strip().encode('utf-8')) for value in re.split(r'[;,]', keywords) if value.strip())
     return records
 
 

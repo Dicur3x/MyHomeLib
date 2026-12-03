@@ -34,7 +34,7 @@ FB2 = '''<?xml version="1.0" encoding="utf-8"?>
 <f:image l:href="#pixel"/><f:p>Text after the illustration.</f:p></f:section></f:body>
 <f:body name="notes"><f:section id="note"><f:p>Note body.</f:p></f:section></f:body>
 <f:binary id="pixel" content-type="image/png">{image}</f:binary></f:FictionBook>'''
-PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR6kAAAAASUVORK5CYII='
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
 
 
 def rich_epub(path):
@@ -100,14 +100,62 @@ class AdvancedOutputTest(unittest.TestCase):
                 conversion.convert_book(source, output, output_profile=profile,
                                         catalogue_metadata=True, **catalogue)
                 if profile == 'md':
-                    self.assertTrue(output.read_text('utf-8').startswith(
-                        '---\ntitle: "Export fixture"\nauthor: "Anna Fixture"\nlanguage: "ru"\n---\n'))
+                    front = output.read_text('utf-8').split('---\n', 2)[1]
+                    for line in ('title: "Export fixture"', 'author: "Anna Fixture"', 'language: "ru"', 'genres: ["sf"]'):
+                        self.assertIn(line, front.splitlines())
                     continue
                 with closing(conversion.EpubArchive(output)) as epub:
                     _, info, *_ = conversion.epub_reading_order(epub, set())
                     self.assertEqual(conversion.plain(conversion.first(info, 'title')), 'Export fixture')
                     self.assertEqual(conversion.read_epub_people(info)[0], ['Anna Fixture'])
                     self.assertEqual(conversion.plain(conversion.first(info, 'language')), 'ru')
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_catalogue_fields_fill_individual_gaps_in_epub_and_fb2(self):
+        source = self.work / 'rich-source.epub'
+        conversion.convert_book(self.source, source)
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        opf_path = 'OEBPS/package.opf'
+        package = conversion.xml(entries[opf_path])
+        metadata = conversion.first(package, 'metadata')
+        metadata.remove(next(node for node in metadata if node.get('property') == conversion.FB2_DESCRIPTION_METADATA))
+        metadata.append(conversion.element(conversion.DC, 'publisher', 'Source publisher'))
+        conversion.write_epub_series(metadata, [{'title': 'Source series'}])
+        with zipfile.ZipFile(source, 'w') as archive:
+            for name, data in entries.items():
+                archive.writestr(name, conversion.serialized(package) if name == opf_path else data)
+        original = source.read_bytes()
+        card = {'description': 'Catalogue description', 'publisher': 'Catalogue publisher', 'city': 'Catalogue city',
+                'year': '2024', 'isbn': '9781234567897', 'keywords': 'Catalogue keywords',
+                'translators': ['First translator', 'Second translator'],
+                'genres': [{'code': 'detective', 'name': 'Catalogue genre'}],
+                'series': [{'title': 'Source series', 'number': 4}, {'title': 'Other series', 'number': 8}],
+                'publisher_series': [{'title': 'Publisher series', 'number': 2}]}
+        filled = self.work / 'filled.epub'
+        conversion.convert_book(source, filled, catalogue_metadata=True, catalogue_data=card)
+        with closing(conversion.EpubArchive(filled)) as archive:
+            _, info, *_ = conversion.epub_reading_order(archive, set())
+            self.assertEqual(conversion.plain(conversion.first(info, 'publisher')), 'Source publisher')
+            self.assertEqual(conversion.plain(conversion.first(info, 'subject')), 'sf')
+            self.assertEqual(conversion.plain(conversion.first(info, 'description')), card['description'])
+            self.assertEqual(conversion.read_epub_people(info)[1], card['translators'])
+            self.assertEqual(conversion.read_epub_series(info)[0]['number'], '4')
+            self.assertEqual(len(conversion.read_epub_series(info)), 1)
+            self.assertEqual(conversion.read_epub_series(info, publisher=True)[0]['number'], '2')
+            self.assertEqual(list(conversion.epub_isbn_identifiers(info)), [card['isbn']])
+        fb2 = self.work / 'filled.fb2'
+        conversion.convert_book(source, fb2, catalogue_metadata=True, catalogue_data=card)
+        description = conversion.first(conversion.xml(fb2.read_bytes()), 'description')
+        title_info = conversion.first(description, 'title-info')
+        edition = conversion.first(description, 'publish-info')
+        self.assertEqual(conversion.plain(conversion.first(title_info, 'keywords')), card['keywords'])
+        self.assertEqual(conversion.plain(conversion.first(edition, 'city')), card['city'])
+        self.assertEqual(conversion.plain(conversion.first(edition, 'year')), card['year'])
+        self.assertEqual(conversion.fb2_series_values(edition), [{'title': 'Publisher series', 'number': '2'}])
+        rejected = self.work / 'disabled.epub'
+        conversion.convert_book(source, rejected, catalogue_data=card)
+        self.assertEqual(rejected.read_bytes(), original)
         self.assertEqual(source.read_bytes(), original)
 
     def test_new_epub_prioritizes_embedded_html_metadata_over_catalogue(self):
@@ -415,7 +463,7 @@ class AdvancedOutputTest(unittest.TestCase):
                         notices = conversion.damaged_content_warnings(result['warnings'])
                         fields = 'ISBN, жанры и темы, сведения о правах' if form == 'onix' else 'ISBN'
                         expected = (f'{conversion.KFX_METADATA_LOSS} {profile.upper()} — {fields}. '
-                                    'Чтобы сохранить эти сведения в файле, выберите AZW3 для переноса по USB или EPUB для отправки через Send to Kindle.')
+                                    'Чтобы сохранить эти сведения в файле, выберите EPUB для отправки через Send to Kindle.')
                         self.assertEqual(notices, [] if form == 'unlabelled' else [expected])
                 self.assertEqual(source.read_bytes(), original)
                 for node in nodes:

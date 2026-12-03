@@ -27,7 +27,7 @@ runtime_file = _runtime_names.runtime_file
 SUPPORTED = {'.mht', '.mhtml', '.wri', '.pdb', '.tcr', '.chm', '.lit', '.lrf', '.rb'}
 CHM_HTML_TOPICS = {'.htm', '.html', '.xhtml', '.shtml'}
 CHM_LINKED_IMAGES = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.gif', '.bmp',
-                     '.tif', '.tiff', '.webp', '.wmf', '.emf'}
+                     '.tif', '.tiff', '.webp', '.wmf', '.emf', '.ico'}
 CHM_INDEX_ANCHOR = re.compile(r'I_indexterm[0-9]+_d[0-9]+e[0-9]+').fullmatch
 CHM_LETTER_INDEX = re.compile(r'(?:index_)?[a-z]\.html?').fullmatch
 CHM_LETTER_INDEX_ANCHOR = re.compile(r'(?:idd[0-9]+e[0-9]+|ch[0-9]+index[0-9]+)').fullmatch
@@ -287,6 +287,15 @@ def chm_scoped_image_path(origin, reference, target):
     return posixpath.join(folder, target)
 
 
+def chm_legacy_image_name(name):
+    """Undo a single Western-code-page interpretation of a Cyrillic name."""
+    try:
+        restored = name.encode('cp1252').decode('cp1251')
+    except UnicodeError:
+        return ''
+    return restored if restored != name and len(re.findall(r'[а-яё]', restored, re.I)) >= 2 else ''
+
+
 def chm_transparent_gif_pixel(data):
     """Recognize a complete single-pixel transparent GIF without an image decoder."""
     if len(data) < 39 or not data.startswith(b'GIF89a\x01\x00\x01\x00') or not data[10] & 0x80:
@@ -372,17 +381,17 @@ def read_chm_package(book, read_html, decode, temporary):
     class UnreadableMember(Exception):
         pass
 
-    def run(args, limit, optional=False, member=False, directory=False):
+    def run(args, limit, optional=False, member=False, directory=False, timeout=40):
         nonlocal damaged_archive
         # The enclosing native job limits CPU time/memory and kills child tools
         # on cancellation. Neither executable content nor an HTML engine runs.
         with __import__('tempfile').TemporaryFile() as out:
             try:
                 p = subprocess.run([str(tool), '-sccUTF-8', *args], stdout=out, stderr=subprocess.PIPE,
-                                   timeout=40, creationflags=0x08000000)
+                                   timeout=timeout, creationflags=0x08000000)
             except subprocess.TimeoutExpired:
                 if optional: return None
-                book.fail('Чтение CHM превысило 40 секунд.')
+                book.fail(f'Чтение CHM превысило {timeout} секунд.')
             if out.tell() > limit: book.fail('Содержимое CHM превышает предел конвертации.')
             if p.returncode:
                 if optional: return None
@@ -426,7 +435,7 @@ def read_chm_package(book, read_html, decode, temporary):
         listing_path = temporary / 'members.txt'
         listing_path.write_text('\n'.join(path for path, _ in safe_names.values()), encoding='utf-8')
         result = run(['x', '-y', '-spd', '-scsUTF-8', '-bso0', '-bsp0', f'-o{extracted}',
-                      f'-i@{listing_path}', '--', str(book.source)], 1024, optional=True)
+                      f'-i@{listing_path}', '--', str(book.source)], 1024, optional=True, timeout=120)
         if result is None: safe_names.clear()
     else:
         safe_names.clear()
@@ -492,6 +501,8 @@ def read_chm_package(book, read_html, decode, temporary):
     letter_indexes = {path for path in prefixes if CHM_LETTER_INDEX(posixpath.basename(path))}
     original_image, original_body = book.local_image, book.body; title = book.title
     image_sources = {}
+    image_names = Counter(posixpath.basename(key) for key in entries
+                          if posixpath.splitext(key)[1] in CHM_LINKED_IMAGES)
     sidebar_pixels = {}
     missing_layout_images = Counter()
     chapter_starts = {}
@@ -557,6 +568,20 @@ def read_chm_package(book, read_html, decode, temporary):
             scoped = chm_scoped_image_path(path, parts.path, target)
             if scoped and scoped.casefold() in entries:
                 target, key = scoped, scoped.casefold()
+        if key not in entries:
+            folder, name = posixpath.split(target)
+            restored = chm_legacy_image_name(name)
+            if restored:
+                candidate = posixpath.join(folder, restored)
+                if candidate.casefold() in entries:
+                    target, key = candidate, candidate.casefold()
+            elif (parts.path.startswith('/') and not parts.query and not parts.fragment and
+                  image_names[name.casefold()] == 1):
+                # Some help compilers retain a web-root path after storing
+                # the asset next to its topic. Do not select among duplicates.
+                candidate = posixpath.join(posixpath.dirname(path), name)
+                if candidate.casefold() in entries:
+                    target, key = candidate, candidate.casefold()
         if sidebar and key not in entries and href == '_.gif' and numbered_topic(path.casefold()):
             # Books24x7 sidebar rules omit the images/ directory used by
             # the same bundle's table of contents.

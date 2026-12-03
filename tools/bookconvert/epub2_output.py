@@ -1,6 +1,7 @@
 """Write an EPUB 2 package from compatible reflowable EPUB content."""
 
 import posixpath
+import json
 import re
 from urllib.parse import quote
 
@@ -293,11 +294,14 @@ def legacy_metadata(api, metadata, cover_id, warnings):
     series = list(api.standard_epub_series(metadata))
     mapped_series, mapped_fields = None, set()
     has_legacy_series = any(node.get('name') in {'calibre:series', 'calibre:series_index'} for node in metadata)
-    if len(series) == 1 and not has_legacy_series:
+    if len(series) >= 1 and not has_legacy_series:
         entry, number = series[0]
         if not entry.get('refines'):
             mapped_series = entry
             metadata.append(api.element(api.OP, 'meta', name='calibre:series', content=api.plain(entry)))
+            if len(series) > 1 and not api.epub_custom_metadata(metadata, api.EPUB_SERIES):
+                api.add_epub_custom_metadata(metadata, api.EPUB_SERIES,
+                                             json.dumps(api.read_epub_series(metadata), ensure_ascii=False))
             mapped_fields.add('collection-type')
             if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', number):
                 metadata.append(api.element(api.OP, 'meta', name='calibre:series_index', content=number))

@@ -84,6 +84,7 @@ WORD_LEGEND_STYLE = 'homelibre-word-legend'
 EPUB_XHTML_TYPES = {'application/xhtml+xml', 'application/x-ibooks-html'}
 EPUB_MISLABELED_XHTML_TYPES = {'image/xhtml', 'image/xhtml+xml'}
 EPUB_NAMESPACE_REPAIR = 'Исправлены объявления пространств имён в EPUB.'
+EPUB_METADATA_ENCODING_REPAIR = 'Восстановлены знаки пунктуации в описании EPUB.'
 EPUB_TRAILING_MARKUP_REPAIR = 'Фрагмент после закрывающего тега XHTML возвращён в конец главы EPUB.'
 EPUB_CLOSING_TAG_REPAIR = 'Исправлены закрывающие теги XHTML в главах EPUB; оформление отдельных фрагментов может отличаться.'
 EPUB_TRUNCATED_CHAPTER = 'В главе EPUB не сохранились закрывающие теги'
@@ -139,29 +140,66 @@ def _jpeg_recovery():
 
 
 _JPEG_RESERVED_MARKER = re.compile(rb'\xff[\x02-\xbf]')
+_PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+_PNG_END = b'\0\0\0\0IEND\xae\x42\x60\x82'
+_PNG_PRIVATE_ANCILLARY = re.compile(rb'[a-z]{2}[A-Z][a-z]')
 
 
-def check_embedded_raster(data):
-    """Check known raster containers before copying the original bytes."""
-    if data.startswith(b'\x89PNG\r\n\x1a\n'):
-        import struct
-        import zlib
-        raw = memoryview(data)
-        offset = 8
-        has_pixels = False
-        while offset + 12 <= len(raw):
-            length, kind = struct.unpack_from('>I4s', raw, offset)
-            end = offset + 8 + length
-            if end + 4 > len(raw):
-                break
-            if zlib.crc32(raw[offset + 4:end]) != struct.unpack_from('>I', raw, end)[0]:
+def checked_png(data, warnings=None):
+    import struct
+    import zlib
+    raw = memoryview(data)
+    offset = 8
+    has_pixels = False
+    has_end = False
+    keep_from = 0
+    segments = []
+    while offset + 12 <= len(raw):
+        length, kind = struct.unpack_from('>I4s', raw, offset)
+        end = offset + 8 + length
+        if end + 4 > len(raw):
+            break
+        if zlib.crc32(raw[offset + 4:end]) != struct.unpack_from('>I', raw, end)[0]:
+            if warnings is None or not _PNG_PRIVATE_ANCILLARY.fullmatch(kind):
                 raise UnreadableImage('Не совпадает контрольная сумма блока PNG.')
-            if kind == b'IDAT':
-                has_pixels = True
-            if kind == b'IEND' and not length and has_pixels:
-                return
-            offset = end + 4
-        raise UnreadableImage('Изображение PNG не содержит всех необходимых данных.')
+            # Private ancillary chunks marked safe to copy do not carry the
+            # standard pixel data, palette, transparency or color profile.
+            segments.append(raw[keep_from:offset])
+            keep_from = end + 4
+        if kind == b'IDAT':
+            has_pixels = True
+        if kind == b'IEND' and not length and has_pixels:
+            has_end = True
+            break
+        offset = end + 4
+    # IEND has no payload and its checksum is fixed. Require its entire
+    # header and verify every earlier chunk before filling the missing bytes.
+    tail = b''
+    if not has_end:
+        if (warnings is None or not has_pixels or data[8:16] != b'\0\0\0\rIHDR' or
+                not 8 <= len(data) - offset < len(_PNG_END) or not _PNG_END.startswith(data[offset:])):
+            raise UnreadableImage('Изображение PNG не содержит всех необходимых данных.')
+        tail = _PNG_END[len(data) - offset:]
+        warnings.add('Восстановлен завершающий блок PNG с целыми данными изображения.')
+    if segments:
+        warnings.add('Удалены повреждённые частные метаданные PNG. Данные изображения сохранены.')
+        return b''.join([*segments, raw[keep_from:], tail])
+    return data + tail if tail else data
+
+
+def recover_png(data, warnings):
+    if not data.startswith(_PNG_SIGNATURE):
+        return data
+    try:
+        return checked_png(data, warnings)
+    except UnreadableImage:
+        return data
+
+
+def check_embedded_raster(data, warnings=None):
+    """Check known raster containers and optionally repair PNG structure."""
+    if data.startswith(_PNG_SIGNATURE):
+        return checked_png(data, warnings)
     if data.startswith(b'\xff\xd8\xff'):
         scan = data.find(b'\xff\xda')
         end = data.rfind(b'\xff\xd9')
@@ -187,10 +225,11 @@ def check_embedded_raster(data):
                     offset += size + 1
                 offset += 1
                 if marker == 0x2c:
-                    return
+                    return data
         except IndexError:
             pass
         raise UnreadableImage('Изображение GIF не содержит полного первого кадра.')
+    return data
 
 
 def recover_book_jpeg(data, warnings, label='', check=None):
@@ -464,15 +503,16 @@ def damaged_content_warnings(warnings):
         'Описание FB3 недоступно',
         'Оглавление EPUB повреждено', 'Не перенесены переходы оглавления EPUB', MOBI_NAVIGATION_LOSS,
         MOBI_NAVIGATION_LABEL_DAMAGE, MOBI_METADATA_LOSS, MOBI_METADATA_TEXT_DAMAGE,
-        EPUB_TRUNCATED_CHAPTER, EPUB_DANGLING_START, EPUB_MISSING_BODY,
+        EPUB_TRUNCATED_CHAPTER, EPUB_DANGLING_START, EPUB_MISSING_BODY, EPUB_METADATA_ENCODING_REPAIR,
         'Не перенесены повторные разделы EPUB', 'Страницы DjVu с повреждённым текстовым слоем',
-        'Восстановлена часть страниц DjVu:',
+        'Восстановлена часть страниц DjVu:', 'Структура PDF восстановлена',
         'В архиве EPUB отсутствуют файлы из порядка чтения',
         'В копии закрыты недостающие теги FB2', 'В исходном FB2 отсутствуют', 'В исходной FB2 отсутствуют цели ссылок',
+        'В исходной FB2 несколько целей у ссылок',
         'В исходном EPUB отсутствуют данные обложки',
         'Страница обложки EPUB перенесена в книгу без отдельной обложки FB2',
         'У некоторых ссылок Kindle отсутствует адрес', KFX_METADATA_LOSS, 'В EPUB отсутствуют некоторые встроенные шрифты',
-        'Не перенесены встроенные шрифты Kindle',
+        'Не перенесены встроенные шрифты Kindle', 'Повреждена таблица записей MOBI',
         'Некоторые иллюстрации отсутствуют в исходных файлах', 'Нечитаемые символы HTML', 'Нечитаемые символы исходника',
         'У некоторых ссылок CHM недоступна цель', 'Нечитаемые символы RTF',
         'Не найдена цель ссылки CHM', 'Не найдены остальные цели ссылок CHM',
@@ -534,6 +574,27 @@ def damaged_content_warnings(warnings):
     pictures = [(int(match[1]), message) for message in warnings
                 if (match := re.match(r'Изображение (\d+) недоступно\.', message))]
     return selected + [message for _, message in sorted(pictures)]
+
+
+def source_damage_warnings(warnings):
+    prefixes = ('В исходнике не удалось прочитать', 'Изображения страниц исходника не читаются',
+                'Повреждённая обложка', 'Повреждённая иллюстрация', 'Частично восстановлено изображение JPEG',
+                'Повреждена таблица записей MOBI',
+                'Не удалось прочитать обложку EPUB', 'В исходном EPUB отсутствуют данные обложки',
+                'В исходном FB2 отсутствуют', 'В исходной FB2 отсутствуют цели ссылок',
+                'В исходной FB2 несколько целей у ссылок',
+                'В копии закрыты недостающие теги FB2', 'Архив EPUB повреждён', 'Архив комикса повреждён',
+                'Архив CHM повреждён', 'В архиве EPUB отсутствуют файлы из порядка чтения',
+                'Таблица стилей EPUB недоступна', 'Ресурс оформления EPUB не перенесён',
+                'Не удалось прочитать приложение к комиксу',
+                EPUB_TRUNCATED_CHAPTER, EPUB_DANGLING_START, EPUB_MISSING_BODY,
+                'Исправлена повреждённая разметка главы EPUB', 'Некоторые иллюстрации отсутствуют в исходных файлах',
+                'Страницы DjVu с повреждённым текстовым слоем', 'Восстановлена часть страниц DjVu:',
+                'Структура PDF восстановлена',
+                'Не удалось прочитать текстовый слой страниц', 'Нечитаемые символы',
+                'После окончания RTF обнаружены данные, которые не удалось прочитать')
+    return [warning for warning in warnings if warning.startswith(prefixes) or
+            re.match(r'(?:Изображение [0-9]+ недоступно\.|Страница [0-9]+: нечитаемые символы)', warning)]
 
 
 def optional_component_id(component, tools_root=None):
@@ -1965,6 +2026,7 @@ def append_fb2_person(title_info, role, name, fields):
     else:
         person.append(element(FB, 'nickname', name))
     title_info.append(person)
+    return person
 
 
 def catalogue_field(catalog, field):
@@ -1973,40 +2035,147 @@ def catalogue_field(catalog, field):
     return '' if value.casefold() in placeholders.get(field, ()) else value
 
 
-def fill_fb2_catalog_fields(title_info, catalog):
-    """Use catalogue values only for missing bibliographic fields."""
-    if title_info is None or not catalog:
+def export_catalogue(options):
+    if not options or not options.get('catalogue_metadata') or options.get('reading'):
+        return None
+    return dict(options, **(options.get('catalogue_data') or {}))
+
+
+def conversion_fallback(options):
+    # Older callers pass a three-field fallback directly. Only the opt-in
+    # enables the additional catalogue fields.
+    return export_catalogue(options) or {field: (options or {}).get(field) for field in ('title', 'author', 'language')}
+
+
+EPUB_CITY = 'homelibre:publication-city'
+EPUB_KEYWORDS = 'homelibre:keywords'
+EPUB_SERIES = 'homelibre:series'
+EPUB_PUBLISHER_SERIES = 'homelibre:publisher-series'
+FB2_CUSTOM_GENRE = 'HomeLibre.genre'
+FB2_TITLE_ORDER = ('genre', 'author', 'book-title', 'annotation', 'keywords', 'date', 'coverpage',
+                   'lang', 'src-lang', 'translator', 'sequence')
+FB2_EDITION_ORDER = ('book-name', 'publisher', 'city', 'year', 'isbn', 'sequence')
+
+
+def fb2_insert(parent, node, order):
+    index = order.index(tag(node))
+    later = order[index + 1:]
+    parent.insert(next((i for i, item in enumerate(parent) if tag(item) in later), len(parent)), node)
+
+
+def catalogue_authors(catalog):
+    if catalog.get('authors'):
+        return [person for person in catalog['authors'] if catalogue_field({'author': person['name']}, 'author')]
+    return [{'name': name}] if (name := catalogue_field(catalog, 'author')) else []
+
+
+def catalogue_series(catalog, field):
+    return [entry for entry in catalog.get(field, ()) if entry['title'].strip()]
+
+
+def publication_date(node):
+    event = node.get('{' + OP + '}event', node.get('event', '')).casefold()
+    return event in {'', 'publication'} and bool(plain(node))
+
+
+def fill_fb2_catalog_fields(description, catalog):
+    """Fill missing bibliographic fields while retaining source markup and values."""
+    if description is None or not catalog or (info := first(description, 'title-info')) is None:
         return False
     changed = False
 
-    def set_missing(name, value, before, unknown=()):
+    def fill_node(parent, name, value, order, ignored=()):
         nonlocal changed
-        existing = first(title_info, name)
+        if value is None or value == '':
+            return
+        existing = first(parent, name)
+        if plain(existing).casefold() not in ('', *ignored):
+            return
+        node = value if isinstance(value, ET.Element) else element(FB, name, value)
         if existing is not None:
-            if plain(existing).casefold() in ('', *unknown):
-                existing.text = value
-                changed = True
-        else:
-            index = next((i for i, item in enumerate(title_info) if tag(item) in before), len(title_info))
-            title_info.insert(index, element(FB, name, value))
-            changed = True
+            parent.remove(existing)
+        fb2_insert(parent, node, order)
+        changed = True
 
-    if title := catalogue_field(catalog, 'title'):
-        set_missing('book-title', title, {'annotation', 'keywords', 'date', 'coverpage', 'lang', 'src-lang', 'translator', 'sequence'})
-    if language := catalogue_field(catalog, 'language'):
-        set_missing('lang', language, {'src-lang', 'translator', 'sequence'}, ('und',))
-    if author := catalogue_field(catalog, 'author'):
-        people = children(title_info, 'author')
-        if not any(catalogue_field({'author': plain(field)}, 'author') for person in people
-                   for field in person if tag(field) in {'first-name', 'middle-name', 'last-name', 'nickname'}):
-            index = next((i for i, item in enumerate(title_info) if tag(item) != 'genre'), len(title_info))
-            for person in people:
-                title_info.remove(person)
-            person = element(FB, 'author')
-            person.append(element(FB, 'nickname', author))
-            title_info.insert(index, person)
+    def fill_people(role, people):
+        nonlocal changed
+        existing = children(info, role)
+        if not people or any(catalogue_field({'author': plain(field)}, 'author') for person in existing
+                             for field in person if tag(field) in NAME_PARTS):
+            return
+        for person in existing:
+            info.remove(person)
+        for person in people:
+            holder = element(FB, 'people')
+            fb2_insert(info, append_fb2_person(holder, role, person['name'], person), FB2_TITLE_ORDER)
+        changed = True
+
+    def fill_series(parent, field, order):
+        nonlocal changed
+        series = catalogue_series(catalog, field)
+        if not series:
+            return
+        existing = [node for node in children(parent, 'sequence') if node.get('name', '').strip()]
+        if existing:
+            numbers = {item['title'].strip().casefold(): item.get('number') for item in series
+                       if re.fullmatch(r'[+-]?[0-9]+', str(item.get('number', '')))}
+            for node in existing:
+                if not node.get('number', '').strip() and (number := numbers.get(node.get('name').strip().casefold())):
+                    node.set('number', str(number))
+                    changed = True
+            return
+        for item in series:
+            node = element(FB, 'sequence', name=item['title'].strip())
+            number = str(item.get('number', ''))
+            if re.fullmatch(r'[+-]?[0-9]+', number):
+                node.set('number', number)
+            fb2_insert(parent, node, order)
+        changed = True
+
+    fill_people('author', catalogue_authors(catalog))
+    fill_people('translator', [{'name': name.strip()} for name in catalog.get('translators', ()) if name.strip()])
+    fill_node(info, 'book-title', catalogue_field(catalog, 'title'), FB2_TITLE_ORDER)
+    fill_node(info, 'lang', catalogue_field(catalog, 'language'), FB2_TITLE_ORDER, ('und',))
+    fill_node(info, 'keywords', catalogue_field(catalog, 'keywords'), FB2_TITLE_ORDER)
+    if annotation := catalogue_field(catalog, 'description'):
+        node = element(FB, 'annotation')
+        for line in annotation.splitlines():
+            if line.strip():
+                node.append(element(FB, 'p', line))
+        fill_node(info, 'annotation', node, FB2_TITLE_ORDER)
+    genres = catalog.get('genres', ())
+    existing = children(info, 'genre')
+    if genres and not (any(plain(node) not in ('', 'unrecognised') for node in existing) or
+                       any(node.get('info-type') == FB2_CUSTOM_GENRE and plain(node)
+                           for node in children(description, 'custom-info'))):
+        codes = dict.fromkeys(genre['code'] for genre in genres if genre['code'] not in ('', 'unrecognised'))
+        names = dict.fromkeys(genre['name'] for genre in genres if genre['name'].strip() and
+                              genre['code'] in ('', 'unrecognised'))
+        if codes or names:
+            for node in existing:
+                info.remove(node)
+            for code in codes or ('unrecognised',):
+                fb2_insert(info, element(FB, 'genre', code), FB2_TITLE_ORDER)
+            for name in names:
+                description.append(element(FB, 'custom-info', name, **{'info-type': FB2_CUSTOM_GENRE}))
             changed = True
+    fill_series(info, 'series', FB2_TITLE_ORDER)
+
+    edition = first(description, 'publish-info')
+    if edition is None:
+        edition = element(FB, 'publish-info')
+    for field in ('publisher', 'city', 'year', 'isbn'):
+        value = catalogue_field(catalog, field)
+        if field != 'year' or re.fullmatch(r'[0-9]{4}', value):
+            fill_node(edition, field, value, FB2_EDITION_ORDER)
+    fill_series(edition, 'publisher_series', FB2_EDITION_ORDER)
+    if len(edition) and edition not in description:
+        index = next((i for i, node in enumerate(description) if tag(node) in ('custom-info', 'output')), len(description))
+        description.insert(index, edition)
     return changed
+
+
+NAME_PARTS = {'first-name', 'middle-name', 'last-name', 'nickname'}
 
 
 def epub_person_roles(metadata):
@@ -2037,30 +2206,130 @@ def read_epub_people(metadata):
     return authors, translators
 
 
-def fill_epub_catalog_fields(metadata, catalog):
+def epub_meta_id(metadata, name):
+    occupied = {node.get('id') for node in metadata}
+    index = 1
+    while f'{name}-{index}' in occupied:
+        index += 1
+    return f'{name}-{index}'
+
+
+def write_epub_translators(metadata, names, epub3=True):
+    for name in filter(None, names):
+        if epub3:
+            identity = epub_meta_id(metadata, 'translator')
+            metadata.append(element(DC, 'contributor', name, id=identity))
+            metadata.append(element(OP, 'meta', 'trl', property='role', refines='#' + identity, scheme='marc:relators'))
+        else:
+            metadata.append(element(DC, 'contributor', name, **{'{' + OP + '}role': 'trl'}))
+
+
+def write_epub_series(metadata, series):
+    for item in series:
+        reference = epub_meta_id(metadata, 'series')
+        metadata.append(element(OP, 'meta', item['title'], property='belongs-to-collection', id=reference))
+        metadata.append(element(OP, 'meta', 'series', refines='#' + reference, property='collection-type'))
+        if item.get('number'):
+            metadata.append(element(OP, 'meta', str(item['number']), refines='#' + reference, property='group-position'))
+
+
+def add_epub_custom_metadata(metadata, key, value):
+    metadata.append(element(OP, 'meta', name=key, content=value))
+
+
+def fill_epub_catalog_fields(metadata, catalog, version='3.0'):
     if metadata is None or not catalog:
         return False
-    authors = [node for node, roles in epub_person_roles(metadata) if 'aut' in roles]
+    epub3 = version.startswith('3')
+    people = list(epub_person_roles(metadata))
     changed = False
-    for field, name, nodes in (('title', 'title', children(metadata, 'title')),
-                               ('author', 'creator', authors),
-                               ('language', 'language', children(metadata, 'language'))):
-        value = catalogue_field(catalog, field)
-        if not value or any(catalogue_field({field: plain(node)}, field) for node in nodes):
-            continue
-        if nodes:
-            nodes[0].text = value
-        else:
-            metadata.append(element(DC, name, value))
+
+    def fill_value(field, name, nodes):
+        nonlocal changed
+        if (value := catalogue_field(catalog, field)) and not any(catalogue_field({field: plain(node)}, field) for node in nodes):
+            if nodes:
+                nodes[0].text = value
+            else:
+                metadata.append(element(DC, name, value))
+            changed = True
+
+    for field, name in (('title', 'title'), ('language', 'language'), ('description', 'description'),
+                        ('publisher', 'publisher')):
+        fill_value(field, name, children(metadata, name))
+    if re.fullmatch(r'[0-9]{4}', catalogue_field(catalog, 'year')) and not any(
+            publication_date(node) for node in children(metadata, 'date')):
+        value = catalogue_field(catalog, 'year')
+        attributes = {} if epub3 else {'{' + OP + '}event': 'publication'}
+        metadata.append(element(DC, 'date', value, **attributes))
         changed = True
+    if (isbn := catalogue_field(catalog, 'isbn')) and not any(epub_isbn_identifiers(metadata)):
+        value = isbn.strip()
+        metadata.append(element(DC, 'identifier', value if value.casefold().startswith('urn:isbn:') else 'urn:isbn:' + value))
+        changed = True
+    authors = [node for node, roles in people if 'aut' in roles]
+    if (names := catalogue_authors(catalog)) and not any(catalogue_field({'author': plain(node)}, 'author') for node in authors):
+        if authors:
+            authors[0].text = names[0]['name']
+            names = names[1:]
+        for person in names:
+            metadata.append(element(DC, 'creator', person['name']))
+        changed = True
+    if (translators := catalog.get('translators')) and not any(plain(node) and 'trl' in roles for node, roles in people):
+        write_epub_translators(metadata, translators, epub3)
+        changed = True
+    if not any(plain(node) for node in children(metadata, 'subject')):
+        genres = dict.fromkeys((genre['name'] or genre['code']).strip() for genre in catalog.get('genres', ()))
+        for genre in filter(None, genres):
+            metadata.append(element(DC, 'subject', genre))
+            changed = True
+    for field, key in (('city', EPUB_CITY), ('keywords', EPUB_KEYWORDS)):
+        if (value := catalogue_field(catalog, field)) and not epub_custom_metadata(metadata, key).strip():
+            add_epub_custom_metadata(metadata, key, value)
+            changed = True
+    for field in ('series', 'publisher_series'):
+        if series := catalogue_series(catalog, field):
+            changed |= fill_epub_series(metadata, series, epub3, publisher=field == 'publisher_series')
     return changed
 
 
-def write_epub_translators(metadata, names):
-    for index, name in enumerate(filter(None, names), 1):
-        identity = f'translator-{index}'
-        metadata.append(element(DC, 'contributor', name, id=identity))
-        metadata.append(element(OP, 'meta', 'trl', property='role', refines='#' + identity, scheme='marc:relators'))
+def fill_epub_series(metadata, series, epub3, publisher):
+    key = EPUB_PUBLISHER_SERIES if publisher else EPUB_SERIES
+    if existing := read_epub_series(metadata, publisher):
+        numbers = {item['title'].strip().casefold(): item.get('number') for item in series}
+        by_name = {}
+        for item in existing:
+            if not item['number'] and (number := numbers.get(item['title'].casefold())):
+                item['number'] = str(number)
+                by_name[item['title'].casefold()] = str(number)
+        if not by_name:
+            return False
+        for node in children(metadata, 'meta'):
+            if epub_custom_metadata_value(node, key):
+                set_epub_custom_metadata_value(node, key, json.dumps(existing, ensure_ascii=False))
+                break
+        if not publisher:
+            for node, number in standard_epub_series(metadata):
+                matched = by_name.get(plain(node).casefold())
+                if not number and matched and node.get('id'):
+                    reference = '#' + node.get('id')
+                    old = next((meta for meta in metadata if meta.get('property') == 'group-position' and
+                                meta.get('refines') == reference), None)
+                    if old is not None:
+                        old.text = matched
+                    else:
+                        metadata.append(element(OP, 'meta', matched, refines=reference, property='group-position'))
+            legacy = epub_custom_metadata(metadata, 'calibre:series').strip().casefold()
+            if legacy in by_name and not epub_custom_metadata(metadata, 'calibre:series_index').strip():
+                add_epub_custom_metadata(metadata, 'calibre:series_index', by_name[legacy])
+        return True
+    add_epub_custom_metadata(metadata, key, json.dumps(series, ensure_ascii=False))
+    if not publisher:
+        if epub3:
+            write_epub_series(metadata, series)
+        add_epub_custom_metadata(metadata, 'calibre:series', series[0]['title'])
+        if number := series[0].get('number'):
+            add_epub_custom_metadata(metadata, 'calibre:series_index', str(number))
+    return True
 
 
 def standard_epub_series(metadata):
@@ -2077,20 +2346,59 @@ def standard_epub_series(metadata):
             yield entry, fields.get('group-position', '')
 
 
+def read_epub_series(metadata, publisher=False):
+    key = EPUB_PUBLISHER_SERIES if publisher else EPUB_SERIES
+    try:
+        values = json.loads(epub_custom_metadata(metadata, key) or '[]')
+        stored = [dict(title=item['title'].strip(), number=str(item.get('number', '')))
+                  for item in values if isinstance(item, dict) and isinstance(item.get('title'), str)
+                  and item['title'].strip()] if isinstance(values, list) else []
+    except ValueError:
+        stored = []
+    if publisher:
+        return stored
+    standard = [dict(title=plain(node), number=number, nested=bool(node.get('refines')))
+                for node, number in standard_epub_series(metadata)]
+    if standard:
+        return standard
+    if stored:
+        return stored
+    if name := epub_custom_metadata(metadata, 'calibre:series').strip():
+        return [dict(title=name, number=epub_custom_metadata(metadata, 'calibre:series_index').strip())]
+    return []
+
+
+def epub_catalogue_fields(metadata):
+    def value(name):
+        return next((plain(node) for node in children(metadata, name) if plain(node)), '')
+
+    authors, translators = read_epub_people(metadata)
+    date = next((plain(node) for node in children(metadata, 'date') if publication_date(node)), '')
+    return dict(title=value('title'), language=value('language'), description=value('description'),
+                authors=[{'name': name} for name in authors], translators=translators,
+                genres=[{'name': plain(node), 'code': ''} for node in children(metadata, 'subject') if plain(node)],
+                keywords=epub_custom_metadata(metadata, EPUB_KEYWORDS).strip(),
+                publisher=value('publisher'), city=epub_custom_metadata(metadata, EPUB_CITY).strip(),
+                year=date[:4] if re.fullmatch(r'[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2}(?:T.+)?)?)?', date) else '',
+                isbn=next(epub_isbn_identifiers(metadata), ''), series=read_epub_series(metadata),
+                publisher_series=read_epub_series(metadata, publisher=True))
+
+
+def fb2_series_values(parent):
+    return [dict(title=node.get('name').strip(), number=node.get('number', '').strip())
+            for node in children(parent, 'sequence') if node.get('name', '').strip()]
+
+
 # EPUB collections can have composite positions such as 2.4. FB2 sequence numbers are integers.
-def append_epub_series_to_fb2(metadata, title_info, warnings):
-    series = [(plain(entry), number, bool(entry.get('refines')))
-              for entry, number in standard_epub_series(metadata)]
-    if not series and (name := epub_custom_metadata(metadata, 'calibre:series').strip()):
-        number = epub_custom_metadata(metadata, 'calibre:series_index').strip()
-        series.append((name, re.sub(r'(?<=\d)\.0+$', '', number), False))
-    for name, number, nested in series:
-        sequence = element(FB, 'sequence', name=name)
+def append_epub_series_to_fb2(metadata, info, warnings, publisher=False):
+    for item in read_epub_series(metadata, publisher):
+        sequence = element(FB, 'sequence', name=item['title'])
+        number = re.sub(r'(?<=\d)\.0+$', '', item['number'])
         if re.fullmatch(r'[+-]?[0-9]+', number):
             sequence.set('number', number)
-        if nested or number and 'number' not in sequence.attrib:
+        if item.get('nested') or number and 'number' not in sequence.attrib:
             warnings.add('В FB2 перенесено название серии. Составной номер или вложенность сохранены в исходных сведениях EPUB.')
-        title_info.append(sequence)
+        info.append(sequence)
 
 
 def write_epub_publication_metadata(metadata, description, title_info):
@@ -2102,18 +2410,17 @@ def write_epub_publication_metadata(metadata, description, title_info):
         text = '\n'.join(value for paragraph in annotation if (value := plain(paragraph))) or plain(annotation)
         if text:
             metadata.append(element(DC, 'description', text))
-    for genre in children(title_info, 'genre'):
-        if value := plain(genre):
-            metadata.append(element(DC, 'subject', value))
-    for index, sequence in enumerate(children(title_info, 'sequence'), 1):
-        if not (name := sequence.get('name', '').strip()):
-            continue
-        reference = f'series-{index}'
-        metadata.append(element(OP, 'meta', name, property='belongs-to-collection', id=reference))
-        metadata.append(element(OP, 'meta', 'series', refines='#' + reference, property='collection-type'))
-        number = sequence.get('number', '').strip().lstrip('+')
-        if re.fullmatch(r'[0-9]{1,10}', number) and int(number) <= 4294967295:
-            metadata.append(element(OP, 'meta', number, refines='#' + reference, property='group-position'))
+    if keywords := plain(first(title_info, 'keywords')):
+        add_epub_custom_metadata(metadata, EPUB_KEYWORDS, keywords)
+    custom_genres = [plain(node) for node in children(description, 'custom-info')
+                     if node.get('info-type') == FB2_CUSTOM_GENRE and plain(node)]
+    genres = [plain(node) for node in children(title_info, 'genre') if plain(node) not in ('', 'unrecognised')]
+    for genre in dict.fromkeys(genres + custom_genres):
+        metadata.append(element(DC, 'subject', genre))
+    series = fb2_series_values(title_info)
+    write_epub_series(metadata, series)
+    if len(series) > 1:
+        add_epub_custom_metadata(metadata, EPUB_SERIES, json.dumps(series, ensure_ascii=False))
     publication = first(description, 'publish-info')
     if publication is None:
         return
@@ -2121,9 +2428,12 @@ def write_epub_publication_metadata(metadata, description, title_info):
         if value := plain(first(publication, source_name)):
             if target_name != 'date' or re.fullmatch(r'[0-9]{4}', value):
                 metadata.append(element(DC, target_name, value))
-    isbn = plain(first(publication, 'isbn'))
-    if re.fullmatch(r'(?:[0-9]{9}[0-9Xx]|[0-9]{13})', re.sub(r'[\s-]+', '', isbn)):
-        metadata.append(element(DC, 'identifier', 'urn:isbn:' + isbn))
+    if city := plain(first(publication, 'city')):
+        add_epub_custom_metadata(metadata, EPUB_CITY, city)
+    if series := fb2_series_values(publication):
+        add_epub_custom_metadata(metadata, EPUB_PUBLISHER_SERIES, json.dumps(series, ensure_ascii=False))
+    if isbn := plain(first(publication, 'isbn')):
+        metadata.append(element(DC, 'identifier', isbn if isbn.casefold().startswith('urn:isbn:') else 'urn:isbn:' + isbn))
 
 
 def epub_isbn_identifiers(metadata):
@@ -2141,7 +2451,7 @@ def epub_isbn_identifiers(metadata):
             yield value
 
 
-def read_epub_publication_metadata(metadata, description, edition=None):
+def read_epub_publication_metadata(metadata, description, edition=None, warnings=None):
     """Populate fields that FB2 readers can use; retain the full EPUB metadata too."""
     publisher = next((plain(n) for n in children(metadata, 'publisher') if plain(n)), '')
     year = ''
@@ -2154,16 +2464,18 @@ def read_epub_publication_metadata(metadata, description, edition=None):
             break
     isbn = next(epub_isbn_identifiers(metadata), '')
     edition = dict(edition or ())
-    for name, value in (('publisher', publisher), ('year', year), ('isbn', isbn)):
+    for name, value in (('publisher', publisher), ('year', year), ('isbn', isbn),
+                        ('city', epub_custom_metadata(metadata, EPUB_CITY).strip())):
         if value:
             edition[name] = value
     if 'year' in edition and not re.fullmatch(r'[0-9]{4}', edition['year']):
         del edition['year']
-    if edition:
-        publication = element(FB, 'publish-info')
-        for name in ('book-name', 'publisher', 'city', 'year', 'isbn'):
-            if value := edition.get(name):
-                publication.append(element(FB, name, value))
+    publication = element(FB, 'publish-info')
+    for name in FB2_EDITION_ORDER[:-1]:
+        if value := edition.get(name):
+            publication.append(element(FB, name, value))
+    append_epub_series_to_fb2(metadata, publication, warnings if warnings is not None else set(), publisher=True)
+    if len(publication):
         description.append(publication)
 
 
@@ -2870,6 +3182,9 @@ def decode_epub_inline_image(reference):
         raise UnreadableImage('Встроенное изображение EPUB превышает 16 МБ.')
     header, separator, payload = reference.partition(',')
     mime, *parameters = header[5:].lower().split(';')
+    # Some generators use the literal filename extension as the image subtype.
+    if mime.startswith('image/.'):
+        mime = 'image/' + mime[len('image/.'):]
     if not separator or not re.fullmatch(r'image/[a-z0-9][a-z0-9.+_-]{0,63}', mime):
         raise UnreadableImage('Неверный адрес встроенного изображения EPUB.')
     data = unquote_to_bytes(payload)
@@ -2921,9 +3236,12 @@ def repair_split_fb2_chapter(section):
     section.remove(caption)
 
 
-def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check=None, catalog=None):
+def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check=None, catalog=None,
+                *, allow_missing_images=False):
     source = Path(source)
-    large = source.stat().st_size > MAX_FILE
+    # XHTML adds markup and attributes, so a body can exceed the EPUB member
+    # limit even when its entire FB2 source is smaller than that limit.
+    large = source.stat().st_size > MAX_FILE // 2
     legacy_declaration = False
     if large:
         with source.open('rb') as stream:
@@ -2985,10 +3303,11 @@ def fb2_to_epub(source, output, warnings, maximum=MAX_FILE, progress=None, check
                                   binary_directory=root, maximum_nodes=10_000_000, part_completed=spool_part,
                                   read_progress=read_progress if progress is not None else None)
             write_fb2_epub(book, source, output, warnings, files, progress, working_directory=root, check=check,
-                           stored_bodies=documents, catalog=catalog)
+                           stored_bodies=documents, catalog=catalog, allow_missing_images=allow_missing_images)
         return
     book, _ = read_fb2(source.read_bytes(), maximum, warnings)
-    write_fb2_epub(book, source, output, warnings, check=check, catalog=catalog)
+    write_fb2_epub(book, source, output, warnings, check=check, catalog=catalog,
+                   allow_missing_images=allow_missing_images)
 
 
 def fb2_body_documents(bodies, split=False):
@@ -3026,14 +3345,14 @@ def fb2_body_documents(bodies, split=False):
 
 
 def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=None, *, working_directory=None,
-                  check=None, stored_bodies=None, catalog=None):
+                  check=None, stored_bodies=None, catalog=None, allow_missing_images=False):
     if book.tag != '{' + FB + '}FictionBook':
         raise ConversionError('Файл не является книгой FB2.')
     description = first(book, 'description')
     title_info = first(description, 'title-info') if description is not None else None
     if title_info is None:
         raise ConversionError('В FB2 отсутствует описание книги.')
-    fill_fb2_catalog_fields(title_info, catalog)
+    fill_fb2_catalog_fields(description, conversion_fallback(catalog))
     quote_sections = {identity for entry in children(description, 'custom-info')
                       if entry.get('info-type') == FB2_QUOTE_SECTIONS
                       for identity in plain(entry).split()}
@@ -3054,11 +3373,18 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
     image_files, saved_image_ids, image_aliases = {}, {}, {}
     used_ids = {n.get('id') for n in book.iter() if n.get('id')}
     text_ids = {n.get('id') for n in book.iter() if tag(n) != 'binary' and n.get('id')}
+    picture_tag, href_attribute = '{' + FB + '}image', '{' + XL + '}href'
+
+    def picture_id(node):
+        return node.get(href_attribute, '').lstrip('#')
+
+    picture_references = {picture_id(node) for node in book.iter(picture_tag)}
     if stored_bodies is not None:
         for _, body, _ in read_bodies():
             text_ids.update(node.get('id') for node in body.iter() if node.get('id'))
+            picture_references.update(picture_id(node) for node in body.iter(picture_tag))
         used_ids.update(text_ids)
-    partial_jpegs, unreadable_jpegs = {}, set()
+    partial_jpegs, unreadable_images = {}, {}
     binaries = children(book, 'binary')
     for index, binary in enumerate(binaries):
         if check is not None:
@@ -3074,22 +3400,37 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
                     encoded.extend(b''.join(chunk.split()))
                     if len(encoded) > MAX_FILE:
                         raise ConversionError('Изображение FB2 превышает предел размера: ' + identity)
+        else:
+            encoded = re.sub(r'\s+', '', plain(binary))
         try:
-            if stored is not None:
-                data = base64.b64decode(encoded, validate=True)
-                encoded.clear()
-            else:
-                data = base64.b64decode(re.sub(r'\s+', '', plain(binary)), validate=True)
+            data = base64.b64decode(encoded, validate=True)
         except ValueError as error:
-            raise ConversionError('Повреждено изображение FB2: ' + identity) from error
-        try:
-            data, jpeg_note = recover_book_jpeg(data, warnings, identity, check)
-        except UnreadableImage:
-            label = f' «{identity[:100]}»' if identity else ''
-            warnings.add(f'Повреждённая иллюстрация JPEG{label} пропущена. Доступный фрагмент восстановить не удалось.')
-            unreadable_jpegs.add(identity)
-            continue
+            # Only terminal padding is redundant. Keep the payload and reject
+            # characters outside Base64 or padding inside the encoded data.
+            padding = b'=' if stored is not None else '='
+            payload = encoded.rstrip(padding)
+            if not payload:
+                raise ConversionError('Повреждено изображение FB2: ' + identity) from error
+            try:
+                data = base64.b64decode(payload + padding * (-len(payload) % 4), validate=True)
+            except ValueError:
+                raise ConversionError('Повреждено изображение FB2: ' + identity) from error
+            del payload
+            warnings.add('Исправлено число завершающих знаков в Base64 изображений FB2.')
+        del encoded
         binary.text = None
+        image_kind = ('JPEG' if data.startswith(b'\xff\xd8\xff') else
+                      'PNG' if data.startswith(_PNG_SIGNATURE) else
+                      'GIF' if data.startswith((b'GIF87a', b'GIF89a')) else '')
+        try:
+            jpeg_note = ''
+            if image_kind == 'JPEG':
+                data, jpeg_note = recover_book_jpeg(data, warnings, identity, check)
+            elif image_kind:
+                data = check_embedded_raster(data, warnings)
+        except UnreadableImage:
+            unreadable_images[identity] = image_kind
+            continue
         mime, extension = fb2_image_type(data, binary.get('content-type', 'application/octet-stream'))
         original_identity = identity
         previous = image_files.get(image_aliases.get(identity, identity)) if identity else None
@@ -3121,8 +3462,22 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
         saved_image_ids[filename] = identity
         if original_identity: image_aliases.setdefault(original_identity, identity)
         if jpeg_note: partial_jpegs[identity] = jpeg_note
-    lost_images = unreadable_jpegs - image_aliases.keys()
-    if lost_images:
+    lost_images = unreadable_images.keys() - image_aliases.keys()
+    missing_images = picture_references - image_files.keys() - image_aliases.keys() - unreadable_images.keys()
+    for identity in sorted(lost_images):
+        label = f' «{identity[:100]}»' if identity else ''
+        warnings.add(f'Повреждённая иллюстрация {unreadable_images[identity]}{label} пропущена. '
+                     'Доступный фрагмент восстановить не удалось.')
+    cover = first(title_info, 'coverpage')
+    if cover is not None and any(picture_id(picture) in lost_images for picture in children(cover, 'image')):
+        warnings.add('Повреждённая обложка FB2 пропущена.')
+    if missing_images:
+        examples = ', '.join(identity[:100] or 'пустая ссылка' for identity in sorted(missing_images)[:3])
+        if not allow_missing_images:
+            raise ConversionError(f'В исходном FB2 отсутствуют изображения ({len(missing_images)}). {examples}.')
+        warnings.add(f'Часть изображений FB2 недоступна ({len(missing_images)}). '
+                     f'{examples}. Вместо них в тексте стоят отметки.')
+    if lost_images or missing_images:
         spec = importlib.util.spec_from_file_location('homelib_image_quality', Path(__file__).with_name('image_quality.py'))
         image_quality = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(image_quality)
@@ -3130,8 +3485,28 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
         scopes = (body for _, body, _ in read_bodies()) if stored_bodies is not None else (book,)
         if not image_files and not any(image_quality.readable_text(api, scope, True) for scope in scopes):
             raise ConversionError('В FB2 нет текста и доступных изображений.')
-        for identity in sorted(lost_images):
-            image_quality.strip_fb2(api, book, only=identity, note='[Повреждённое изображение JPEG пропущено]')
+        def mark_unavailable_pictures(scope):
+            for identity in sorted(lost_images):
+                note = f'[Повреждённое изображение {unreadable_images[identity]} пропущено]'
+                image_quality.strip_fb2(api, scope, only=identity, note=note)
+            if not missing_images:
+                return
+
+            def unavailable_note(parent, node):
+                alt = node.get('alt', '').strip()
+                note = image_quality.image_note(api, parent, True,
+                                                '[Изображение отсутствует]' + (' ' + alt if alt else ''))
+                if note is not None and node.get('id'):
+                    note.set('id', node.get('id'))
+                return note
+
+            image_quality.remove_nodes(scope, lambda node: node.tag == picture_tag and
+                                       picture_id(node) in missing_images, unavailable_note)
+            image_quality.remove_nodes(scope, lambda node: tag(node) == 'coverpage' and not len(node))
+            for stylesheet in scope.iter('{' + FB + '}stylesheet'):
+                image_quality.strip_fb2_css_images(api, stylesheet, missing_images, False)
+
+        mark_unavailable_pictures(book)
     if stored_bodies is None:
         documents = list(fb2_body_documents(bodies, working_directory is not None))
     def note_damaged_pictures(body):
@@ -3154,15 +3529,17 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
 
     # Work on one stored part at a time and index every surviving fragment before
     # emitting links in any part, including links across separate FB2 bodies.
+    duplicate_ids = set()
     for filename, body, _ in read_bodies():
-        if stored_bodies is not None and lost_images:
-            for identity in sorted(lost_images):
-                image_quality.strip_fb2(api, body, only=identity, note='[Повреждённое изображение JPEG пропущено]')
+        if stored_bodies is not None and (lost_images or missing_images):
+            mark_unavailable_pictures(body)
         for node in body.iter():
             if identity := node.get('id'):
                 if identity in ids:
-                    raise ConversionError('В FB2 повторяется идентификатор: ' + identity)
-                ids[identity] = filename
+                    duplicate_ids.add(identity)
+                    del node.attrib['id']
+                else:
+                    ids[identity] = filename
         note_damaged_pictures(body)
         if stored_bodies is not None:
             rename_pictures(body)
@@ -3205,7 +3582,7 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
 
     repair_titles(book)
     headings = []
-    missing_links = []
+    missing_links, ambiguous_links = [], []
     generated_ids = set(ids)
     mapping = {'section': 'section', 'p': 'p', 'subtitle': 'h3', 'poem': 'div',
                'stanza': 'div', 'v': 'p', 'cite': 'blockquote', 'epigraph': 'blockquote',
@@ -3226,6 +3603,9 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
 
     def convert(node, filename, depth=0, navigation_depth=0, in_cell=False, section_heading=None):
         name = tag(node)
+        if name == 'выделено' and node.tag == '{' + FB + '}выделено':
+            name = 'emphasis'
+            warnings.add('Нестандартное выделение текста FB2 перенесено курсивом.')
         if name == 'section' and node.get('id') not in quote_sections:
             repair_split_fb2_chapter(node)
         section_title = first(node, 'title') if name == 'section' else None
@@ -3290,10 +3670,10 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
         if name == 'a':
             href = node.get('{' + XL + '}href', '')
             if href.startswith('#'):
-                if href[1:] not in ids:
-                    missing_links.append(href)
-                    # Keep the complete visible label, but do not emit a false
-                    # EPUB hyperlink/noteref or guess an external URL.
+                if href[1:] not in ids or href[1:] in duplicate_ids:
+                    notices = ambiguous_links if href[1:] in duplicate_ids else missing_links
+                    notices.append(href)
+                    # Preserve the label and the original address while the target is unresolved.
                     result.tag = '{' + XH + '}span'
                     result.set('data-fb2', 'style')
                     label_attributes = {'name': 'source-link-without-target'}
@@ -3338,6 +3718,10 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
         if name not in {'image', 'empty-line', 'title'}:
             result.text = node.text
             for child in node:
+                if name == 'p' and child.tag == '{' + FB + '}text' and not child.attrib and not len(child):
+                    append_text(result, (child.text or '') + (child.tail or ''))
+                    warnings.add('Текст из нестандартного элемента FB2 <text> сохранён в абзаце.')
+                    continue
                 mapped = convert(child, filename, depth + (name == 'body' or name == 'section'),
                                  navigation_depth + has_section_title, in_cell or name in {'td', 'th'},
                                  section_heading=section_title)
@@ -3395,6 +3779,10 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
     if missing_links:
         examples = ', '.join(dict.fromkeys(link[:120] for link in missing_links[:3]))
         warnings.add(f'В исходной FB2 отсутствуют цели ссылок: {len(missing_links)} ({examples}). Надписи ссылок сохранены без перехода; отсутствующий текст сносок не восстановлен.')
+    if duplicate_ids:
+        warnings.add(f'Устранены повторяющиеся метки FB2 ({len(duplicate_ids)}). Содержимое сохранено.')
+    if ambiguous_links:
+        warnings.add(f'В исходной FB2 несколько целей у ссылок ({len(ambiguous_links)}). Надписи сохранены без перехода.')
     css = ('body{line-height:1.35}p{margin:.45em 0;text-indent:1.3em}'
            'h1,h2,h3,h4,h5,h6{text-align:center;text-indent:0}'
            'img{max-width:100%;height:auto}.fb2-v{text-indent:0;margin:.1em 0;white-space:pre-wrap}'
@@ -3428,7 +3816,8 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
     body = element(XH, 'body'); nav.append(body)
     toc = element(XH, 'nav', **{'{' + EP + '}type': 'toc', 'id': 'toc'})
     body.append(toc); toc.append(element(XH, 'h1', 'Содержание'))
-    navigation = restore_epub_outline(description, ids) or headings
+    outline_ids = {key:value for key,value in ids.items() if key not in duplicate_ids} if duplicate_ids else ids
+    navigation = restore_epub_outline(description, outline_ids) or headings
     append_navigation_list(toc, navigation or [('body-1.xhtml', title, 1)], start_only=not navigation)
     resources['nav.xhtml'] = (serialized(nav), 'application/xhtml+xml')
     package = element(OP, 'package', version='3.0', **{'unique-identifier': 'book-id', 'prefix': 'mhl: ' + MHL})
@@ -3591,16 +3980,14 @@ def recover_epub_duplicate_resources(archive, package_path, package, metadata, s
         if len(set(paths)) != len(paths) or any(path not in archive.names or fragment for path, fragment in paths):
             continue
         refs = spine_refs[identity]
-        media = [item.get('media-type') for item in entries]
         if refs:
             # The guide identifies the opening document independently. Pair the
             # repeated spine entries with the distinct XHTML entries in order.
-            if (len(refs) != len(entries) or not all(mime in EPUB_XHTML_TYPES for mime in media)
+            if (len(refs) != len(entries)
+                    or not all(item.get('media-type') in EPUB_XHTML_TYPES for item in entries)
                     or refs[0] is not spine_items[0] or entries[0].get('href') not in guide_hrefs):
                 continue
-        elif (len(entries) != 2 or not any(mime in EPUB_MISLABELED_XHTML_TYPES for mime in media)
-              or not any(mime in {'image/jpeg', 'image/png', 'image/gif', 'image/webp'} for mime in media)):
-            continue
+        # Unreferenced IDs can be made unique without changing file links.
         for i, item in enumerate(entries[1:], 1):
             replacement = f'{identity}-homelibre-{i}'
             while replacement in existing:
@@ -4142,6 +4529,41 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                          'thead': {'tr'}, 'tbody': {'tr'}, 'tfoot': {'tr'}, 'tr': {'td', 'th'}}
         table_parts = table_content.keys() | {'td', 'th'}
 
+        def restore_split_table_fragments(body):
+            # Some EPUB producers split a table across spine files and omit
+            # the enclosing table in the continuation. Keep the original cells.
+            cells = {'td', 'th'}
+            groups = {'tr', 'thead', 'tbody', 'tfoot'}
+            for parent in list(body.iter()):
+                if tag(parent) not in {'body', 'div', 'section', 'article', 'main', 'aside'}:
+                    continue
+                if not any(tag(child) in cells or tag(child) in groups for child in parent):
+                    continue
+                blocks = []
+                table = row = None
+                for child in parent:
+                    kind = tag(child)
+                    if kind not in cells and kind not in groups:
+                        blocks.append(child)
+                        table = row = None
+                        continue
+                    if table is None:
+                        table = element(XH, 'table')
+                        blocks.append(table)
+                    if kind in cells:
+                        if row is None:
+                            row = element(XH, 'tr')
+                            table.append(row)
+                        row.append(child)
+                    else:
+                        table.append(child)
+                        row = None
+                    if (child.tail or '').strip():
+                        table.tail, child.tail = child.tail, None
+                        table = row = None
+                parent[:] = blocks
+                warnings.add('Продолжения таблиц EPUB восстановлены по сохранившимся строкам и ячейкам.')
+
         def normalize_row_spans(rows):
             for index, row in enumerate(rows):
                 for cell in row:
@@ -4271,6 +4693,7 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
         block_tags = {'p', 'div', 'section', 'article', 'aside', 'nav', 'li', 'td', 'th', 'tr', 'table', 'figure', 'pre', 'blockquote', 'ul', 'ol', 'dl', 'dd', 'dt', 'figcaption', 'caption', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
         for path, body in read_documents():
             if any(n.get('data-fb2') == 'body' for n in body): continue
+            restore_split_table_fragments(body)
             normalize_table_spans(body)
             preserve_nested_grids(body)
             parents = {child: parent for parent in body.iter() for child in parent}
@@ -4386,7 +4809,11 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                         annotation.append(element(FB, 'p', paragraph))
                 ti.append(annotation)
             subjects = [plain(n) for n in metadata if tag(n) == 'subject' and plain(n)]
-            if subjects: ti.append(element(FB, 'keywords', ', '.join(subjects)))
+            keywords = epub_custom_metadata(metadata, EPUB_KEYWORDS).strip()
+            if not keywords and not catalogue_field(export_catalogue(catalog), 'keywords'):
+                keywords = ', '.join(subjects)
+            if keywords:
+                ti.append(element(FB, 'keywords', keywords))
             ti.append(element(FB, 'lang', next((plain(n) for n in metadata if tag(n) == 'language'), 'und')))
             translators = list(fb3_people(fb3_description, 'translator')) if fb3_description is not None else []
             if [name for name, _ in translators] != epub_translators:
@@ -4402,11 +4829,20 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
             info.append(element(FB, 'id', fb3_document_id(fb3_description) or str(uuid.uuid4())))
             version = fb3_description.get('version', '') if fb3_description is not None else ''
             info.append(element(FB, 'version', version if re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', version) else '1.0'))
-            read_epub_publication_metadata(metadata, description, fb3_edition(fb3_description) if fb3_description is not None else None)
+            read_epub_publication_metadata(metadata, description,
+                                           fb3_edition(fb3_description) if fb3_description is not None else None, warnings)
+            if export_catalogue(catalog):
+                # EPUB subjects may be arbitrary genre labels, not FB2 genre codes.
+                for subject in subjects:
+                    description.append(element(FB, 'custom-info', subject, **{'info-type': FB2_CUSTOM_GENRE}))
             # Keep all source metadata, including values without a direct FB2
             # counterpart (identifier, publisher, rights and EPUB refinements).
             description.append(element(FB, 'custom-info', base64.b64encode(serialized(metadata)).decode('ascii'), **{'info-type': 'HomeLib Ru: EPUB metadata (XML/base64)'}))
-        fill_fb2_catalog_fields(first(description, 'title-info'), catalog)
+        if preserved_description is not None and export_catalogue(catalog):
+            # A round-tripped EPUB can have more recent OPF fields than the
+            # copy of the original FB2 description it carries.
+            fill_fb2_catalog_fields(description, epub_catalogue_fields(metadata))
+        fill_fb2_catalog_fields(description, conversion_fallback(catalog))
         image_ids, image_sizes, binaries = {}, {}, []
         picture_link_targets = {}
         jpeg_notices, jpeg_original_heights = {}, {}
@@ -4466,10 +4902,12 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                         if data.startswith(b'\xff\xd8\xff'):
                             data, notice = recover_book_jpeg(data, warnings, label, check)
                         else:
-                            check_embedded_raster(data)
+                            data = check_embedded_raster(data, warnings)
                     except UnreadableImage:
                         missing_image_resources.add(resolved)
                         return None
+                else:
+                    data = recover_png(data, warnings)
                 try:
                     detected, _ = fb2_image_type(data, mime if mime.startswith('image/') else '')
                 except ConversionError as error:
@@ -4483,8 +4921,6 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                         warnings.add(f'Тип изображения EPUB уточнён по содержимому файла «{label[:120]}».')
                     mime = detected
                 stored = None
-                if data is not original:
-                    mime = 'image/jpeg'
                 if stream_images is not None and (inline is not None or data is not original):
                     if staged_images is None:
                         staged_images = tempfile.TemporaryDirectory(prefix='homelibre-fb2-images-', dir=output.parent)
@@ -4507,8 +4943,7 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                 resolved, fragment = archive.resolve(path, reference)
                 if resolved not in archive.names or fragment:
                     return None
-                data = archive.read(resolved)
-                check_embedded_raster(data)
+                data = check_embedded_raster(archive.read(resolved), warnings)
             except (EpubOutsideResource, UnreadableImage, zipfile.BadZipFile):
                 return None
             if data.startswith(b'\x89PNG\r\n\x1a\n'):
@@ -6044,7 +6479,7 @@ def kindle_epub(source, output, warnings=None, *, catalog=None):
                 properties = set(item.get('properties', '').split()); properties.add('svg')
                 item.set('properties', ' '.join(sorted(properties)))
             if dirty: changed[part] = serialized(document)
-        fill_epub_catalog_fields(first(package, 'metadata'), catalog)
+        fill_epub_catalog_fields(first(package, 'metadata'), export_catalogue(catalog), package.get('version', '2.0'))
         changed[package_path] = serialized(package)
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as result:
             result.writestr('mimetype', b'application/epub+zip', compress_type=zipfile.ZIP_STORED)
@@ -6205,10 +6640,11 @@ def mobi_cover_asset(package, html, warnings):
     return None
 
 
-def kindle_to_book(source, output, warnings, target_extension, **metadata):
+def kindle_to_book(source, output, warnings, target_extension, *, allow_partial_epub=False, **metadata):
     with tempfile.TemporaryDirectory(prefix='homelibre-kindle-convert-',dir=output.parent) as directory:
         root = Path(directory); manifest = root / 'result.json'; work = root / 'unpack'
-        args = [sys.executable, '-I', '-B', str(Path(__file__).with_name('kindle_input.py')), str(source), str(manifest), str(work)]
+        args = [sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('kindle_input.py')),
+                str(source), str(manifest), str(work)]
         tools_root=Path(metadata.get('tools_root') or Path(__file__).resolve().parent.parent)
         if not (tools_root/'kindle/convert_kf8.py').is_file() or not (tools_root/'kindle/lib/kindleunpack.py').is_file():
             raise ComponentRequired(optional_component_id('Kindle', tools_root),
@@ -6227,13 +6663,15 @@ def kindle_to_book(source, output, warnings, target_extension, **metadata):
                         'Для этого старого варианта Mobipocket нужен дополнительный кодек calibre.')
         args.append(str(runtime_file(tools_root / 'bookconvert/vendor/calibre_legacy/native/HomeLibreLegacy.dll')))
         args.append(str(tools_root/'kindle'))
+        if metadata.get('reading') or allow_partial_epub:
+            args.append('--recover')
         try:
             process = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90,
                                      creationflags=0x08000000 if os.name == 'nt' else 0)
         except subprocess.TimeoutExpired as error: raise ConversionError('Подготовка Kindle-книги превысила 90 секунд.') from error
         if process.returncode:
-            detail = process.stdout.decode('utf-8', errors='replace')[-1500:]
-            raise ConversionError('Не удалось подготовить книгу Kindle. ' + detail)
+            detail = process.stdout.decode('utf-8', errors='replace').strip()[-1500:]
+            raise ConversionError('Не удалось подготовить книгу Kindle. ' + detail.removeprefix('ValueError: '))
         result = json.loads(manifest.read_text(encoding='utf-8')); path = Path(result['path']).resolve()
         for warning in result.get('warnings',[]):warnings.add(str(warning))
         if not path.is_relative_to(work) or not path.is_file(): raise ConversionError('Некорректный результат KindleUnpack.')
@@ -6241,13 +6679,15 @@ def kindle_to_book(source, output, warnings, target_extension, **metadata):
             if target_extension == '.fb2':
                 normalized = root / 'normalized.epub'
                 kindle_epub(path, normalized, warnings)
-                epub_to_fb2(normalized, output, warnings, catalog=metadata)
+                epub_to_fb2(normalized, output, warnings,
+                            allow_partial_epub=allow_partial_epub, catalog=metadata)
             else:
                 kindle_epub(path, output, warnings,
                             catalog=metadata if metadata.get('catalogue_metadata') else None)
         elif result['format'] == 'html':
             metadata['resource_root'] = str(path.parent)
             metadata['resource_scope'] = str(work)
+            metadata['mobi_image_notices'] = result.get('image_notices')
             metadata['document_outline'] = mobi_navigation(path, warnings)
             package = mobi_package(path, warnings)
             metadata['publication_metadata'] = mobi_publication_metadata(package, result.get('asins', ()))
@@ -6328,13 +6768,30 @@ def detect_compound_office(source, header):
     return '.ole'
 
 
-def comic_sidecar(name, extension):
-    return (posixpath.basename(name).lower() in {'comicinfo.xml', '.ds_store', 'thumbs.db'}
-            or (extension == '.cbz' and Path(name).suffix.lower() == '.sfv'))
+def comic_sidecar(name, *, allow_checksums=True):
+    return (posixpath.basename(name).lower() in {'comicinfo.xml', '.ds_store', 'thumbs.db', 'descript.ion'}
+            or (allow_checksums and Path(name).suffix.lower() == '.sfv'))
 
 
 def comic_text_attachment(name, extension):
     return extension == '.cbz' and Path(name).suffix.lower() == '.txt'
+
+
+def has_binary_text_samples(source, prefix_size):
+    """Distinguish a text envelope from plain text without loading the body."""
+    size = source.stat().st_size
+    if size <= prefix_size:
+        return False
+    with source.open('rb') as stream:
+        for part in range(1, 5):
+            position = min(size - 4096, (size // 4) * part)
+            if position < prefix_size:
+                continue
+            stream.seek(position)
+            controls = Counter(byte for byte in stream.read(4096) if byte < 32 and byte not in {9, 10, 12, 13})
+            if sum(controls.values()) >= 64 and sum(count >= 8 for count in controls.values()) >= 4:
+                return True
+    return False
 
 
 def detect_input(source):
@@ -6378,7 +6835,15 @@ def detect_input(source):
             prefix[26:30] == b'\x08\0\0\0' and prefix[30:58] == b'mimetypeapplication/epub+zip'):
         return '.epub'
     if prefix.startswith(b'PK'):
-        with zipfile.ZipFile(source) as archive:
+        try:
+            archive = zipfile.ZipFile(source)
+        except zipfile.BadZipFile:
+            # Some EPUB writers omit mimetype. Recovery still verifies the
+            # container and its declared package before treating the ZIP as EPUB.
+            if source.suffix.lower() == '.epub' and prefix.startswith(b'PK\x03\x04'):
+                return '.epub'
+            raise
+        with archive:
             if len(archive.infolist()) > MAX_ENTRIES: raise ConversionError('В контейнере слишком много файлов.')
             names = set(archive.namelist())
             for marker, extension in [('META-INF/container.xml', '.epub'), ('word/document.xml', '.docx'), ('ppt/presentation.xml', '.pptx'), ('xl/workbook.xml', '.xlsx'), ('fb3/body.xml', '.fb3')]:
@@ -6399,7 +6864,8 @@ def detect_input(source):
             page_names = [name for name in names if not name.endswith('/')]
             if page_names and any(Path(name).suffix.lower() in {'.jpg','.jpeg','.png','.gif','.bmp','.tif','.tiff','.webp'} for name in page_names) and all(
                 Path(name).suffix.lower() in {'.jpg','.jpeg','.png','.gif','.bmp','.tif','.tiff','.webp'} or
-                comic_sidecar(name, source.suffix.lower()) or comic_text_attachment(name, source.suffix.lower())
+                comic_sidecar(name, allow_checksums=source.suffix.lower() == '.cbz') or
+                comic_text_attachment(name, source.suffix.lower())
                 for name in page_names): return '.cbz'
         return '.zip'
     if prefix.startswith(b'MZ'):return '.exe'
@@ -6438,6 +6904,8 @@ def detect_input(source):
         except UnicodeError:text=''
     else:text=prefix.decode('utf-8-sig',errors='replace')
     if text.strip() and not any(ord(char)<32 and char not in '\t\r\n\f' or ord(char)==127 for char in text):
+        if prefix[:2] not in (b'\xff\xfe', b'\xfe\xff') and has_binary_text_samples(source, len(prefix)):
+            return '.bin'
         return extension if extension in {'.txt','.text','.faq','.md','.markdown','.html','.htm','.xhtml','.shtml'} else '.txt'
     return extension
 
@@ -6504,8 +6972,8 @@ def validate_epub_output(path, maximum_total=None, progress=None, *, allow_large
         archive.close()
 
 
-def missing_epub_chapters(source, warnings, check, *, allow_large_jpeg=False):
-    archive = EpubArchive(source, allow_large_jpeg=allow_large_jpeg)
+def missing_epub_chapters(source, warnings, check, *, allow_large_jpeg=False, maximum_total=None):
+    archive = EpubArchive(source, maximum_total, allow_large_jpeg=allow_large_jpeg)
     try:
         if check is not None:
             check()
@@ -6617,7 +7085,7 @@ def epub_catalogue_replacements(source, catalog):
             if info is None:
                 info = element(OP, 'metadata')
                 package.insert(0, info)
-            if fill_epub_catalog_fields(info, catalog):
+            if fill_epub_catalog_fields(info, export_catalogue(catalog), package.get('version', '2.0')):
                 replacements[package_path] = serialized(package)
         if replacements and 'META-INF/signatures.xml' in archive.names:
             raise ConversionError('Дополнение метаданных нарушит цифровую подпись EPUB.')
@@ -6704,7 +7172,7 @@ def compressed_image_hashes(book, extension, check):
 def convert_book(source, destination, **metadata):
     skip_damaged_image = metadata.pop('skip_damaged_fb2_image', False)
     try:
-        return _convert_book(source, destination, **metadata)
+        return _convert_book(source, destination, allow_missing_fb2_images=skip_damaged_image, **metadata)
     except FB2ImageRecoveryRequired as error:
         if metadata.get('reading') or detect_input(Path(source)) != '.fb2':
             raise ConversionError(str(error)) from error
@@ -6713,12 +7181,33 @@ def convert_book(source, destination, **metadata):
         with tempfile.TemporaryDirectory(prefix='homelibre-fb2-image-recovery-', dir=Path(destination).absolute().parent) as folder:
             recovered = Path(folder) / Path(source).name
             recovered.write_bytes(error.book)
-            report = _convert_book(recovered, destination, **metadata)
+            report = _convert_book(recovered, destination, allow_missing_fb2_images=True, **metadata)
         report['warnings'].insert(0, error.warning)
         return report
 
 
-def _convert_book(source, destination, **metadata):
+def _convert_book(source, destination, *, allow_missing_fb2_images=False, **metadata):
+    source, destination = Path(source).resolve(), Path(destination).absolute()
+    if source == destination.resolve(): raise ConversionError('Исходная книга и результат должны быть разными файлами. Выберите другую папку или имя.')
+    if destination.exists(): raise ConversionError('Файл результата уже существует. Выберите другое имя.')
+    source_size = source.stat().st_size
+    if source_size > MAX_PDF_SOURCE:
+        raise ConversionError('Книга превышает предел конвертации (512 МБ).')
+    extension, target_extension = detect_input(source), destination.suffix.lower()
+    if extension == '.zip' and source.suffix.lower() == '.epub' and source_size <= MAX_TOTAL:
+        spec = importlib.util.spec_from_file_location('homelib_epub_recovery', Path(__file__).with_name('epub_recovery.py'))
+        recovery = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recovery)
+        api = SimpleNamespace(ConversionError=ConversionError, EpubArchive=EpubArchive, xml=xml, first=first, CN=CN, OP=OP)
+        if prefix := recovery.wrapped_epub_root(api, source):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='homelibre-wrapped-epub-', dir=destination.parent) as folder:
+                prepared = Path(folder) / source.name
+                recovery.unwrap_epub(source, prepared, prefix, metadata.get('cancel_check'))
+                report = _convert_book(prepared, destination, allow_missing_fb2_images=allow_missing_fb2_images,
+                                       **metadata)
+            report['warnings'].append('Восстановлен контейнер EPUB, упакованный вместе с внешней папкой.')
+            return report
     static_gifs = metadata.pop('_static_gifs', None)
     allow_partial_epub = metadata.pop('allow_partial_epub', False)
     if static_gifs is not None and not isinstance(static_gifs, bool):
@@ -6744,15 +7233,10 @@ def _convert_book(source, destination, **metadata):
         grayscale = False
         scan_layout = 'keep'
         scan_exclude = ''
-    source, destination = Path(source).resolve(), Path(destination).absolute()
-    if source == destination.resolve(): raise ConversionError('Исходная книга и результат должны быть разными файлами. Выберите другую папку или имя.')
-    if destination.exists(): raise ConversionError('Файл результата уже существует. Выберите другое имя.')
-    source_size = source.stat().st_size
-    if source_size > MAX_PDF_SOURCE:
-        raise ConversionError('Книга превышает предел конвертации (512 МБ).')
-    extension, target_extension = detect_input(source), destination.suffix.lower()
     if extension == '.php':
         raise ConversionError('Файл содержит PHP-код. Для конвертации нужен файл книги.')
+    if extension == '.bin':
+        raise ConversionError('Файл содержит двоичные данные. Не удалось распознать формат книги.')
     stream_source_fb2 = (extension == '.fb2' and target_extension == '.epub' and not output_profile
                          and image_quality == 'original' and not grayscale and source_size > MAX_FILE)
     if extension != '.pdf' and not stream_source_fb2 and source_size > MAX_TOTAL:
@@ -6783,7 +7267,8 @@ def _convert_book(source, destination, **metadata):
         api = type('ConversionAPI', (), {name: value for name, value in globals().items() if not name.startswith('__')})
         options = dict(metadata, image_quality=image_quality, image_container=image_container,
                        cancel_check=cancel_check, image_options=image_options, image_choice=image_choice,
-                       scan_layout=scan_layout, scan_exclude=scan_exclude, grayscale=grayscale)
+                       scan_layout=scan_layout, scan_exclude=scan_exclude, grayscale=grayscale,
+                       allow_partial_epub=allow_partial_epub)
         return module.convert(api, source, destination, extension, output_profile, options)
     if target_extension in {'.mobi', '.azw3'}:
         script = Path(__file__).with_name('kindle_output.py')
@@ -6795,7 +7280,7 @@ def _convert_book(source, destination, **metadata):
         api = type('ConversionAPI', (), {name: value for name, value in globals().items() if not name.startswith('__')})
         options = dict(metadata, image_quality=image_quality, image_options=image_options, image_choice=image_choice,
                        scan_layout=scan_layout, scan_exclude=scan_exclude, grayscale=grayscale,
-                       cancel_check=cancel_check)
+                       cancel_check=cancel_check, allow_partial_epub=allow_partial_epub)
         return module.convert(api, source, destination, options)
     if image_quality == 'none' and not text_layer_only and (scanned_document or extension in {
             '.tif','.tiff','.cbz','.cbr','.cb7','.jpg','.jpeg','.png','.gif','.bmp','.webp','.xps'}):
@@ -6817,6 +7302,7 @@ def _convert_book(source, destination, **metadata):
     # A small compressed EPUB can contain more markup than fits in a single
     # FB2 parse. Write images in order and validate each generated section.
     stream_epub_to_fb2 = extension == '.epub' and target_extension == '.fb2'
+    epub_input_limit = MAX_LARGE_FB2_OUTPUT if stream_epub_to_fb2 else None
     fb2_binary_ranges = [] if stream_epub_to_fb2 and (image_quality != 'original' or grayscale) else None
     stream_chm = extension == '.chm' and image_quality == 'original' and not grayscale
     stream_chm_epub = stream_chm and target_extension == '.epub' and source_size > MAX_FILE
@@ -6883,9 +7369,13 @@ def _convert_book(source, destination, **metadata):
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             api = type('ConversionAPI', (), {name: value for name, value in globals().items() if not name.startswith('__')})
+            displaced_records = []
             try:
-                with zipfile.ZipFile(source):
-                    pass
+                with zipfile.ZipFile(source) as archive:
+                    if any(entry.header_offset < 0 for entry in archive.infolist()):
+                        if permitted:
+                            displaced_records = module.displaced_zip_records(api, archive, source, cancel_check)
+                        raise zipfile.BadZipFile('Invalid local entry offsets')
             except zipfile.BadZipFile:
                 if not permitted:
                     raise ConversionError('Архив EPUB повреждён. Для сохранения доступной части нужно подтверждение.')
@@ -6894,11 +7384,12 @@ def _convert_book(source, destination, **metadata):
                 with source.open('rb') as stream:
                     digest = hashlib.file_digest(stream, 'sha256').hexdigest()
                 module.recover(api, source, repaired, warnings,
-                               dict(metadata, source_name=source.stem, source_digest=digest), cancel_check)
+                               dict(metadata, source_name=source.stem, source_digest=digest), cancel_check,
+                               displaced_records=displaced_records)
                 source = repaired
             else:
                 replacements, metadata_warnings = module.recover_metadata(api, source, cancel_check,
-                    allow_large_jpeg=large_jpeg, permitted=permitted)
+                    allow_large_jpeg=large_jpeg, permitted=permitted, maximum_total=epub_input_limit)
                 if replacements:
                     recovered_epub = tempfile.TemporaryDirectory(prefix='homelibre-recover-epub-', dir=destination.parent)
                     repaired = Path(recovered_epub.name) / 'recovered.epub'
@@ -6906,7 +7397,8 @@ def _convert_book(source, destination, **metadata):
                     source = repaired
                     warnings.update(metadata_warnings)
                 if permitted:
-                    additions = missing_epub_chapters(source, warnings, cancel_check, allow_large_jpeg=large_jpeg)
+                    additions = missing_epub_chapters(source, warnings, cancel_check, allow_large_jpeg=large_jpeg,
+                                                      maximum_total=epub_input_limit)
                     if additions:
                         completed_spine = tempfile.TemporaryDirectory(prefix='homelibre-missing-spine-', dir=destination.parent)
                         prepared = Path(completed_spine.name) / 'source.epub'
@@ -6914,8 +7406,8 @@ def _convert_book(source, destination, **metadata):
                         source = prepared
             if same_format or image_quality == 'none':
                 repairable_parts = {}
-                validate_epub_output(source, allow_large_jpeg=large_jpeg, repairable_parts=repairable_parts,
-                                     allow_partial_epub=permitted)
+                validate_epub_output(source, epub_input_limit, allow_large_jpeg=large_jpeg,
+                                     repairable_parts=repairable_parts, allow_partial_epub=permitted)
                 if repairable_parts:
                     normalized_epub = tempfile.TemporaryDirectory(prefix='homelibre-markup-epub-', dir=destination.parent)
                     normalized = Path(normalized_epub.name) / 'source.epub'
@@ -6952,7 +7444,7 @@ def _convert_book(source, destination, **metadata):
                 else:
                     book = xml(repaired_fb2 or source.read_bytes(), limit)
                     description = first(book, 'description')
-                    if description is not None and fill_fb2_catalog_fields(first(description, 'title-info'), metadata):
+                    if description is not None and fill_fb2_catalog_fields(description, export_catalogue(metadata)):
                         repaired_fb2 = serialized(book)
             if repaired_fb2 is not None:
                 temporary.write_bytes(repaired_fb2)
@@ -6963,7 +7455,8 @@ def _convert_book(source, destination, **metadata):
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
             api=type('ConversionAPI',(),{name:value for name,value in globals().items() if not name.startswith('__')})
             options=dict(metadata,image_quality=image_quality,image_options=image_options,image_choice=image_choice,image_container=image_container,
-                         scan_layout=scan_layout,scan_exclude=scan_exclude,grayscale=grayscale,cancel_check=cancel_check)
+                         scan_layout=scan_layout,scan_exclude=scan_exclude,grayscale=grayscale,cancel_check=cancel_check,
+                         allow_partial_epub=allow_partial_epub)
             module.convert(api,source,temporary,target_extension,warnings,options)
         elif cr3_input:
             spec=importlib.util.spec_from_file_location('homelib_cr3',Path(__file__).with_name('cr3_input.py'))
@@ -6973,22 +7466,26 @@ def _convert_book(source, destination, **metadata):
         elif ha_input:
             spec=importlib.util.spec_from_file_location('homelib_ha',Path(__file__).with_name('ha_input.py'))
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-            module.convert(source,temporary,warnings,target_extension,convert_book,detect_input,**metadata)
-        elif kindle_input: kindle_to_book(source, temporary, warnings, target_extension, **metadata)
+            module.convert(source,temporary,warnings,target_extension,convert_book,detect_input,
+                           allow_partial_epub=allow_partial_epub, **metadata)
+        elif kindle_input:
+            kindle_to_book(source, temporary, warnings, target_extension,
+                           allow_partial_epub=allow_partial_epub, **metadata)
         elif text_input:
             spooled_fb2 = text_to_book(source, temporary, warnings, target_extension, input_extension=extension,
                                        stream_fb2=stream_text_fb2, cancel_check=cancel_check,
                                        **dict(metadata, omit_images=image_quality == 'none'))
         elif conversion is fb2_to_epub:
             fb2_to_epub(source,temporary,warnings,maximum=limit,
-                        progress=metadata.get('progress') if stream_source_fb2 else None,check=cancel_check,catalog=metadata)
+                        progress=metadata.get('progress'),check=cancel_check,catalog=metadata,
+                        allow_missing_images=allow_missing_fb2_images or bool(metadata.get('reading')))
         elif conversion is epub_to_fb2:
             stream_images = dict(
                 tools=metadata.get('tools_root'),
                 static_gifs=static_gifs is not False and image_quality != 'none' and not metadata.get('reading'),
                 check=cancel_check, progress=metadata.get('progress'), binary_ranges=fb2_binary_ranges)
             epub_to_fb2(source, temporary, warnings, stream_images=stream_images, allow_partial_epub=allow_partial_epub,
-                        tools_root=metadata.get('tools_root'), cancel_check=cancel_check,
+                        maximum_total=epub_input_limit, tools_root=metadata.get('tools_root'), cancel_check=cancel_check,
                         render_math_images=image_quality != 'none',
                         document_progress=metadata.get('progress') if stream_epub_to_fb2 else None,catalog=metadata)
         else: conversion(source, temporary, warnings)
@@ -7080,6 +7577,7 @@ def main():
     parser.add_argument('source'); parser.add_argument('destination'); parser.add_argument('--report')
     parser.add_argument('--title', default=''); parser.add_argument('--author', default=''); parser.add_argument('--language', default='')
     parser.add_argument('--catalogue-metadata', action='store_true')
+    parser.add_argument('--catalogue-data', type=Path)
     parser.add_argument('--resource-root')
     parser.add_argument('--tools-root')
     parser.add_argument('--output-profile', choices=['epub2','epub3','kepub','kfx','azw8','pdf','md'])
@@ -7135,6 +7633,12 @@ def main():
     # No paths outside this installation, URLs or book names enter this report.
     used_tools = observe_component_tools(options.tools_root or Path(__file__).resolve().parent.parent)
     try:
+        catalogue_data = None
+        if options.catalogue_metadata and not options.reading and options.catalogue_data:
+            with options.catalogue_data.open(encoding='utf-8-sig') as source:
+                catalogue_data = json.load(source)
+            if not isinstance(catalogue_data, dict):
+                raise ConversionError('Некорректные данные карточки для экспорта.')
         result = convert_book(options.source, options.destination, title=options.title, author=options.author,
                               language=options.language, resource_root=options.resource_root, tools_root=options.tools_root,
                               reading=options.reading, progress=progress, image_quality=options.image_quality, scan_layout=options.scan_layout, scan_exclude=options.scan_exclude,
@@ -7142,10 +7646,12 @@ def main():
                               measure_scans=options.measure_scans, quick_scan_estimate=options.quick_scan_estimate,
                               output_profile=options.output_profile, text_layer_only=options.text_layer_only, grayscale=options.grayscale,
                               skip_damaged_fb2_image=options.skip_damaged_fb2_image, allow_partial_epub=options.allow_partial_epub,
-                              catalogue_metadata=options.catalogue_metadata)
+                              catalogue_metadata=options.catalogue_metadata, catalogue_data=catalogue_data)
         result['used_tools'] = sorted(used_tools)
         if not options.reading:
-            result['damaged_content'] = damaged_content_warnings(result.get('warnings', []))
+            warnings = result.get('warnings', [])
+            result['damaged_content'] = damaged_content_warnings(warnings)
+            result['source_damage'] = source_damage_warnings(warnings)
         text = json.dumps(result, ensure_ascii=False)
         publish_report(text)
         print(text)

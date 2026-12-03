@@ -2,7 +2,7 @@
 
 interface
 
-uses System.SysUtils, System.Classes, unit_Globals;
+uses System.SysUtils, System.Classes, unit_Globals, unit_Interfaces;
 
 type
   TBookSaveChoice = record
@@ -30,6 +30,7 @@ function BookSaveKeepsSource(const SourceExtension: string;
   Mode: TExportMode; KeepOriginal, KeepFB2EPUB: Boolean): Boolean;
 function BookSaveCanFillCatalogueMetadata(const SourceExtension: string;
   const Choice: TBookSaveChoice): Boolean;
+function BookSaveCatalogueData(const Book: TBookRecord; const Collection: IBookCollection = nil): string;
 function BookSaveKnownExtension(const Book: TBookRecord): string;
 function BookSaveFileExtension(const FileName, DeclaredExtension: string): string;
 function OpenArchivedBookSaveSource(const Book: TBookRecord; out Extension: string;
@@ -40,7 +41,7 @@ function BookSaveRelativeFolder(const Expanded: string): string;
 
 implementation
 
-uses System.IOUtils, unit_ReaderFormats, unit_Templater, unit_BookMetadataCache,
+uses System.IOUtils, System.JSON, unit_ReaderFormats, unit_Templater, unit_BookMetadataCache,
   unit_MHLArchiveHelpers, unit_BookConversionRequirements;
 
 function BookSaveFileExtension(const FileName, DeclaredExtension: string): string;
@@ -73,6 +74,82 @@ begin
       Result:=Book.GetBookStream(True,True,IsCanceled);
     end;
   except Result.Free; raise; end;
+end;
+
+function BookSaveCatalogueData(const Book: TBookRecord; const Collection: IBookCollection): string;
+var Card: TBookRecord; Data, Entry: TJSONObject; Series: TBookSeries; List: TJSONArray;
+
+  procedure AddText(const Name, Value: string);
+  begin
+    if Trim(Value)<>'' then Data.AddPair(Name,Value);
+  end;
+
+  procedure AddSeries(const Name: string; const Entries: TBookSeries);
+  begin
+    if Length(Entries)=0 then Exit;
+    var Items:=TJSONArray.Create;
+    Data.AddPair(Name,Items);
+    for var Item in Entries do
+      if Trim(Item.SeriesTitle)<>'' then
+      begin
+        var Fields:=TJSONObject.Create; Items.AddElement(Fields);
+        Fields.AddPair('title',Item.SeriesTitle);
+        if Item.SeqNumber>0 then Fields.AddPair('number',TJSONNumber.Create(Item.SeqNumber));
+      end;
+  end;
+
+begin
+  if Book.ExportCatalogueMetadata<>'' then Exit(Book.ExportCatalogueMetadata);
+  Card:=Book;
+  if Assigned(Collection) then
+  begin
+    Collection.GetBookRecord(Book.BookKey,Card,True);
+    Series:=Collection.GetBookSeries(Book.BookKey);
+  end;
+  if (Length(Series)=0) and (Card.SeriesID>0) and (Card.Series<>'') then
+    TSeriesHelper.Add(Series,Card.SeriesID,Card.Series,Card.SeqNumber,True);
+  Data:=TJSONObject.Create;
+  try
+    AddText('title',Card.Title);
+    AddText('language',Card.Lang);
+    AddText('description',Card.Annotation);
+    AddText('keywords',Card.KeyWords);
+    AddText('publisher',Card.Publisher);
+    AddText('city',Card.City);
+    AddText('isbn',Card.ISBN);
+    if Card.PubYear>0 then AddText('year',Format('%.4d',[Card.PubYear]));
+    if Length(Card.Authors)>0 then
+    begin
+      List:=TJSONArray.Create; Data.AddPair('authors',List);
+      for var Author in Card.Authors do
+      begin
+        Entry:=TJSONObject.Create; List.AddElement(Entry);
+        Entry.AddPair('name',Author.GetFullName);
+        Entry.AddPair('first-name',Author.FirstName);
+        Entry.AddPair('middle-name',Author.MiddleName);
+        Entry.AddPair('last-name',Author.LastName);
+      end;
+    end;
+    if Length(Card.Genres)>0 then
+    begin
+      List:=TJSONArray.Create; Data.AddPair('genres',List);
+      for var Genre in Card.Genres do
+      begin
+        Entry:=TJSONObject.Create; List.AddElement(Entry);
+        Entry.AddPair('name',Genre.GenreAlias);
+        Entry.AddPair('code',Genre.FB2GenreCode);
+      end;
+    end;
+    if Card.Translators<>'' then
+    begin
+      List:=TJSONArray.Create; Data.AddPair('translators',List);
+      for var Name in Card.Translators.Split([';'],TStringSplitOptions.ExcludeEmpty) do
+        if Trim(Name)<>'' then List.Add(Trim(Name));
+    end;
+    AddSeries('series',Series);
+    AddSeries('publisher_series',Card.PublisherSeries);
+    Result:=Data.ToJSON;
+  finally Data.Free; end;
 end;
 
 function BookSaveRelativeFolder(const Expanded: string): string;

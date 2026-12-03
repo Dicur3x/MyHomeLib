@@ -322,7 +322,7 @@ def convert(api, source, output, target, warnings, metadata=None):
         book = api.xml(data, MAX_TOTAL)
         if metadata and metadata.get('catalogue_metadata'):
             description = api.first(book, 'description')
-            if description is not None and api.fill_fb2_catalog_fields(api.first(description, 'title-info'), metadata):
+            if description is not None and api.fill_fb2_catalog_fields(description, api.export_catalogue(metadata)):
                 data = api.serialized(book)
         api.validate_fb2_output(book)
         Path(output).write_bytes(data)

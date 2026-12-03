@@ -161,31 +161,43 @@ def canonical_fb2(api, path):
     # fb2cng identifies a FictionBook by its unprefixed root. The shared
     # image editor can write the same namespace with an explicit prefix.
     book = api.xml(path.read_bytes(), api.MAX_TOTAL)
-    api.ET.register_namespace('', api.FB)
-    api.ET.register_namespace('l', api.XL)
-    api.ET.ElementTree(book).write(path, encoding='utf-8', xml_declaration=True)
+    namespaces = api.ET._namespace_map.copy()
+    try:
+        api.ET.register_namespace('', api.FB)
+        api.ET.register_namespace('l', api.XL)
+        api.ET.ElementTree(book).write(path, encoding='utf-8', xml_declaration=True)
+    finally:
+        api.ET._namespace_map.clear()
+        api.ET._namespace_map.update(namespaces)
 
 
 def add_markdown_metadata(api, prepared, output):
     if prepared.suffix == '.fb2':
         book = api.xml(prepared.read_bytes(), api.MAX_TOTAL)
-        info = api.first(api.first(book, 'description'), 'title-info')
-        authors = [' '.join(api.plain(part) for part in person if api.plain(part))
-                   for person in api.children(info, 'author')]
-        title_name, language_name = 'book-title', 'lang'
+        description = api.first(book, 'description')
+        title_info = api.first(description, 'title-info')
+        info = api.element(api.OP, 'metadata')
+        info.append(api.element(api.DC, 'title', api.plain(api.first(title_info, 'book-title'))))
+        info.append(api.element(api.DC, 'language', api.plain(api.first(title_info, 'lang'))))
+        for person in api.children(title_info, 'author'):
+            name = ' '.join(api.plain(part) for part in person if api.tag(part) in api.NAME_PARTS)
+            info.append(api.element(api.DC, 'creator', name.strip()))
+        api.write_epub_publication_metadata(info, description, title_info)
     else:
         with closing(api.EpubArchive(prepared)) as archive:
             container = api.xml(archive.read('META-INF/container.xml'))
             root = next(entry for entry in container.iter() if api.tag(entry) == 'rootfile')
             package = api.xml(archive.read(archive.resolve('container.xml', root.get('full-path'))[0]))
         info = api.first(package, 'metadata')
-        authors, _ = api.read_epub_people(info)
-        title_name, language_name = 'title', 'language'
-    fields = {'title': api.plain(api.first(info, title_name)),
-              'author': ', '.join(name for name in authors if api.catalogue_field({'author': name}, 'author')),
-              'language': api.plain(api.first(info, language_name))}
-    lines = [field + ': ' + json.dumps(value, ensure_ascii=False) for field, value in fields.items()
-             if api.catalogue_field({field: value}, field)]
+    fields = api.epub_catalogue_fields(info)
+    fields['author'] = [person['name'] for person in api.catalogue_authors({'authors': fields.pop('authors')})]
+    fields['language'] = api.catalogue_field(fields, 'language')
+    fields['genres'] = [genre['name'] for genre in fields['genres']]
+    fields.pop('year')
+    fields['date'] = next((api.plain(node) for node in api.children(info, 'date') if api.publication_date(node)), '')
+    if len(fields['author']) == 1:
+        fields['author'] = fields['author'][0]
+    lines = [field + ': ' + json.dumps(value, ensure_ascii=False) for field, value in fields.items() if value]
     if lines:
         decorated = output.with_name('with-metadata.md')
         with output.open('rb') as original, decorated.open('xb') as target:

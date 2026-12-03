@@ -23,7 +23,7 @@ p.add_argument('--djvu-navigation-book', type=pathlib.Path, help='Read-only DjVu
 p.add_argument('--scan-navigation-book', type=pathlib.Path, help='Read-only PDF, TIFF or comic archive for rapid page turns')
 p.add_argument('--legacy-scan-book', type=pathlib.Path, help='Read-only twenty-page FB2 scan export with generated labels')
 p.add_argument('--jpeg-book',type=pathlib.Path,help='Read-only FB2 or single-FB2 ZIP for compressed-picture regression')
-p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation','scan-navigation','inline-page-jump','search-pagination','legacy-scan-fb2'))
+p.add_argument('--case', choices=('jpeg-rtf','multilingual-fonts','preformatted-book','html-image-sizes','export-picker-preview','feedback19-reader','optional-fonts','selection-contrast','word-selection','reader-lookup','reader-text-encoding','book-appearance','reader-toolbar','text-selection','illustrated-selection','selection-geometry','doc-reader','feedback16-reader','reader-note-ui','reader-additions','real-epub','epub-outline','epub-styles','epub-flow','large-book','reader-colors','loading-navigation','loading-preferences','same-position-navigation','precision-wheel','document-spacing','pdf-current-page-search','pdf-copy-hyphens','oct10-reader','oct11-reader','unspaced-history','footnotes','word-footnotes','real-formats','raster-reader','release-pagination','chapter-pages','djvu-navigation','scan-navigation','inline-page-jump','search-pagination','legacy-scan-fb2'))
 a = p.parse_args()
 if a.pdf_repair_fixture and a.case != 'pdf-current-page-search':
     p.error('--pdf-repair-fixture requires --case pdf-current-page-search')
@@ -82,8 +82,10 @@ try:
         picture=Image.new('RGB',(640,640),(20,140,50))
         ImageDraw.Draw(picture).rectangle((150,150,490,490),fill=(200,30,40))
         encoded=io.BytesIO();picture.save(encoded,format='JPEG',quality=85)
+        # A complete JPEG may be followed by bytes that resemble another scan header.
+        jpeg = encoded.getvalue() + b'\xff\xda\x00\x02padding'
         body='<p>Before ❤️ after and words with spaces. Manual break A\u2028Manual break B. Narrow A\u202fB е\u202fВ »\u202fend.</p>'+''.join('<p>JPEG paragraph '+str(i)+'</p><image l:href="#j"/>' for i in range(240))
-        (root/'jpeg-repeated.fb2').write_text('<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>'+body+'</section></body><binary id="j" content-type="image/jpeg">'+base64.b64encode(encoded.getvalue()).decode()+'</binary></FictionBook>',encoding='utf-8')
+        (root/'jpeg-repeated.fb2').write_text('<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>'+body+'</section></body><binary id="j" content-type="image/jpeg">'+base64.b64encode(jpeg).decode()+'</binary></FictionBook>',encoding='utf-8')
         png=Image.new('RGBA',(640,640),(0,0,0,0))
         drawing=ImageDraw.Draw(png); drawing.rectangle((40,40,600,600),fill=(20,140,50,255))
         drawing.rectangle((180,180,460,460),fill=(200,30,40,255))
@@ -256,7 +258,9 @@ try:
     write_text='Текст Windows Write\r\nВторая строка.'.encode('cp1251')
     write_header=bytearray(128); write_header[:2]=b'\x31\xbe'; struct.pack_into('<I',write_header,14,128+len(write_text))
     (root/'write.wri').write_bytes(write_header+write_text)
-    (root/'legacy.html').write_bytes('<html><meta charset="windows-1251"><body><h1>Русский HTML</h1><p>Текст<br>ещё текст<script>script-secret</script></body></html>'.encode('cp1251'))
+    (root/'legacy.html').write_bytes('<html><meta charset="windows-1251"><body><h1>Русский HTML</h1>'
+                                    '<p>Текст<br>ещё текст</p><p>&laquo;Глава&nbsp;1&raquo; &amp;laquo;</p>'
+                                    '<script>script-secret</script></body></html>'.encode('cp1251'))
     (root/'fake.pdf').write_text('This is not a PDF',encoding='ascii')
     with zipfile.ZipFile(root/'sample.fb3','w',zipfile.ZIP_DEFLATED) as z:
         z.writestr('fb3/body.xml','<fb3-body><section><title><p>Глава FB3</p></title><p>Текст FB3</p></section></fb3-body>')
@@ -295,8 +299,17 @@ try:
         z.writestr('META-INF/container.xml','<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
         z.writestr('OPS/book.opf','<package><metadata><title>Тест EPUB</title></metadata><manifest><item id="first" href="z+chapter.xhtml"/><item id="second" href="a%20chapter.xhtml"/></manifest><spine><itemref idref="first"/><itemref idref="second"/></spine></package>')
         z.writestr('OPS/z+chapter.xhtml','<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd"><html><body><h1>Первая по spine</h1><p>Эмодзи: 🌍 &nbsp; &mdash;</p><img src="images/p+cover.png"/>'+paragraphs+'</body></html>')
-        z.writestr('OPS/a chapter.xhtml','<html><body><h1>Вторая по spine</h1>'+paragraphs+'</body></html>')
+        z.writestr('OPS/a chapter.xhtml','<html><head><style>.inline { display: inline; }</style></head>'
+                   '<body><h1>Вторая по spine</h1><table><tr><td><div>Первая строка</div>'
+                   '<div>Вторая строка</div></td></tr></table><div><div class="inline">Текст</div>'
+                   '<div class="inline">Встроке</div></div>'+paragraphs+'</body></html>')
         z.writestr('OPS/images/p+cover.png',png)
+    with zipfile.ZipFile(root/'epub-layout-frame.epub','w',zipfile.ZIP_DEFLATED) as z:
+        z.writestr('META-INF/container.xml','<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        z.writestr('book.opf','<package><metadata><title>Страничная рамка</title></metadata>'
+                   '<manifest><item id="body" href="book.xhtml"/></manifest><spine><itemref idref="body"/></spine></package>')
+        z.writestr('book.xhtml','<html><body><table><tbody><tr><td><p>Начало книги</p>'+paragraphs*2+
+                   '<table><tr><td>А</td><td>Б</td></tr></table><p>Конец книги</p></td></tr></tbody></table></body></html>')
     # A permitted remote audio asset must not prevent offline local text reading.
     shutil.copy2(root/'sample.epub',root/'alias.epup')
     with zipfile.ZipFile(root/'sample.epub') as source, zipfile.ZipFile(root/'remote-assets.epub','w',zipfile.ZIP_DEFLATED) as z:

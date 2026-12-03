@@ -102,6 +102,11 @@ type
     FPreviewStatus, FReadingSupport: TLabel;
     FPreviewActionButton: TButton;
     FPreviewAction: TProc;
+    FCoverSourceButton: TButton;
+    FCoverSourceMenu: TPopupMenu;
+    FCalibreCoverItem, FFileCoverItem: TMenuItem;
+    FChooseCoverSource: TProc<Boolean>;
+    FCoverSourceCaption: string;
 
     FOnAuthorLinkClicked: TSysLinkEvent;
     FOnGenreLinkClicked: TSysLinkEvent;
@@ -125,6 +130,8 @@ type
     procedure ReviewsToggleClick(Sender: TObject);
     procedure ReviewDownloadClick(Sender: TObject);
     procedure PreviewActionClick(Sender: TObject);
+    procedure CoverSourceClick(Sender: TObject);
+    procedure CoverSourceSelected(Sender: TObject);
     function GetReviewsVisible: Boolean;
     function GetShowCover: boolean;
     procedure SetShowCover(const Value: boolean);
@@ -194,6 +201,8 @@ type
     procedure SetSavedReview(const Value: string);
     procedure SetPreviewStatus(const Value: string);
     procedure SetPreviewAction(const Caption: string; const Action: TProc = nil);
+    procedure SetCoverSource(const Caption: string; PreferFile: Boolean = False;
+      const ChooseSource: TProc<Boolean> = nil);
     procedure SetReadingSupport(const Value: string);
     procedure SetReadingProgress(Value: Integer);
     function PreviewStatusText: string;
@@ -953,6 +962,60 @@ begin
   if Assigned(Action) then Action();
 end;
 
+procedure TInfoPanel.SetCoverSource(const Caption: string; PreferFile: Boolean;
+  const ChooseSource: TProc<Boolean>);
+begin
+  FChooseCoverSource := ChooseSource;
+  if not Assigned(FCoverSourceButton) then
+  begin
+    if not Assigned(ChooseSource) then Exit;
+    FCoverSourceButton := TButton.Create(Self);
+    FCoverSourceButton.Name := 'BookCoverSource';
+    FCoverSourceButton.Visible := False;
+    FCoverSourceButton.Parent := Self;
+    FCoverSourceButton.OnClick := CoverSourceClick;
+    FCoverSourceButton.ShowHint := True;
+
+    FCoverSourceMenu := TPopupMenu.Create(Self);
+    FCoverSourceMenu.Name := 'BookCoverSourceMenu';
+    FCalibreCoverItem := TMenuItem.Create(FCoverSourceMenu);
+    FCalibreCoverItem.Caption := 'Из Calibre';
+    FCalibreCoverItem.RadioItem := True;
+    FCalibreCoverItem.OnClick := CoverSourceSelected;
+    FCoverSourceMenu.Items.Add(FCalibreCoverItem);
+    FFileCoverItem := TMenuItem.Create(FCoverSourceMenu);
+    FFileCoverItem.Caption := 'Из файла книги';
+    FFileCoverItem.RadioItem := True;
+    FFileCoverItem.OnClick := CoverSourceSelected;
+    FCoverSourceMenu.Items.Add(FFileCoverItem);
+    ApplyMHLControlTheme(FCoverSourceButton);
+  end;
+  if Assigned(ChooseSource) then FCover.PopupMenu := FCoverSourceMenu else FCover.PopupMenu := nil;
+  if not Assigned(ChooseSource) and not FCoverSourceButton.Visible then Exit;
+  FCoverSourceCaption := Caption;
+  FCoverSourceButton.Caption := Caption;
+  FCoverSourceButton.Hint := Caption.TrimRight([' ','▾'])+sLineBreak+'Выбрать обложку для карточки книги';
+  FFileCoverItem.Checked := PreferFile;
+  FCalibreCoverItem.Checked := not PreferFile;
+  FCoverSourceButton.Visible := Assigned(ChooseSource);
+  if FUpdateCount=0 then LayoutControls;
+end;
+
+procedure TInfoPanel.CoverSourceClick(Sender: TObject);
+var Position: TPoint;
+begin
+  Position := FCoverSourceButton.ClientToScreen(Point(0,FCoverSourceButton.Height));
+  FCoverSourceMenu.Popup(Position.X,Position.Y);
+end;
+
+procedure TInfoPanel.CoverSourceSelected(Sender: TObject);
+var ChooseSource: TProc<Boolean>;
+begin
+  ChooseSource := FChooseCoverSource;
+  if Assigned(ChooseSource) and not TMenuItem(Sender).Checked then
+    ChooseSource(Sender=FFileCoverItem);
+end;
+
 function TInfoPanel.PreviewStatusText: string;
 begin Result:=InfoText(FPreviewStatus); end;
 
@@ -1034,7 +1097,9 @@ begin
 end;
 
 procedure TInfoPanel.PrepareViewportLayout(out FooterH, FooterW: Integer);
-var LayoutPPI, Padding, Gap, ViewportBottom, CoverW, InfoLeft: Integer;
+var LayoutPPI, Padding, Gap, ViewportBottom, CoverW, CoverH, InfoLeft, SourceH, SourceW: Integer;
+  Caption: string;
+  ShowSource: Boolean;
 begin
   FooterH:=0; FooterW:=0;
   if not Assigned(Parent) or
@@ -1063,12 +1128,33 @@ begin
   // A tall, narrow preview must leave enough horizontal room for the full
   // action caption. The image remains proportional inside its original-height
   // container; only its available width is reduced when space is scarce.
-  CoverW := GetCoverWidth(Max(0, ClientHeight - FCover.Margins.Top - FCover.Margins.Bottom));
+  CoverH := Max(0, ClientHeight - FCover.Margins.Top - FCover.Margins.Bottom);
+  CoverW := GetCoverWidth(CoverH);
   if FDetailsButton.Visible and FCover.Visible then
     CoverW := Min(CoverW, Max(0, ClientWidth - FCover.Margins.Left - FCover.Margins.Right -
       FInfoViewport.Margins.Left - FInfoViewport.Margins.Right - FooterW));
-  FCover.SetBounds(FCover.Margins.Left, FCover.Margins.Top, CoverW,
-    Max(0, ClientHeight - FCover.Margins.Top - FCover.Margins.Bottom));
+  if Assigned(FCoverSourceButton) then
+  begin
+    SourceH := MulDiv(24,LayoutPPI,96);
+    ShowSource := Assigned(FChooseCoverSource) and FCover.Visible and
+      (CoverH>=2*SourceH) and (CoverW>=MulDiv(24,LayoutPPI,96));
+    if ShowSource then
+    begin
+      SourceW := Min(CoverW,MulDiv(160,LayoutPPI,96));
+      Caption := FCoverSourceCaption;
+      if SourceW<MulDiv(67,LayoutPPI,96) then Caption := '▾'
+      else if SourceW<MulDiv(115,LayoutPPI,96) then
+      begin
+        if FCalibreCoverItem.Checked then Caption := 'Calibre ▾' else Caption := 'Из файла ▾';
+      end;
+      if FCoverSourceButton.Caption<>Caption then FCoverSourceButton.Caption := Caption;
+      FCoverSourceButton.SetBounds(FCover.Margins.Left+(CoverW-SourceW) div 2,
+        FCover.Margins.Top+CoverH-SourceH,SourceW,SourceH);
+      Dec(CoverH,SourceH+MulDiv(4,LayoutPPI,96));
+    end;
+    FCoverSourceButton.Visible := ShowSource;
+  end;
+  FCover.SetBounds(FCover.Margins.Left, FCover.Margins.Top, CoverW,CoverH);
   InfoLeft := FInfoViewport.Margins.Left;
   if FCover.Visible then Inc(InfoLeft, FCover.BoundsRect.Right + FCover.Margins.Right);
   FInfoViewport.Margins.Bottom := ViewportBottom;
@@ -1696,6 +1782,7 @@ end;
 procedure TInfoPanel.Clear;
 begin
   SetPreviewAction('');
+  SetCoverSource('');
   SetPreviewStatus(''); SetReadingSupport('');
   FGallery.Clear;
   FDetailsButton.Visible := False;

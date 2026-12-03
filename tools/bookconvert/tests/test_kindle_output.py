@@ -29,6 +29,40 @@ reader = load('kindle_reflow_test_adapter', ROOT.parent / 'kindle' / 'convert_kf
 
 
 class KindleOutputTests(unittest.TestCase):
+    def test_shortened_mobi_jpeg_records_leave_slots_in_order(self):
+        complete_jpeg = (ROOT.parent / 'ui/tests/fixtures/reconstruct-original.jpg').read_bytes()
+        # This slot has an incomplete JPEG header. A later healthy image must
+        # still have the same record number in the rebuilt container.
+        bad_jpeg = b'\xff\xd8\xff\xe0\x00\x20bad\xff\xd9'
+        header = bytearray(248)
+        header[16:20] = b'MOBI'
+        struct.pack_into('>H', header, 8, 1)
+        struct.pack_into('>I', header, 36, 6)
+        struct.pack_into('>I', header, 0x6c, 2)
+        struct.pack_into('>IIII', header, 0xc8, 5, 1, 4, 1)
+        records = [header, b'integral text', bad_jpeg, complete_jpeg, b'FLIS-data', b'FCIS-data', b'\xe9\x8e\n']
+        data = bytearray(80 + 8 * len(records))
+        data[60:68] = b'BOOKMOBI'
+        struct.pack_into('>H', data, 76, len(records))
+        offsets = []
+        for index, record in enumerate(records):
+            position = len(data) + (32 if index >= 3 else 0)
+            struct.pack_into('>I', data, 78 + index * 8, position)
+            offsets.append(position)
+            data.extend(record)
+        offsets.append(len(data))
+        original = bytes(data)
+        repaired, notices = legacy_input.repair_legacy_jpeg_records(original, offsets, header)
+        new_offsets = [struct.unpack_from('>I', repaired, 78 + i * 8)[0] for i in range(len(records))]
+        self.assertEqual(repaired[new_offsets[1]:new_offsets[2]], records[1])
+        self.assertEqual(new_offsets[2], new_offsets[3])
+        self.assertEqual(repaired[new_offsets[3]:new_offsets[4]], complete_jpeg)
+        self.assertEqual(repaired[new_offsets[4]:], b''.join(records[4:]))
+        self.assertFalse(notices)
+
+        with_invalid_tail = original[:-1] + b'x'
+        self.assertIsNone(legacy_input.repair_legacy_jpeg_records(with_invalid_tail, offsets, header))
+
     def test_unreadable_font_slots_do_not_shift_later_kindle_resources(self):
         def process_font(index, files, names, sections, data, obfuscation, start, pointer):
             if data == b'FONT-valid':
@@ -50,13 +84,33 @@ class KindleOutputTests(unittest.TestCase):
             def getRawML(self):
                 raise AssertionError('Font test does not decode text')
 
-        module = SimpleNamespace(processFONT=process_font, unpackBook=unpack, MobiHeader=MobiHeader)
+        module = SimpleNamespace(processFONT=process_font, unpackBook=unpack, MobiHeader=MobiHeader, OPFProcessor=object)
         original_reader = MobiHeader.getRawML
         self.assertEqual(reader.unpack_preserving_resource_slots(module, 'book.mobi', 'work', epubver='3'), [21])
         self.assertIs(module.processFONT, process_font)
         self.assertIs(MobiHeader.getRawML, original_reader)
         note = 'Не перенесены встроенные шрифты Kindle. Повреждённые записи: 21.'
         self.assertEqual(c.damaged_content_warnings([note]), [note])
+
+    def test_kindle_keeps_a_thumbnail_also_used_in_an_epub(self):
+        def pack(files, metadata, items, names, has_ncx, header, used, **_):
+            return metadata
+
+        def unpack(source, work, **_):
+            for cover, referenced in (('0', False), ('1', True), ('1', False)):
+                metadata = {'Title': ['Book'], 'CoverOffset': [cover], 'ThumbOffset': ['0']}
+                used = {'thumb00041.jpeg': 'used'} if referenced else {}
+                result = module.OPFProcessor(None, metadata, [], ['thumb00041.jpeg', 'cover00042.jpeg'],
+                                             True, SimpleNamespace(isK8=lambda: True), used)
+                self.assertEqual('ThumbOffset' in result, cover == '1' and not referenced)
+                self.assertEqual(metadata['ThumbOffset'], ['0'])
+                self.assertEqual(result['CoverOffset'], [cover])
+                self.assertEqual(result['Title'], ['Book'])
+
+        module = SimpleNamespace(processFONT=object, unpackBook=unpack, OPFProcessor=pack,
+                                 MobiHeader=type('Header', (), {'getRawML': lambda self: b''}))
+        reader.unpack_preserving_resource_slots(module, 'book.azw3', 'work', epubver='3')
+        self.assertIs(module.OPFProcessor, pack)
 
     def test_mobi4_trims_utf8_overlap_only_when_header_and_decoded_length_confirm_it(self):
         valid = 'Первая строка'.encode()

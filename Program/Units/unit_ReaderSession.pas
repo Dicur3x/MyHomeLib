@@ -65,7 +65,7 @@ implementation
 uses System.IOUtils, System.JSON, System.RegularExpressions, Winapi.Windows,
   unit_AtomicIniFile, unit_FileMutex, unit_ProgramUpdatePaths, unit_ReaderRestartState;
 
-const MAX_SESSION_BYTES = 128 * 1024;
+const MAX_SESSION_BYTES = 16 * 1024 * 1024;
 
 function Text(Value: TJSONObject; const Name: string; Limit: Integer;
   Required: Boolean = True): string;
@@ -160,6 +160,8 @@ begin
   Locator.AddPair('size',TJSONNumber.Create(Request.Book.Size));
   Locator.AddPair('lib_id',Request.Book.LibID); Locator.AddPair('title',Request.Book.Title);
   Locator.AddPair('language',Request.Book.Lang);
+  if Request.Book.ExportCatalogueMetadata<>'' then
+    Locator.AddPair('export_metadata',Request.Book.ExportCatalogueMetadata);
   if Length(Request.Book.Authors)>0 then
   begin
     Authors:=TJSONArray.Create; Locator.AddPair('authors',Authors);
@@ -230,6 +232,7 @@ begin
     Result.Book.LibID:=Text(Locator,'lib_id',8192,False);
     Result.Book.Title:=Text(Locator,'title',16384,False);
     Result.Book.Lang:=Text(Locator,'language',128,False);
+    Result.Book.ExportCatalogueMetadata:=Text(Locator,'export_metadata',MAX_SESSION_BYTES,False);
     Value:=Locator.GetValue('authors');
     if Value is TJSONArray then
       for Author in TJSONArray(Value) do

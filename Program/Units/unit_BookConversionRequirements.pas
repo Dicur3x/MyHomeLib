@@ -2,14 +2,14 @@
 
 interface
 
-uses System.SysUtils;
+uses System.SysUtils, System.Classes;
 
 // Inspect the already resolved book, never an unselected archive member.
 // Unknown dependencies are left to the real decoder rather than guessed.
 function MissingBookConversionComponents(const AppPath, SourceFile, Extension: string;
   InspectImages: Boolean; const IsCanceled: TFunc<Boolean> = nil;
   const TargetExtension: string = ''; const OutputProfile: string = ''): TArray<string>;
-function ValidFB2Copy(const FileName: string; const IsCanceled: TFunc<Boolean>): Boolean;
+function ValidFB2Copy(const Stream: TStream; const IsCanceled: TFunc<Boolean>): Boolean;
 function AdvancedBookOutputExtension(const Profile: string): string;
 function AdvancedWriterComponent(const Ext, Profile: string): string;
 procedure RecordBookConversionUse(const ResolvedExtension: string;
@@ -17,7 +17,7 @@ procedure RecordBookConversionUse(const ResolvedExtension: string;
 
 implementation
 
-uses System.Classes, System.StrUtils, System.Generics.Collections, System.Variants,
+uses System.StrUtils, System.Generics.Collections, System.Variants,
   System.Win.ComObj, System.IOUtils, Winapi.Windows, Winapi.ActiveX, Winapi.MSXML,
   unit_ProgramUpdateInstaller, unit_FormatComponents, unit_MHLArchiveHelpers,
   unit_ComponentUsage, unit_BookConversion, unit_BookSavePolicy;
@@ -152,15 +152,16 @@ begin Result:=ContinueReading; end;
 function TFB2ImageProbe.skippedEntity(var pwchName: Word; cchName: Integer): HResult;
 begin Result:=ContinueReading; end;
 
-function InspectFB2(const FileName: string; const IsCanceled: TFunc<Boolean>; ValidateStructure: Boolean): Boolean;
+function InspectFB2(const Stream: TStream; const IsCanceled: TFunc<Boolean>; ValidateStructure: Boolean): Boolean;
 var Reader: ISAXXMLReader; Handler: ISAXContentHandler; Probe: TFB2ImageProbe;
-  Input: IStream; Stream: TFileStream; Value: OleVariant; COMStatus, ParseStatus: HResult;
+  Input: IStream; Value: OleVariant; COMStatus, ParseStatus: HResult;
+  SavedPosition: Int64;
   procedure Feature(const Name: string; Enabled: Boolean);
   begin OleCheck(Reader.putFeature(PWord(PWideChar(Name))^,Enabled)); end;
 begin
+  SavedPosition:=Stream.Position;
   Result:=False; COMStatus:=CoInitializeEx(nil,COINIT_MULTITHREADED);
   if Failed(COMStatus) and (COMStatus<>RPC_E_CHANGED_MODE) then Exit;
-  Stream:=nil;
   try
     try
       Reader:=CoSAXXMLReader60.Create as ISAXXMLReader;
@@ -171,7 +172,7 @@ begin
       Feature('http://xml.org/sax/features/external-parameter-entities',False);
       OleCheck(Reader.putProperty(PWord(PWideChar('max-element-depth'))^,256));
       Probe:=TFB2ImageProbe.Create(IsCanceled,ValidateStructure); Handler:=Probe; OleCheck(Reader.putContentHandler(Handler));
-      Stream:=TFileStream.Create(FileName,fmOpenRead or fmShareDenyWrite);
+      Stream.Position:=0;
       Input:=TStreamAdapter.Create(Stream,soReference); Value:=IUnknown(Input);
       ParseStatus:=Reader.parse(Value);
       if Probe.Canceled then Abort;
@@ -179,14 +180,23 @@ begin
       else Result:=Probe.Found; // A match deliberately stops the image probe early.
     except on E:EAbort do raise; on E:Exception do Result:=False; end;
   finally
-    VarClear(Value); Reader:=nil; Handler:=nil; Input:=nil; Stream.Free;
+    VarClear(Value); Reader:=nil; Handler:=nil; Input:=nil;
     if Succeeded(COMStatus) then CoUninitialize;
+    Stream.Position:=SavedPosition;
   end;
 end;
 
-function ValidFB2Copy(const FileName: string; const IsCanceled: TFunc<Boolean>): Boolean;
+function ValidFB2Copy(const Stream: TStream; const IsCanceled: TFunc<Boolean>): Boolean;
 begin
-  Result:=InspectFB2(FileName,IsCanceled,True);
+  Result:=InspectFB2(Stream,IsCanceled,True);
+end;
+
+function FB2HasImages(const FileName: string; const IsCanceled: TFunc<Boolean>): Boolean;
+var Stream: TFileStream;
+begin
+  try Stream:=TFileStream.Create(FileName,fmOpenRead or fmShareDenyWrite);
+  except on E: EFOpenError do Exit(False); end;
+  try Result:=InspectFB2(Stream,IsCanceled,False); finally Stream.Free; end;
 end;
 
 function PackageHasRasterImages(const FileName: string; const IsCanceled: TFunc<Boolean>): Boolean;
@@ -304,7 +314,7 @@ begin
       '.jpg','.jpeg','.png','.gif','.bmp','.tif','.tiff','.webp'])>=0;
     if FileExists(SourceFile) then
     begin
-      if Ext='.fb2' then Images:=InspectFB2(SourceFile,IsCanceled,False)
+      if Ext='.fb2' then Images:=FB2HasImages(SourceFile,IsCanceled)
       else if IndexText(Ext,['.epub','.docx','.odt','.fb3'])>=0 then Images:=PackageHasRasterImages(SourceFile,IsCanceled);
     end;
     if Images then Need('ImageProcessing');

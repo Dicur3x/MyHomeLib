@@ -4,6 +4,7 @@ from contextlib import contextmanager, closing
 import http.server
 import io
 import json
+import re
 import mimetypes
 import os
 from pathlib import Path
@@ -341,6 +342,15 @@ def publication_fields(api, package):
             if name == 'date' and node.get('{' + api.OP + '}event', node.get('event', '')).casefold() not in {'', 'publication'}:
                 continue
             fields.setdefault(name, []).append(value)
+    if metadata is not None and hasattr(api, 'read_epub_series'):
+        if keywords := api.epub_custom_metadata(metadata, api.EPUB_KEYWORDS).strip():
+            fields['keywords'] = [value.strip() for value in re.split(r'[;,]', keywords) if value.strip()]
+        if city := api.epub_custom_metadata(metadata, api.EPUB_CITY).strip():
+            fields['publication_city'] = [city]
+        for field in ('series', 'publisher_series'):
+            series = api.read_epub_series(metadata, publisher=field == 'publisher_series')
+            if series:
+                fields[field] = [' '.join(filter(None, (item['title'], item['number']))) for item in series]
     return fields
 
 
@@ -349,9 +359,11 @@ def write_pdf_metadata(writer, fields, make_xmp):
         return next(iter(fields.get(name, ())), '')
 
     authors = '; '.join(fields.get('creator', ()))
-    keywords = '; '.join(fields.get('subject', ()))
+    keywords = '; '.join(dict.fromkeys(fields.get('subject', []) + fields.get('keywords', [])))
     description = '\n\n'.join(fields.get('description', ()))
-    info = {'/Title': first('title'), '/Author': authors, '/Subject': description or keywords, '/Keywords': keywords}
+    info = {'/Title': first('title'), '/Author': authors, '/Subject': description or keywords, '/Keywords': keywords,
+            '/PublicationCity': first('publication_city'), '/Series': '; '.join(fields.get('series', ())),
+            '/PublisherSeries': '; '.join(fields.get('publisher_series', ()))}
     writer.add_metadata({key: value for key, value in info.items() if value})
     xmp = writer.xmp_metadata or make_xmp()
     for name in ('creator', 'contributor', 'language', 'publisher', 'relation', 'subject', 'type', 'date'):
@@ -360,6 +372,8 @@ def write_pdf_metadata(writer, fields, make_xmp):
     for name, value in (('title', first('title')), ('description', description), ('rights', first('rights'))):
         if value:
             setattr(xmp, 'dc_' + name, {'x-default': value})
+    if series := fields.get('series', []) + fields.get('publisher_series', []):
+        xmp.dc_relation = list(dict.fromkeys(fields.get('relation', []) + series))
     if keywords:
         xmp.pdf_keywords = keywords
     identifiers = fields.get('identifier', ())

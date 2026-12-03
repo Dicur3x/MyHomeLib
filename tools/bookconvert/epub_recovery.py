@@ -1,13 +1,17 @@
 """Recover EPUB entries and readable fragments into a private copy."""
 
 from codecs import getincrementaldecoder
+from contextlib import closing
 from datetime import datetime, timezone
+from itertools import combinations, islice
+import mmap
 import posixpath
 import re
+import shutil
 import struct
 from urllib.parse import quote, unquote, urlsplit
 from xml.parsers import expat
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
 
@@ -53,6 +57,34 @@ def restore_metadata(api, data, allowed_open, error):
         repaired = data[:position] + suffix
         return api.xml(repaired), repaired
     raise error
+
+
+def repair_package_punctuation(api, data):
+    """Translate legacy punctuation in UTF-8 metadata text, preserving resource addresses."""
+    if len(data) > 4 * 1024 * 1024:
+        return None
+    try:
+        encoding = api.epub_xhtml_encoding(data).lower()
+    except UnicodeError:
+        return None
+    if encoding not in {'utf-8', 'utf8', 'utf-8-sig'}:
+        return None
+    text = data.decode('utf-8', 'surrogateescape')
+    metadata = re.search(r'<(?P<prefix>(?:[\w.-]+:)?)metadata\b[^>]*>(.*?)</(?P=prefix)metadata\s*>',
+                         text, re.S)
+    if metadata is None:
+        return None
+    punctuation = str.maketrans({chr(0xdc00 + code): bytes([code]).decode('cp1252')
+                                 for code in (0x85, 0x91, 0x92, 0x93, 0x94, 0x96, 0x97)})
+    chunks = re.split(r'''(<(?:[^<>"']|"[^"]*"|'[^']*')*>)''', metadata[2])
+    chunks[::2] = [part.translate(punctuation) for part in chunks[::2]]
+    fixed = ''.join(chunks)
+    if fixed == metadata[2]:
+        return None
+    try:
+        return (text[:metadata.start(2)] + fixed + text[metadata.end(2):]).encode('utf-8')
+    except UnicodeError:
+        return None
 
 
 def restore_navigation_links(api, archive, ncx, navigation, chapters, parts, warnings, check):
@@ -122,10 +154,41 @@ def restore_navigation_links(api, archive, ncx, navigation, chapters, parts, war
                          'Цели подтверждены по исходному оглавлению.')
 
 
-def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=False):
-    """Read complete ZIP members where only the XML closing tags were cut off."""
-    archive = api.EpubArchive(source, allow_large_jpeg=allow_large_jpeg)
-    parts, warnings, navigations = {}, set(), []
+def restore_cover_spine_reference(api, archive, package_name, package, manifest, spine):
+    entries = api.children(spine, 'itemref')
+    guide = api.first(package, 'guide')
+    linear_entries = [entry for entry in entries if entry.get('linear', 'yes').lower() != 'no']
+    if not linear_entries or guide is None:
+        return False
+    opening = linear_entries[0]
+    opening_id = opening.get('idref', '')
+    items = api.children(manifest, 'item')
+    item_ids = {item.get('id') for item in items}
+    if (opening_id in item_ids or not re.search(r'(?:^|[_.-])cover(?:$|[_.-])', opening_id, re.I) or
+            sum(entry.get('idref') == opening_id for entry in entries) != 1):
+        return False
+    covers = [ref for ref in api.children(guide, 'reference') if ref.get('type', '').lower() == 'cover']
+    if len(covers) != 1:
+        return False
+    path, fragment = archive.resolve(package_name, covers[0].get('href', ''))
+    if path not in archive.names or fragment:
+        return False
+    candidates = [item.get('id') for item in items
+                  if item.get('media-type') in api.EPUB_XHTML_TYPES and
+                  archive.resolve(package_name, item.get('href', '')) == (path, '')]
+    if len(candidates) != 1 or not candidates[0]:
+        return False
+    cover_id = candidates[0]
+    if sum(item.get('id') == cover_id for item in items) != 1 or any(entry.get('idref') == cover_id for entry in linear_entries):
+        return False
+    opening.set('idref', cover_id)
+    return True
+
+
+def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=False, maximum_total=None):
+    """Recover malformed metadata in complete ZIP members."""
+    archive = api.EpubArchive(source, maximum_total, allow_large_jpeg=allow_large_jpeg)
+    parts, warnings, navigations, truncated = {}, set(), [], []
 
     def read(name, root, allowed_open, optional=False):
         if check is not None:
@@ -140,7 +203,16 @@ def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=Fa
             return api.xml(data, namespace_warnings=set())
         except api.ConversionError as error:
             try:
-                document, repaired = restore_metadata(api, data, allowed_open, error)
+                repaired = None
+                if (permitted and root == 'package' and
+                        getattr(error.__cause__, 'code', None) == expat.errors.codes[expat.errors.XML_ERROR_INVALID_TOKEN]):
+                    repaired = repair_package_punctuation(api, data)
+                if repaired is None:
+                    document, repaired = restore_metadata(api, data, allowed_open, error)
+                    truncated.append(name)
+                else:
+                    document = api.xml(repaired, namespace_warnings=warnings)
+                    warnings.add(api.EPUB_METADATA_ENCODING_REPAIR)
             except api.ConversionError:
                 if optional:
                     return None
@@ -164,6 +236,9 @@ def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=Fa
                 raise api.ConversionError('Не удалось подтвердить исходный порядок страниц EPUB.')
             if manifest is None or spine is None:
                 continue
+            if permitted and restore_cover_spine_reference(api, archive, package_name, package, manifest, spine):
+                parts[package_name] = api.serialized(package)
+                warnings.add('Восстановлена ссылка на обложку в порядке чтения EPUB. Использована обложка, указанная в книге.')
             ncx = None
             chapters = set()
             for item in manifest:
@@ -183,9 +258,10 @@ def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=Fa
             raise api.ConversionError('В повреждённом EPUB отсутствует адрес основного пакета.')
         if not permitted:
             raise api.ConversionError('Архив EPUB повреждён. Для сохранения доступной части нужно подтверждение.')
-        labels = ', '.join(posixpath.basename(name) for name in parts)
-        warnings.add(f'Архив EPUB повреждён. Восстановлены оборванные закрывающие теги: {labels}. '
-                     'Использованы сохранившиеся порядок чтения и оглавление.')
+        if truncated:
+            labels = ', '.join(posixpath.basename(name) for name in truncated)
+            warnings.add(f'Архив EPUB повреждён. Восстановлены оборванные закрывающие теги: {labels}. '
+                         'Использованы сохранившиеся порядок чтения и оглавление.')
         for ncx, navigation, chapters in navigations:
             restore_navigation_links(api, archive, ncx, navigation, chapters, parts, warnings, check)
         return parts, warnings
@@ -196,6 +272,56 @@ def recover_metadata(api, source, check, *, allow_large_jpeg=False, permitted=Fa
 def safe_name(name):
     return bool(name) and not any(c in name for c in '\\:\0') and all(
         part not in {'', '.', '..'} for part in name.rstrip('/').split('/'))
+
+
+def wrapped_epub_root(api, source):
+    """Confirm an EPUB saved as a ZIP of its containing directory."""
+    try:
+        archive = api.EpubArchive(source)
+    except (api.ConversionError, BadZipFile):
+        return ''
+    try:
+        markers = [name for name in archive.names if name.endswith('/'+CONTAINER) and safe_name(name)]
+        if len(markers) != 1:
+            return ''
+        marker = markers[0]
+        prefix = marker[:-len(CONTAINER)]
+        if any(name.startswith(prefix) and name != prefix and not safe_name(name[len(prefix):])
+               for name in archive.names):
+            return ''
+        container = api.xml(archive.read(marker), 4 * 1024 * 1024)
+        if container.tag != f'{{{api.CN}}}container':
+            return ''
+        rootfiles = [unquote(node.get('full-path','')) for node in container.iter(f'{{{api.CN}}}rootfile')]
+        if not rootfiles:
+            return ''
+        for name in rootfiles:
+            if not safe_name(name) or not name.lower().endswith('.opf'):
+                return ''
+            package = api.xml(archive.read(prefix+name), 4 * 1024 * 1024)
+            if package.tag != f'{{{api.OP}}}package' or api.first(package, 'metadata') is None:
+                return ''
+            manifest, spine = api.first(package, 'manifest'), api.first(package, 'spine')
+            if manifest is None or spine is None or not len(spine):
+                return ''
+        return prefix
+    except (api.ConversionError, BadZipFile, OSError):
+        return ''
+    finally:
+        archive.close()
+
+
+def unwrap_epub(source, output, prefix, check):
+    with ZipFile(source) as original, ZipFile(output, 'x', compression=ZIP_DEFLATED) as archive:
+        archive.writestr('mimetype', MIME, compress_type=ZIP_STORED)
+        for member in original.infolist():
+            if check is not None:
+                check()
+            name = member.filename.removeprefix(prefix)
+            if not member.filename.startswith(prefix) or not name or member.is_dir() or name == 'mimetype':
+                continue
+            with original.open(member) as content, archive.open(name, 'w') as destination:
+                shutil.copyfileobj(content, destination, length=1024 * 1024)
 
 
 def recoverable_entries(api, source, check):
@@ -229,19 +355,113 @@ def recoverable_entries(api, source, check):
                     except zlib.error:
                         pass
                 return
-            if method == ZIP_DEFLATED:
-                try:
-                    decoder = zlib.decompressobj(-15)
-                    data = decoder.decompress(data, size + 1)
-                    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
-                        continue
-                except zlib.error:
-                    continue
-            if len(data) != size or zlib.crc32(data) != crc:
+            data = checked_zip_payload(data, method, size, crc)
+            if data is None:
                 continue
             total += size
             seen.add(name)
             yield name, data, True
+
+
+def checked_zip_payload(data, method, size, crc):
+    if method == ZIP_DEFLATED:
+        try:
+            decoder = zlib.decompressobj(-15)
+            data = decoder.decompress(data, size + 1)
+            if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+                return None
+        except zlib.error:
+            return None
+    return data if len(data) == size and zlib.crc32(data) == crc else None
+
+
+def displaced_zip_records(api, archive, source, check):
+    """Find local headers using the directory, even when earlier records are shorter."""
+    entries = sorted(archive.infolist(), key=lambda entry: entry.header_offset)
+    if not entries or len(entries) > api.MAX_ENTRIES:
+        return []
+    shift = -entries[0].header_offset
+    if not 0 < shift <= 65536 or sum(entry.file_size for entry in entries) > api.MAX_TOTAL:
+        return []
+    records, seen = [], set()
+    with source.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for entry in entries:
+            if check is not None:
+                check()
+            name, flags = entry.orig_filename, entry.flag_bits
+            if (not safe_name(name) or name in seen or flags & ~0x816 or
+                    entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or
+                    max(entry.compress_size, entry.file_size) > api.MAX_FILE):
+                return []
+            raw_name = name.encode('utf-8' if flags & 0x800 else 'cp437')
+            lower = max(0, entry.header_offset, records[-1][2] if records else 0)
+            upper = min(archive.start_dir - 30, entry.header_offset + shift)
+            matches = []
+            position = data.find(b'PK\x03\x04', lower, upper + 4)
+            while position != -1:
+                if check is not None:
+                    check()
+                _, found_flags, method, _, _, crc, packed, size, name_len, extra_len = struct.unpack_from(
+                    '<5H3I2H', data, position + 4)
+                end = position + 30 + name_len + extra_len
+                if (end <= archive.start_dir and
+                        (found_flags, method, crc, packed, size) ==
+                        (flags, entry.compress_type, entry.CRC, entry.compress_size, entry.file_size) and
+                        data[position + 30:position + 30 + name_len] == raw_name):
+                    matches.append((position, entry, end))
+                    if len(matches) > 1:
+                        return []
+                position = data.find(b'PK\x03\x04', position + 1, upper + 4)
+            if not matches or (not records and matches[0][0] != 0):
+                return []
+            seen.add(name)
+            records.extend(matches)
+    return [(entry, start, records[index + 1][0] if index + 1 < len(records) else archive.start_dir)
+            for index, (_, entry, start) in enumerate(records)]
+
+
+def recover_displaced_zip(source, records, warnings, check):
+    # Restore a CR removed before LF only when both the original size and CRC
+    # agree. Reserve the work first for the package, reading order and text.
+    text_extensions = {'.opf', '.xml', '.ncx', '.html', '.htm', '.xhtml', '.css'}
+    records.sort(key=lambda record: posixpath.splitext(record[0].filename)[1].lower() not in text_extensions)
+    budget = 256 * 1024 * 1024
+    restored = verified = 0
+    with source.open('rb') as stream:
+        for entry, start, end in records:
+            if check is not None:
+                check()
+            method, size, crc = entry.compress_type, entry.file_size, entry.CRC
+            stream.seek(start)
+            packed = stream.read(min(entry.compress_size, end - start))
+            shortage = entry.compress_size - len(packed)
+            if not shortage:
+                recovered = checked_zip_payload(packed, method, size, crc)
+            else:
+                recovered = None
+                remaining = min(budget, 24 * 1024 * 1024)
+                cost = max(len(packed), size, 1)
+                if shortage <= 2 and remaining >= cost:
+                    positions = [match.start() for match in islice(
+                        re.finditer(rb'\n', packed), remaining // cost + shortage)]
+                    for trial in combinations(positions, shortage):
+                        if remaining < cost:
+                            break
+                        if check is not None:
+                            check()
+                        budget -= cost
+                        remaining -= cost
+                        offsets = (0, *trial, len(packed))
+                        candidate = b'\r'.join(packed[left:right] for left, right in zip(offsets, offsets[1:]))
+                        recovered = checked_zip_payload(candidate, method, size, crc)
+                        if recovered is not None:
+                            restored += 1
+                            break
+            if recovered is not None:
+                verified += 1
+                yield entry.filename, recovered, True
+    warnings.add(f'Архив EPUB повреждён. По контрольным суммам подтверждено файлов: {verified} из {len(records)}; '
+                 f'восстановлено после исправления переводов строк: {restored}.')
 
 
 def rebuild_scanned_package(api, archive, package_name, warnings, metadata, check):
@@ -489,31 +709,61 @@ def recover_declared_package(api, archive, package_name, last_entry, warnings, c
     return additions, {package_name: api.serialized(package)}
 
 
-def recover(api, source, output, warnings, metadata, check=None):
+def recover(api, source, output, warnings, metadata, check=None, *, displaced_records=()):
     verified = output.with_name('verified.epub')
     names, last_entry = set(), None
-    with ZipFile(verified, 'x', compression=ZIP_DEFLATED) as archive:
-        for name, data, complete in recoverable_entries(api, source, check):
+    entries = (recover_displaced_zip(source, displaced_records, warnings, check) if displaced_records else
+               recoverable_entries(api, source, check))
+    with closing(entries), ZipFile(verified, 'x', compression=ZIP_DEFLATED) as archive:
+        archive.writestr('mimetype', MIME, compress_type=ZIP_STORED)
+        for name, data, complete in entries:
             if not complete:
                 last_entry = (name, data)
                 break
-            if not names and (name != 'mimetype' or data != MIME):
-                raise api.ConversionError('Не удалось подтвердить формат повреждённого EPUB.')
-            archive.writestr(name, data, compress_type=ZIP_STORED if name == 'mimetype' else ZIP_DEFLATED)
+            if name == 'mimetype':
+                if data != MIME:
+                    raise api.ConversionError('Не удалось подтвердить формат повреждённого EPUB.')
+            else:
+                archive.writestr(name, data)
             names.add(name)
-    if CONTAINER not in names:
-        raise api.ConversionError('В повреждённом EPUB не сохранилось описание контейнера.')
+    if 'mimetype' not in names and CONTAINER not in names:
+        raise api.ConversionError('Не удалось подтвердить формат повреждённого EPUB.')
     archive = api.EpubArchive(verified)
     try:
-        container = api.xml(archive.read(CONTAINER))
-        packages = [unquote(node.get('full-path', '')) for node in container.iter() if api.tag(node) == 'rootfile']
-        if len(packages) != 1 or not safe_name(packages[0]) or not packages[0].endswith('.opf'):
-            raise api.ConversionError('В повреждённом EPUB не найден основной пакет книги.')
-        package = packages[0]
+        recovered_container = CONTAINER not in names
+        if recovered_container:
+            packages = [name for name in names if name.lower().endswith('.opf')]
+            if len(packages) != 1:
+                raise api.ConversionError('В повреждённом EPUB отсутствует описание контейнера и нельзя однозначно определить основной пакет.')
+            package = packages[0]
+            document = api.xml(archive.read(package))
+            if document.tag != f'{{{api.OP}}}package' or api.first(document, 'metadata') is None:
+                raise api.ConversionError('В повреждённом EPUB не найден основной пакет книги.')
+        else:
+            container = api.xml(archive.read(CONTAINER))
+            packages = [unquote(node.get('full-path', '')) for node in container.iter() if api.tag(node) == 'rootfile']
+            if len(packages) != 1 or not safe_name(packages[0]) or not packages[0].endswith('.opf'):
+                raise api.ConversionError('В повреждённом EPUB не найден основной пакет книги.')
+            package = packages[0]
+            if 'mimetype' not in names:
+                if container.tag != f'{{{api.CN}}}container' or package not in names:
+                    raise api.ConversionError('Не удалось подтвердить формат повреждённого EPUB.')
+                document = api.xml(archive.read(package))
+                if document.tag != f'{{{api.OP}}}package' or api.first(document, 'metadata') is None:
+                    raise api.ConversionError('В повреждённом EPUB не найден основной пакет книги.')
+                warnings.add('Архив EPUB повреждён. Тип книги подтверждён по сохранившемуся контейнеру и пакету.')
         additions, replacements = (recover_declared_package(api, archive, package, last_entry, warnings, check)
                                    if package in names else ({}, {}))
     finally:
         archive.close()
+    if recovered_container:
+        container = api.element(api.CN, 'container', version='1.0')
+        rootfiles = api.element(api.CN, 'rootfiles')
+        rootfiles.append(api.element(api.CN, 'rootfile', **{'full-path': quote(package),
+                                                           'media-type': 'application/oebps-package+xml'}))
+        container.append(rootfiles)
+        additions[CONTAINER] = api.serialized(container)
+        warnings.add('Архив EPUB повреждён. Описание контейнера восстановлено из сохранившегося пакета книги.')
     if package not in names:
         with ZipFile(verified, 'a', compression=ZIP_DEFLATED) as archive:
             rebuild_scanned_package(api, archive, package, warnings, metadata, check)
@@ -521,4 +771,5 @@ def recover(api, source, output, warnings, metadata, check=None):
         api.copy_epub_with_repaired_markup(verified, output, {}, check, additions=additions, replacements=replacements)
     else:
         verified.rename(output)
-    warnings.add('Архив EPUB повреждён. Сохранены записи с подтверждённой контрольной суммой. Конец книги мог не сохраниться.')
+    if not displaced_records:
+        warnings.add('Архив EPUB повреждён. Сохранены записи с подтверждённой контрольной суммой. Конец книги мог не сохраниться.')

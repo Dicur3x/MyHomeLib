@@ -7,6 +7,7 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 import ctypes as C
 import importlib.util
+from itertools import groupby
 from math import ceil, floor, isfinite
 import os
 from pathlib import Path
@@ -141,14 +142,20 @@ def illustration_regions(rgb, width, height, lines, page_width, page_height):
             int.from_bytes(channels[1], 'little') |
             int.from_bytes(channels[2], 'little')).to_bytes(width * height, 'little')
     ink = bytearray(gw * gh); total_ink = 0
+    columns = [slice(left, min(width, left + cell), 2) for left in range(0, width, cell)]
     for gy in range(gh):
-        for gx in range(gw):
+        top = gy * cell
+        rows = [dark[y * width:(y + 1) * width] for y in range(top, min(height, top + cell), 2)]
+        for gx, column in enumerate(columns):
             pos = gy * gw + gx
             if mask[pos]: continue
             count = 0
-            for y in range(gy * cell, min(height, (gy + 1) * cell), 2):
-                count += dark[y * width + gx * cell:y * width + min(width, (gx + 1) * cell):2].count(1)
-            if count >= 2: ink[pos] = 1; total_ink += 1
+            for row in rows:
+                count += row[column].count(1)
+                if count >= 2:
+                    ink[pos] = 1
+                    total_ink += 1
+                    break
     regions = []
     for pos in range(len(ink)):
         if not ink[pos]: continue
@@ -234,18 +241,34 @@ def emit_page(book, number, lines, rgb, width, height, page_width, page_height, 
         replacements = {ch: f'[OCR U+{ord(ch):04X}]' for ch in invalid}
         lines = [{**line, 'text': ''.join(replacements.get(ch, ch) for ch in line['text']),
                   'invalid_control': not invalid.isdisjoint(line['text'])} for line in lines]
-    keep_full_scan = (not book.omit_images and not missing_raster and
-                      any(line.get('coarse_zone') for line in lines))
+    coarse_coordinates = any(line.get('coarse_zone') for line in lines)
+    keep_full_scan = False
     regions = []
-    if not book.omit_images and not missing_raster and not keep_full_scan:
-        regions, _ = illustration_regions(rgb, width, height, lines, page_width, page_height)
+    if not book.omit_images and not missing_raster:
+        keep_full_scan = coarse_coordinates
+        if not keep_full_scan:
+            regions, _ = illustration_regions(rgb, width, height, lines, page_width, page_height)
+            marked_lines = sum(bool((saved_source_lines is not None and '\ufffd' in line['text']) or
+                                    (djvu_control_pages is not None and line.get('invalid_control')))
+                               for line in lines)
+            # The intermediate EPUB needs its five package resources and at most
+            # one XHTML part per page. Use a single scan when crops would crowd
+            # other pages out of that archive.
+            page_count = getattr(book, 'page_count', number)
+            image_budget = max(1, (book.c.MAX_ENTRIES - 5 - page_count) // page_count)
+            keep_full_scan = len(regions) + marked_lines > image_budget
+            if keep_full_scan:
+                regions = []
     if missing_raster:
         section = unreadable_page(book, number, saved_text=True)
     elif keep_full_scan:
         section = book.scan_page(png(rgb,width,height), number, getattr(book,'page_count',number))
         book.fixed_image_pages = getattr(book,'fixed_image_pages',0) + 1
         section.append(book.el('p', 'Текстовый слой страницы', style='font-weight:bold'))
-        book.warnings.add('Страницы DjVu без координат строк сохранены целиком изображениями вместе с текстовым слоем.')
+        if coarse_coordinates:
+            book.warnings.add('Страницы DjVu без координат строк сохранены целиком изображениями вместе с текстовым слоем.')
+        else:
+            book.warnings.add('Страницы с большим числом фрагментов сохранены целиком изображениями вместе с текстовым слоем.')
     else:
         section = book.el('section', id='page-' + str(number)); book.body.append(section)
     reading_order = lines if preserve_line_order else order_lines(lines)
@@ -368,7 +391,7 @@ class PDF:
             return ''
         return buffer.raw[:-2].decode('utf-16le', 'replace').strip()
 
-    def page_outline(self, document, count, warnings):
+    def page_outline(self, document, count, warnings, *, include_unresolved=False):
         pending = [(self.FPDFBookmark_GetFirstChild(document, None), 1)]
         seen, entries = set(), []
         missing = False
@@ -403,6 +426,8 @@ class PDF:
                 entries.append((page + 1, label, depth))
             elif label:
                 missing_titles.append(label)
+                if include_unresolved:
+                    entries.append((0, label, depth))
         if missing or missing_titles or any(item for item, _ in pending):
             warn_about_missing_outline(warnings, 'PDF', missing_titles)
         return entries
@@ -733,6 +758,16 @@ def apply_scan_metadata(book, fields):
             continue
         if value and value.casefold() not in {'und', 'не указан', 'неизвестный'}:
             setattr(book, field, value)
+    if book.catalogue:
+        for field in ('description', 'subject', 'publisher'):
+            if value := fields.get(field, '').strip():
+                book.add_publication_field(field, value)
+        if value := fields.get('keywords', '').strip():
+            book.add_publication_field(book.c.EPUB_KEYWORDS, value)
+        if re.fullmatch(r'[0-9]{4}', fields.get('year', '').strip()):
+            book.add_publication_field('date', fields['year'].strip())
+        if value := fields.get('isbn', '').strip():
+            book.add_publication_field('identifier', value if value.casefold().startswith('urn:isbn:') else 'urn:isbn:' + value)
 
 
 def read_pdf(book, tools):
@@ -742,10 +777,35 @@ def read_pdf(book, tools):
     try:
         with ExitStack() as working_files, ExitStack() as documents:
             source = book.source
-            document = documents.enter_context(api.open_document(source, book.fail))
+            missing_pages = set()
+            recovered = False
+            try:
+                document = documents.enter_context(api.open_document(source, book.fail))
+            except book.c.ConversionError:
+                script = Path(__file__).with_name('pdf_container_recovery.py')
+                wheel = tools / 'bookconvert' / 'pdf-runtime' / 'pypdf.whl'
+                if not script.is_file() or not wheel.is_file():
+                    raise
+                spec = importlib.util.spec_from_file_location('pdf_container_recovery', script)
+                repair = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(repair)
+                folder = working_files.enter_context(tempfile.TemporaryDirectory(
+                    prefix='homelibre-pdf-recovery-', dir=getattr(book, 'work_root', None)))
+                candidate = Path(folder) / 'recovered.pdf'
+                if not (recovery := repair.prepare(source, candidate, book.cancel_check, wheel=wheel)):
+                    raise
+                expected_pages, missing_pages = recovery
+                document = documents.enter_context(api.open_document(candidate, book.fail))
+                if api.FPDF_GetPageCount(document) != expected_pages:
+                    raise
+                source = candidate
+                recovered = True
+                book.warnings.add(repair.WARNING)
             if should_read_scan_metadata(book):
-                apply_scan_metadata(book, {'title': api.metadata_text(document, b'Title'),
-                                           'author': api.metadata_text(document, b'Author')})
+                names = {'title': b'Title', 'author': b'Author'}
+                if book.catalogue:
+                    names.update(description=b'Subject', keywords=b'Keywords')
+                apply_scan_metadata(book, {name: api.metadata_text(document, key) for name, key in names.items()})
             count = api.FPDF_GetPageCount(document)
             if not 0 < count <= 5000: book.fail('Недопустимое число страниц PDF (предел 5000).')
             work_root = getattr(book, 'work_root', None)
@@ -754,7 +814,7 @@ def read_pdf(book, tools):
                  'В копии исправлена кириллица PDF, записанная в Windows-1251. Исходный PDF сохранён.'),
                 ('pdf_font_encoding', 'pdf-font-encoding.pdf', None),
             ):
-                if work_root is None:
+                if work_root is None or recovered:
                     break
                 spec = importlib.util.spec_from_file_location(script, Path(__file__).with_name(script + '.py'))
                 repair = importlib.util.module_from_spec(spec)
@@ -781,6 +841,8 @@ def read_pdf(book, tools):
 
             def load_page(index):
                 nonlocal document, loaded
+                if index + 1 in missing_pages:
+                    return None
                 # PDFium can retain document resources after closing individual
                 # pages. Release them in batches, including during sampling
                 # and text-only conversion.
@@ -907,13 +969,16 @@ _DJVU_RUSSIAN_WORDS = set(
 )
 
 
-def djvu_bibliography(data):
+def djvu_bibliography(data, include_publication=False):
     def invalid(message):
         raise ValueError(message)
 
     fields = {}
+    names = 'title|author|language'
+    if include_publication:
+        names += '|description|subject|keywords|publisher|year|isbn'
     for row in data.decode('utf-8-sig', 'replace').splitlines():
-        match = re.fullmatch(r'\s*(title|author|language)\s+("(?:\\.|[^"\\])*")\s*', row, re.I)
+        match = re.fullmatch(r'\s*(' + names + r')\s+("(?:\\.|[^"\\])*")\s*', row, re.I)
         if not match:
             continue
         try:
@@ -1217,6 +1282,41 @@ def djvu_bundled_dimensions(dump, count):
     return {page: (width, height) for page, width, height in sizes}
 
 
+def djvu_page_batches(count, sizes, raster_width):
+    """Keep more pages per decoder invocation within the four-frame output budget."""
+    first = 0
+    maximum_batch = 12 if sizes else 4
+    while first < count:
+        last, bytes_left = first, 4 * (raster_width * 1600 * 3 + 1024)
+        while last < min(count, first + maximum_batch):
+            width, height = sizes.get(last + 1, (raster_width, 1600))
+            # Round up the predicted raster on both axes. The caller also
+            # checks the actual output, including rotated page dimensions.
+            rendered_width = min(raster_width, (width * 1600 + height - 1) // height)
+            rendered_height = min(1600, (height * raster_width + width - 1) // width)
+            needed = rendered_width * rendered_height * 3 + 1024
+            if needed > bytes_left:
+                break
+            bytes_left -= needed
+            last += 1
+        yield first, last
+        first = last
+
+
+def djvu_recovered_pages(listing, index, count):
+    # Recovery writes a private indirect directory with unchanged page numbers.
+    # Only skip missing files when every page has an unambiguous directory row.
+    rows = re.findall(rb'^[ \t]*([0-9]+) P +[0-9]+ +([A-Za-z0-9][A-Za-z0-9_.-]{4,95})\r?$',
+                      listing.removeprefix(b'\xef\xbb\xbf'), re.M)
+    if len(rows) != count or [int(number) for number, _ in rows] != list(range(1, count + 1)):
+        return None
+    names = [name.decode('ascii') for _, name in rows]
+    if len(set(map(str.casefold, names))) != count or any(not name.lower().endswith('.djvu') or
+                                                         name.lower() == 'index.djvu' for name in names):
+        return None
+    return {number for number, name in enumerate(names, 1) if index.with_name(name).is_file()}
+
+
 @contextmanager
 def djvu_source(source, helper, work_root):
     if helper.is_file():
@@ -1258,7 +1358,7 @@ def read_djvu(book, tools):
 
 def read_djvu_pages(book, used, renderer, source, recovered):
     def run(args, limit, timeout=40, step='сведения о книге', retry_individually=False,
-            allow_damaged_text=False, allow_damaged_page=False):
+            allow_damaged_text=False, allow_damaged_page=False, retry_on_size=False):
         with tempfile.TemporaryFile() as out:
             for attempt in range(2):
                 try:
@@ -1296,11 +1396,20 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                                   'Выберите FB2 или EPUB, чтобы сохранить страницы как изображения.')
                 message = f'Чтение DjVu: {step} — DjVuLibre завершился с кодом {result.returncode}.'
                 book.fail(message + (' ' + details if details else ''))
-            if out.tell() > limit: book.fail('Текст или растр DjVu превышает предел конвертации.')
+            if out.tell() > limit:
+                if retry_on_size:
+                    return None
+                book.fail('Текст или растр DjVu превышает предел конвертации.')
             out.seek(0); return out.read()
     count = int(run([used, '-n', '-e', 'n', source], 1024).decode('utf-8-sig').strip())
     if not 0 < count <= 5000: book.fail('Недопустимое число страниц DjVu (предел 5000).')
     book.page_count=count
+    available_pages = None
+    if recovered:
+        listing = run([used, '-n', '-u', '-e', 'ls', source], 2 * 1024**2, timeout=3,
+                      step='список восстановленных страниц', retry_individually=True, retry_on_size=True)
+        if listing:
+            available_pages = djvu_recovered_pages(listing, source, count)
     context = book.image_export
     quick_estimate = bool(context and context.get('quick_scan_estimate'))
     if should_read_scan_metadata(book):
@@ -1310,7 +1419,7 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         except (OSError, book.c.ConversionError):
             metadata = None
         if metadata:
-            apply_scan_metadata(book, djvu_bibliography(metadata))
+            apply_scan_metadata(book, djvu_bibliography(metadata, bool(book.catalogue)))
     if not book.omit_images and not quick_estimate:
         book.page_outline = djvu_page_outline(book, run, used, count, source=source)
     book.progress('pages', 0, count)
@@ -1320,16 +1429,15 @@ def read_djvu_pages(book, used, renderer, source, recovered):
     saved_source_lines = defaultdict(int)
     djvu_control_pages = defaultdict(list)
     unreadable, unreadable_rasters = [], []
-    # Reopening a large document and its shared dictionaries for every page
-    # costs much more than decoding four pages in one invocation. Keep batches
-    # small: at most four frames. Wide export scans retain enough pixels for
-    # splitting into two readable pages; ordinary reading keeps its old size.
+    # Keep wide scans readable when split into two pages. For bundled books
+    # with a complete page directory, share the decoder across more pages
+    # without increasing the amount of raster data held at once.
     raster_width=3200 if getattr(book,'image_export',None) else 1600
     maximum_frame = raster_width * 1600 * 3 + 1024
     def render(selection, pages, step):
         return run([renderer, '-format=ppm', f'-page={selection}', f'-size={raster_width}x1600', source],
-                   pages * maximum_frame, timeout=40 * pages, step=step, retry_individually=pages > 1,
-                   allow_damaged_page=pages==1)
+                   min(pages,4) * maximum_frame, timeout=40 * min(pages,4), step=step,
+                   retry_individually=pages > 1, allow_damaged_page=pages==1, retry_on_size=pages>4)
 
     def render_bilevel(numbers):
         numbers = [number for number in numbers if number in bilevel_pages]
@@ -1383,6 +1491,8 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         return dump
 
     scan_pages = djvu_bundled_scan_pages(document_dump(), count) if (quick_estimate or count >= 128) and not recovered else []
+    if count >= 128 and not recovered and not book.omit_images:
+        dimensions = djvu_bundled_dimensions(document_dump(), count)
     bilevel_pages = set()
     if context and context['profile'] in {'ask', 'maximum'} and not recovered and not book.omit_images:
         bilevel_pages = djvu_bundled_bilevel_pages(document_dump(), count)
@@ -1406,7 +1516,7 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         pages = end - start + 1
         try:
             raw = run([used, '-n', '-u', '-e', script, source], book.c.MAX_FILE,
-                      timeout=40 * pages, step=f'текст сканов {start}–{end}',
+                      timeout=40 * min(pages,4), step=f'текст сканов {start}–{end}',
                       retry_individually=pages > 1 or not report_damage, allow_damaged_text=True)
         except book.c.ConversionError:
             if report_damage:
@@ -1465,8 +1575,23 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                 damaged_text_pages.append(number)
         return lines
 
-    for first in range(0, count, 4):
-        last = min(count, first + 4); batch_size = last - first
+    def batches():
+        for first, last in djvu_page_batches(count, dimensions or {}, raster_width):
+            if available_pages is None:
+                yield first, last, True
+                continue
+            for available, group in groupby(range(first, last), lambda index: index + 1 in available_pages):
+                indices = list(group)
+                yield indices[0], indices[-1] + 1, available
+
+    for first, last, available in batches():
+        if not available:
+            for number in range(first + 1, last + 1):
+                unreadable_page(book, number)
+                (damaged_text_pages if book.omit_images else unreadable).append(number)
+                book.progress('pages', number, count)
+            continue
+        batch_size = last - first
         if book.omit_images:
             # The author's plain output includes even text stored directly on
             # a page or paragraph, and emits a form feed for every page.
@@ -1497,9 +1622,10 @@ def read_djvu_pages(book, used, renderer, source, recovered):
                                      djvu_control_pages=djvu_control_pages)
                 book.progress('pages', number, count)
             continue
-        # Both text and pixels decode a batch of up to four pages. Give text
-        # the same per-page budget as the raster, within the native idle limit.
+        # Text and pixels must use the same page ranges. Keep their wall
+        # time budget within the native progress monitor's idle limit.
         roots = [None] * batch_size if scan_pages else extract_text(first + 1, last)
+        book.progress('preparing-djvu-batch', first * 3 + 1, 0)
         page_lines = [decode_lines(number, djvu_text_lines(page))
                       for number, page in enumerate(roots, first + 1)]
         # Some creators store the text bounding box in the root zone. Its
@@ -1507,7 +1633,10 @@ def read_djvu_pages(book, used, renderer, source, recovered):
         missing = [i for i, (page, lines) in enumerate(zip(roots, page_lines), first + 1)
                    if lines and (any(page[1:3]) or page[3] <= 0 or page[4] <= 0 or i in legacy_pages)]
         geometry = page_dimensions(missing) if missing else {}
+        if missing:
+            book.progress('preparing-djvu-batch', first * 3 + 2, 0)
         raster = render(f'{first+1}-{last}', batch_size, f'изображения сканов {first+1}–{last}')
+        book.progress('preparing-djvu-batch', first * 3 + 3, 0)
         profile = book.scan_export.profile if book.scan_export is not None else (context or {}).get('profile')
         bitmaps = render_bilevel(range(first+1, last+1)) if profile in {'ask', 'maximum'} else {}
         offset = 0

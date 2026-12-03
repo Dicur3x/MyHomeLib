@@ -17,7 +17,7 @@ uses
   NativeRegressionGuard, System.SysUtils, System.StrUtils, System.Classes, System.Types, System.IOUtils, System.IniFiles, System.JSON, System.Net.HttpClient, System.Net.URLClient, System.Generics.Collections, System.Variants, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ActiveX, Winapi.ShlObj,
   Vcl.Forms, Vcl.Dialogs, Vcl.Themes, Vcl.Styles, Vcl.Clipbrd, Vcl.CheckLst, Vcl.Graphics, Vcl.Menus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Controls, Vcl.StdCtrls, Vcl.ActnList,
   VirtualTrees, VirtualTrees.Types, VirtualTrees.BaseTree, BookTreeView, BookInfoPanel, unit_MHLTheme, unit_FirstUseGuide, unit_ContextToolGuide, unit_HelpTopics, unit_MHLThemePalette, frm_InterfaceColors, unit_BookGallery, unit_UpdateNotes, unit_UpdateTextCache,
-  System.SyncObjs, System.Zip, System.Hash, System.NetEncoding, System.Diagnostics, System.Math, System.DateUtils, Vcl.Imaging.pngimage,
+  System.SyncObjs, System.Zip, System.Hash, System.NetEncoding, System.Diagnostics, System.Math, System.DateUtils, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg,
   unit_BookDeletionReferences, unit_BookDeletionOperation, unit_BookDeletionDialog, unit_BookDeletionSpace,
   unit_MHLArchiveBusy, unit_BookDeletionPreparation, unit_BookDeletionInventory, unit_BookDeletionMembers, unit_BookDeletionBinding, unit_SevenZipDeletionPlan, unit_ArchiveDeletionQueue, unit_ZipMemberDeletion, unit_ImageBounds, unit_BookCache, unit_MHLOperationStatus, unit_Globals, unit_Consts, unit_Interfaces, unit_Localization, unit_TreeUtils, unit_Settings, unit_ReaderCache, unit_BookMetadataCache, unit_FB2Utils, unit_MHLGenerics, FictionBook_21, unit_BookColumnFilters, unit_BookInfoPreview, unit_PackageBookCover, unit_CollectionMerge, unit_BookDuplicates, frm_BookDuplicates, frm_CollectionBackup, unit_CollectionBackup, unit_SeriesAliases, unit_CatalogSources, frm_CatalogSources, unit_CollectionSpace, unit_Database_SQLite, SQLiteWrap, SQLite3, SQLiteProfile,
   unit_MHLHttpClient, unit_MHLExternalTools, unit_MHLArchiveHelpers, unit_WebPCompat, unit_ExportToDeviceThread, unit_AuthorInfo, unit_Helpers,
@@ -27,7 +27,7 @@ uses
   frm_ExportToDeviceProgressForm, unit_ReaderDocument, unit_SearchPresets, unit_xmlUtils,
   MHLButtonedEdit, MHLLinkLabel, MHLSplitter, unit_Columns,
   unit_SystemDatabase_SQLite,
-  unit_WorkerThread, unit_CollectionWorkerThread, unit_libupdateThread, unit_ImportFB2Thread,
+  unit_WorkerThread, unit_CollectionWorkerThread, unit_libupdateThread, unit_ImportFB2Thread, unit_LiveFolders, unit_LiveFolderScan, unit_CalibreLibrary,
   unit_ImportFBDThread, unit_ImportMetabibThread,
   unit_ReaderPalette, unit_ReaderRaster, unit_ReaderPDF, unit_ReaderLaunch, unit_ReaderDOC, unit_ReaderOffice, unit_ReaderKindle, unit_ReaderFormats, unit_ReaderLegacy, unit_ReaderSession, unit_ReaderSessionRunner, unit_ReaderRestartState,
   unit_MetadataSyncTypes, unit_CollectionMetadataSync, frm_BookMetadataFill, unit_NCWParams,
@@ -3388,7 +3388,7 @@ begin
   Moved := Book; Moved.CollectionRoot := Shifted.Root;
   Require(MergeSourceKey(Sources[0],Book)=MergeSourceKey(Shifted,Moved),
     'Source file identity changes when its root moves');
-  for Policy := Low(TCollectionMergePolicy) to High(TCollectionMergePolicy) do
+  for Policy := mpKeepAll to mpSmallestFile do
   begin
     TargetID := SystemDB.CreateCollection('Collision target '+IntToStr(Ord(Policy)), Settings.AppPath,
       'collision-target-'+IntToStr(Ord(Policy))+'.hlc2', CT_EXTERNAL_LOCAL_FB, Settings.AppPath+'genres_fb2.glst');
@@ -3468,7 +3468,7 @@ begin
   Sources[0].DatabaseFile := SystemDB.GetCollectionInfo(HighSource.CollectionID).DBFileName;
   Sources[1].ID := 'policy-low'; Sources[1].Name := 'Low'; Sources[1].Collection := LowSource;
   Sources[1].DatabaseFile := SystemDB.GetCollectionInfo(LowSource.CollectionID).DBFileName;
-  for Policy := Low(TCollectionMergePolicy) to High(TCollectionMergePolicy) do
+  for Policy := mpKeepAll to mpSmallestFile do
   begin
     Sources[0].LibraryNamespace := 'flibusta'; Sources[1].LibraryNamespace := 'flibusta';
     TargetID := SystemDB.CreateCollection('Policy target ' + IntToStr(Ord(Policy)), Settings.AppPath,
@@ -4496,6 +4496,108 @@ begin
     Require(THashSHA2.GetHashStringFromFile(Archive)=Hash,'Merge rewrote original archive');
   finally Plan.Free; end;
   Writeln('PASS bounded merge archive paths refresh between operations and reject stale ZIP/7z previews before writes');
+end;
+
+procedure TestCollectionExactFiles;
+var Source, Target: IBookCollection; SourceID, TargetID, TargetBook, SameArchiveBook,
+  CollisionBook, SameLooseBook, EarlyBook, LateBook, PackedBook, PpmdBook, MissingBook, Count: Integer;
+  Sources: TMergeSources; Plan: TCollectionMergePlan; Root, TargetPath, SourcePath, Before: string;
+  Data, Collision, NewData: TBytes; Book: TBookRecord; Rejected: Boolean; Iterator: IBookIterator;
+  function AddLocated(const Collection: IBookCollection; const Title, Folder, FileName: string): Integer;
+  begin
+    Result:=AddBook(Collection,Title,'Author','ru','','prose_contemporary');
+    Collection.GetBookRecord(CreateBookKey(Result,Collection.CollectionID),Book,True);
+    Book.Folder:=Folder; Book.FileName:=FileName; Book.FileExt:='.txt';
+    Book.Size:=500; // An outdated INPX size must not override the archive's size.
+    Include(Book.BookProps,bpIsLocal);
+    Collection.UpdateBook(Book);
+  end;
+  procedure MakeZip(const Path, Name: string; const Contents: TBytes);
+  var Zip: TZipFile;
+  begin
+    Zip:=TZipFile.Create;
+    try Zip.Open(Path,zmWrite); Zip.Add(Contents,Name); Zip.Close;
+    finally Zip.Free; end;
+  end;
+  procedure MakeCompressed(const Path, Name, ArchiveType, Method: string; const Contents: TBytes);
+  var Log: TMemoryStream; Tool: string;
+  begin
+    Tool:=FindFullSevenZip(Settings.AppPath);
+    Require(Tool<>'','7-Zip test runtime is missing');
+    TFile.WriteAllBytes(Root+Name,Contents);
+    Log:=TMemoryStream.Create;
+    try RunExternalToolToStream(Tool,['a','-y','-t'+ArchiveType,Method,Path,Root+Name],Log);
+    finally Log.Free; end;
+  end;
+begin
+  Root:=Settings.AppPath+'exact-files\'; ForceDirectories(Root);
+  SourceID:=SystemDB.CreateCollection('Exact source',Root,'exact-source.hlc2',CT_EXTERNAL_LOCAL_FB,Settings.AppPath+'genres_fb2.glst');
+  TargetID:=SystemDB.CreateCollection('Exact target',Root,'exact-target.hlc2',CT_EXTERNAL_LOCAL_FB,Settings.AppPath+'genres_fb2.glst');
+  Source:=SystemDB.GetCollection(SourceID); Target:=SystemDB.GetCollection(TargetID);
+  Data:=TBytes.Create($77,$BC,$70,$B3,$5A,$8D,$51,$D4);
+  Collision:=TBytes.Create($F7,$E9,$DA,$68,$05,$88,$96,$16); // Same length and CRC32 as Data.
+  NewData:=TEncoding.UTF8.GetBytes(StringOfChar('p',12000)+'Another file in this import');
+  TargetPath:=Root+'base.zip'; SourcePath:=Root+'renamed.zip';
+  MakeZip(TargetPath,'base.txt',Data);
+  MakeZip(SourcePath,'Renamed.txt',Data);
+  MakeZip(Root+'crc.zip','collision.txt',Collision);
+  MakeZip(Root+'z.zip','early.txt',NewData);
+  MakeZip(Root+'a.zip','late.txt',NewData);
+  MakeCompressed(Root+'packed.7z','packed.txt','7z','-mx=9',Data);
+  MakeCompressed(Root+'ppmd.zip','ppmd.txt','zip','-mm=PPMd',NewData);
+  var Ppmd:=TZipFile.Create;
+  try
+    Ppmd.Open(Root+'ppmd.zip',zmRead);
+    Require(Ppmd.FileInfos[0].CompressionMethod=98,'ZIP fixture must use PPMd');
+  finally Ppmd.Free; end;
+  TFile.WriteAllBytes(Root+'loose.txt',Data);
+  Before:=THashSHA2.GetHashStringFromFile(TargetPath);
+  TargetBook:=AddLocated(Target,'Keep the existing title','base.zip','base');
+  Target.SetRate(CreateBookKey(TargetBook,TargetID),5);
+  Target.SetProgress(CreateBookKey(TargetBook,TargetID),42);
+  SameArchiveBook:=AddLocated(Source,'Different catalog title','renamed.zip','renamed');
+  CollisionBook:=AddLocated(Source,'Same size and CRC, different content','crc.zip','collision');
+  SameLooseBook:=AddLocated(Source,'Loose duplicate',Root,'loose');
+  EarlyBook:=AddLocated(Source,'Incoming duplicate with earlier ID','z.zip','early');
+  LateBook:=AddLocated(Source,'Incoming duplicate with earlier path','a.zip','late');
+  PackedBook:=AddLocated(Source,'Duplicate in a 7z archive','packed.7z','packed');
+  PpmdBook:=AddLocated(Source,'Incoming duplicate in a PPMd archive','ppmd.zip','ppmd');
+  MissingBook:=AddLocated(Source,'Unavailable archive member','base.zip','absent');
+  SetLength(Sources,1);
+  Sources[0].ID:='exact-source'; Sources[0].Name:='Exact source';
+  Sources[0].Root:=Root; Sources[0].Collection:=Source; Sources[0].LibraryNamespace:='librusec';
+  Sources[0].DatabaseFile:=SystemDB.GetCollectionInfo(SourceID).DBFileName;
+  Target.SetProperty(PROP_SOURCE_LIBRARY,'flibusta');
+  Plan:=TCollectionMergePlan.Create(Target,Sources,SystemDB,mpExactFiles);
+  try
+    Plan.Preview;
+    Require((Plan.ExactDuplicates=5) and (Plan.Duplicates=5) and (Plan.NewBooks=3),'Exact-content preview lost a file or accepted a CRC collision');
+    MakeZip(SourcePath,'Renamed.txt',NewData);
+    Rejected:=False;
+    try Plan.ApplyToSnapshot;
+    except on E: EReadError do Rejected:=E.Message.Contains('изменился после проверки'); end;
+    Require(Rejected,'Merge accepted an archive changed after review');
+    Require(SourceBookMapping(Target,Sources[0],SameArchiveBook)=0,'Stale review wrote a source mapping');
+    MakeZip(SourcePath,'Renamed.txt',Data);
+    Plan.Preview; Plan.ApplyToSnapshot;
+    Require(SourceBookMapping(Target,Sources[0],SameArchiveBook)=TargetBook,'Rename in another ZIP was not matched');
+    Require(SourceBookMapping(Target,Sources[0],SameLooseBook)=TargetBook,'Loose file did not match a ZIP member');
+    Require(SourceBookMapping(Target,Sources[0],PackedBook)=TargetBook,'7z file did not match a ZIP member');
+    Require(SourceBookMapping(Target,Sources[0],CollisionBook)<>TargetBook,'CRC collision was merged');
+    Require(SourceBookMapping(Target,Sources[0],EarlyBook)=SourceBookMapping(Target,Sources[0],LateBook),'Duplicate inside one source remained');
+    Require(SourceBookMapping(Target,Sources[0],PpmdBook)=SourceBookMapping(Target,Sources[0],LateBook),'PPMd file did not match a new ZIP entry');
+    Require(SourceBookMapping(Target,Sources[0],MissingBook)>0,'Unavailable content was skipped');
+    Target.GetBookRecord(CreateBookKey(TargetBook,TargetID),Book,False);
+    Require((Book.Title='Keep the existing title') and (Book.Rate=5) and (Book.Progress=42),'Exact import changed the existing card');
+    Require(Length(Target.GetCatalogBookCopies(Book.BookKey))=4,'Alternative paths are missing');
+    Require(THashSHA2.GetHashStringFromFile(TargetPath)=Before,'Original archive was changed');
+    Plan.Preview; Require(Plan.NewBooks=0,'A repeat of the same import created books');
+    Plan.ApplyToSnapshot;
+    Iterator:=Target.GetBookIterator(bmAll,False); Count:=0;
+    while Iterator.Next(Book) do Inc(Count);
+    Require(Count=4,'Repeated exact import changed the number of books');
+  finally Plan.Free; end;
+  Writeln('PASS exact files across ZIP archives and disk, CRC collisions, stale review and repeated import');
 end;
 
 function FeedbackButton(Form: TCustomForm; const Prefix: string): TButton;
@@ -7723,6 +7825,8 @@ begin
         TestCatalogSources
       else if ParamStr(1) = 'collection-merge' then
         TestCollectionMerge
+      else if ParamStr(1) = 'collection-exact-files' then
+        TestCollectionExactFiles
       else if ParamStr(1) = 'book-preview' then
         TestAsyncBookPreview
       else if ParamStr(1) = 'first-book-list' then

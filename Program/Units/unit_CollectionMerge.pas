@@ -3,10 +3,10 @@
 interface
 
 uses System.SysUtils, System.Classes, System.Generics.Collections,
-  unit_Interfaces, unit_Globals;
+  unit_Interfaces, unit_Globals, unit_CollectionExactFiles;
 
 type
-  TCollectionMergePolicy = (mpKeepAll, mpSourcePriority, mpSmallestFile);
+  TCollectionMergePolicy = (mpKeepAll, mpSourcePriority, mpSmallestFile, mpExactFiles);
   TMergeSource = record
     ID, Name, DatabaseFile, Root, LibraryNamespace: string;
     Collection: IBookCollection;
@@ -30,6 +30,9 @@ type
     FResolvedContainers: TDictionary<string,string>;
     FIdentities: TDictionary<string, Integer>;
     FTargetUserValues: TDictionary<Integer, TMergeUserValues>;
+    FExactFiles: TCollectionExactFiles;
+    FExactMatches: TDictionary<string, string>;
+    FExactDuplicates: Integer;
     FPolicy: TCollectionMergePolicy;
     FTargetNamespace: string;
     FReport: TStringList;
@@ -67,6 +70,7 @@ type
     property FullReportFile: string read FFullReportFile;
     property NewBooks: Integer read FNewBooks;
     property Duplicates: Integer read FDuplicates;
+    property ExactDuplicates: Integer read FExactDuplicates;
     property Conflicts: Integer read FConflicts;
     property Total: Integer read FTotal;
     property ReadCacheHits: Integer read FReadCacheHits;
@@ -136,7 +140,8 @@ begin
     LowerCase(Trim(Book.Title)) + #1 + LowerCase(Trim(Book.Lang)) + #1 + LowerCase(Book.FileExt));
 end;
 
-function PhysicalIdentityAt(const Book: TBookRecord; const Resolved: string): string;
+function PhysicalIdentityAt(const Book: TBookRecord; const Resolved: string;
+  ExactMemberCase: Boolean = False): string;
 var Container, Name: string;
 begin
   Container := Resolved;
@@ -145,7 +150,8 @@ begin
     Name := Book.FileName;
     if not SameText(ExtractFileExt(Name), Book.FileExt) then Name := Name + Book.FileExt;
     // An archive index may change between INPX revisions; the member name is stable.
-    Result := LowerCase(Container + #1 + StringReplace(Name, '/', '\', [rfReplaceAll]));
+    if not ExactMemberCase then Name:=LowerCase(Name);
+    Result := LowerCase(Container) + #1 + StringReplace(Name, '/', '\', [rfReplaceAll]);
   end
   else Result := LowerCase(TPath.GetFullPath(Book.GetBookFileName(Container)));
   Result := THashSHA2.GetHashString(Result);
@@ -262,11 +268,13 @@ begin
   FIdentities := TDictionary<string, Integer>.Create;
   FTargetUserValues:=TDictionary<Integer,TMergeUserValues>.Create;
   FStamps := TDictionary<string, string>.Create;
+  if FPolicy=mpExactFiles then FExactMatches:=TDictionary<string,string>.Create;
 end;
 
 destructor TCollectionMergePlan.Destroy;
 begin
   FResolvedContainers.Free; FReportWriter.Free;
+  FExactFiles.Free; FExactMatches.Free;
   try
     if (FFullReportFile <> '') and FileExists(FFullReportFile) then TFile.Delete(FFullReportFile);
   except
@@ -317,8 +325,8 @@ begin
 end;
 
 procedure TCollectionMergePlan.LoadTarget(const Canceled: TMergeCanceled);
-var Iterator: IPublisherSeriesIndexIterator; Book: TBookRecord; Stamp, Identity: string;
-  Count, Total: Integer; Values: TMergeUserValues;
+var Iterator: IPublisherSeriesIndexIterator; Book: TBookRecord; Stamp, Identity, Container, Physical: string;
+  Count, Total: Integer; Values: TMergeUserValues; Candidate: TCollectionFileCandidate;
 begin
   FResolvedContainers.Clear; FLocations.Clear; FIdentities.Clear; FTargetUserValues.Clear;
   Iterator := FTarget.GetPublisherSeriesIndexIterator;
@@ -327,7 +335,12 @@ begin
   while Iterator.Next(Book, Stamp) do
   begin
     if Assigned(Canceled) and Canceled() then raise EAbort.Create('Операция отменена.');
-    FLocations.AddOrSetValue(PhysicalIdentityAt(Book,ResolvedContainer(Book)), Book.BookKey.BookID);
+    Container:=ResolvedContainer(Book);
+    Physical:=PhysicalIdentityAt(Book,Container,FPolicy=mpExactFiles);
+    if (FPolicy<>mpExactFiles) or not (bpIsDeleted in Book.BookProps) then
+      FLocations.AddOrSetValue(Physical, Book.BookKey.BookID);
+    if Assigned(FExactFiles) and FExactFiles.Prepare(Book,Container,Physical,Candidate) then
+      FExactFiles.Add(Candidate,Book.BookKey.BookID);
     // These fields are already in the lightweight snapshot. Store only personal
     // values, avoiding a second random database read for every matched book.
     if (Book.Rate<>0) or (Book.Progress<>0) then
@@ -335,7 +348,7 @@ begin
       Values.Rate:=Book.Rate; Values.Progress:=Book.Progress;
       FTargetUserValues.Add(Book.BookKey.BookID,Values);
     end;
-    if FPolicy <> mpKeepAll then
+    if FPolicy in [mpSourcePriority,mpSmallestFile] then
     begin
       Identity := BookLibraryIdentity(Book, FTargetNamespace);
       if (Identity <> '') and not FIdentities.ContainsKey(Identity) then
@@ -349,14 +362,24 @@ end;
 
 procedure TCollectionMergePlan.Preview(const Progress: TMergeProgress; const Canceled: TMergeCanceled);
 var Source: TMergeSource; Iterator: IPublisherSeriesIndexIterator; Book: TBookRecord;
-  Key, CompareKey, Identity: string; ID, Count, SourceNew, SourceLinked, SourcePhysical: Integer;
-  AlreadyLinked: Boolean; Seen: TDictionary<string, TMergeUserValues>;
+  Key, CompareKey, Identity, Container, PreferredPhysical: string;
+  ID, Count, SourceNew, SourceLinked, SourcePhysical: Integer;
+  AlreadyLinked, CanCompare: Boolean; Seen: TDictionary<string, TMergeUserValues>;
   Locations, Identities: TDictionary<string, Integer>;
   Values: TMergeUserValues; ReportID: TGUID; Stamp, TargetFile: string;
   DB: TSQLiteDatabase; Lookup: TSQLiteQuery; Summaries: TStringList;
+  Candidate: TCollectionFileCandidate;
 begin
   FReady := False; FNewBooks := 0; FDuplicates := 0; FConflicts := 0; FTotal := 0; Count := 0;
   FReport.Clear; FSourceLookupCount:=0; CaptureStamps;
+  if FPolicy=mpExactFiles then
+  begin
+    FreeAndNil(FExactFiles);
+    FExactMatches.Clear;
+    FExactDuplicates:=0;
+    FExactFiles:=TCollectionExactFiles.Create(function: Boolean
+      begin Result:=Assigned(Canceled) and Canceled(); end);
+  end;
   if Assigned(FBookLookup) then
   begin FResolvedContainers.Clear; FLocations.Clear; FIdentities.Clear; FTargetUserValues.Clear; end
   else LoadTarget(Canceled);
@@ -378,8 +401,8 @@ begin
     // The primary-key prefix range avoids scanning millions of legacy keys.
     // Only links belonging to a participating source can affect this plan.
     for Source in FSources do
-      if DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM CatalogSourceBooks WHERE SourceKey>=? AND SourceKey<?)',
-        [Source.ID+':file:',Source.ID+':file;'])<>0 then
+      if (FPolicy<>mpExactFiles) and (DB.QuerySingleInt('SELECT EXISTS(SELECT 1 FROM CatalogSourceBooks WHERE SourceKey>=? AND SourceKey<?)',
+        [Source.ID+':file:',Source.ID+':file;'])<>0) then
       begin FHasStableSourceLinks:=True; Break; end;
     Lookup := DB.NewQuery('SELECT l.BookID FROM CatalogSourceBooks l JOIN Books b ON b.BookID=l.BookID WHERE l.SourceKey=?');
     for Source in FSources do
@@ -389,12 +412,16 @@ begin
       mpKeepAll: AddReport('Режим: сохранить все разные копии. Одинаковые числовые LIBID разных источников не объединяются.');
       mpSourcePriority: AddReport('Режим: объединить проверенные ID одной библиотеки; файл выбирается по порядку источников сверху вниз.');
       mpSmallestFile: AddReport('Режим: объединить проверенные ID одной библиотеки; предпочитать меньший файл. Размер не определяет качество.');
+      mpExactFiles: AddReport('Режим: дополнительные копии с одинаковым содержимым добавляются к существующей записи. Сведения карточки и основной путь сохраняются.');
     end;
-    if FPolicy <> mpKeepAll then
+    if FPolicy in [mpSourcePriority,mpSmallestFile] then
       AddReport('Нужны одинаковые исходная библиотека, ID, название, язык и формат. Все пути к копиям сохраняются; исходные файлы не удаляются.');
-    AddReport('Названия серий не исправляются. Авторы, жанры, все серии и группы дополняются.');
-    AddReport('Оценка и прогресс назначения сохраняются; при пустом значении берётся источник.');
-    AddReport('Разные отзывы сохраняются вместе с названием источника. Книги и источники не удаляются.');
+    if FPolicy<>mpExactFiles then
+    begin
+      AddReport('Названия серий не исправляются. Авторы, жанры, все серии и группы дополняются.');
+      AddReport('Оценка и прогресс назначения сохраняются; при пустом значении берётся источник.');
+      AddReport('Разные отзывы сохраняются вместе с названием источника. Книги и источники не удаляются.');
+    end;
     AddReport('');
     for Source in FSources do
     begin
@@ -404,13 +431,14 @@ begin
       while Iterator.Next(Book, Stamp) do
       begin
         if Assigned(Canceled) and Canceled() then raise EAbort.Create('Предпросмотр отменён.');
-        Key := PhysicalIdentityAt(Book,ResolvedContainer(Book));
+        Container:=ResolvedContainer(Book);
+        Key := PhysicalIdentityAt(Book,Container,FPolicy=mpExactFiles);
         ID:=0;
         if Assigned(FBookLookup) then ID:=FBookLookup(Source,Book)
         else if FHasStableSourceLinks then
         begin
           Inc(FSourceLookupCount);
-          Lookup.Reset; Lookup.SetParam(0,SourceKeyAt(Source,Book,ResolvedContainer(Book))); Lookup.Open;
+          Lookup.Reset; Lookup.SetParam(0,SourceKeyAt(Source,Book,Container)); Lookup.Open;
           if not Lookup.Eof then ID:=Lookup.FieldAsInt(0);
           Lookup.Reset;
         end;
@@ -425,11 +453,25 @@ begin
         if ID = 0 then Locations.TryGetValue(Key, ID);
         if ID = 0 then FLocations.TryGetValue(Key, ID);
         Identity := '';
-        if FPolicy <> mpKeepAll then
+        if FPolicy in [mpSourcePriority,mpSmallestFile] then
         begin
           Identity := BookLibraryIdentity(Book, Source.LibraryNamespace);
           if (ID = 0) and (Identity <> '') then Identities.TryGetValue(Identity, ID);
           if (ID = 0) and (Identity <> '') then FIdentities.TryGetValue(Identity, ID);
+        end;
+        CanCompare:=False;
+        if (ID=0) and Assigned(FExactFiles) then
+        begin
+          CanCompare:=FExactFiles.Prepare(Book,Container,Key,Candidate);
+          if CanCompare then
+          begin
+            ID:=FExactFiles.FindMatch(Candidate,PreferredPhysical);
+            if ID<>0 then
+            begin
+              Inc(FExactDuplicates);
+              FExactMatches.Add(Source.ID+':'+IntToStr(Book.BookKey.BookID),PreferredPhysical);
+            end;
+          end;
         end;
         CompareKey := Key;
         if Identity <> '' then CompareKey := 'identity:' + Identity;
@@ -442,7 +484,7 @@ begin
         begin
           Inc(FDuplicates);
           if AlreadyLinked then Inc(SourceLinked) else Inc(SourcePhysical);
-          AddReport(Format('Совпадение: %s | %s | %s', [Source.Name, Book.Title, Book.GetBookFileName(ResolvedContainer(Book))]));
+          AddReport(Format('Совпадение: %s | %s | %s', [Source.Name, Book.Title, Book.GetBookFileName(Container)]));
           if ((Book.Rate <> 0) and (Values.Rate <> 0) and (Book.Rate <> Values.Rate)) or
             ((Book.Progress <> 0) and (Values.Progress <> 0) and (Book.Progress <> Values.Progress)) then
           begin
@@ -451,7 +493,10 @@ begin
               [Values.Rate, Book.Rate, Values.Progress, Book.Progress]));
           end;
         end
-        else begin Inc(FNewBooks); Inc(SourceNew); ID := -FNewBooks; CompareKey := 'book:' + IntToStr(ID); end;
+        else begin
+          Inc(FNewBooks); Inc(SourceNew); ID := -FNewBooks; CompareKey := 'book:' + IntToStr(ID);
+          if CanCompare then FExactFiles.Add(Candidate,ID);
+        end;
         if Values.Rate = 0 then Values.Rate := Book.Rate;
         if Values.Progress = 0 then Values.Progress := Book.Progress;
         Seen.AddOrSetValue(CompareKey, Values);
@@ -467,10 +512,18 @@ begin
       FReportWriter.WriteLine(Summaries[Summaries.Count-1]);
     end;
     for ID := Summaries.Count-1 downto 0 do FReport.Insert(0, Summaries[ID]);
+    if Assigned(FExactFiles) then
+    begin
+      FReport.Insert(0,Format('По содержимому совпали %d файлов. Не удалось сравнить по содержимому %d записей.',
+        [FExactDuplicates,FExactFiles.Unavailable]));
+      FReportWriter.WriteLine(FReport[0]);
+    end;
     FReport.Insert(0, Format('Новых книг: %d. Совпадений: %d. Конфликтов пользовательских значений: %d.',
       [FNewBooks, FDuplicates, FConflicts]));
     FReportWriter.WriteLine(FReport[0]); CheckStamps; FReady := True;
-  finally Summaries.Free; Lookup.Free; DB.Free;
+  finally
+    if Assigned(FExactFiles) then FExactFiles.ReleaseIndex;
+    Summaries.Free; Lookup.Free; DB.Free;
     Identities.Free; Locations.Free; Seen.Free; FreeAndNil(FReportWriter); end;
 end;
 
@@ -511,7 +564,8 @@ end;
 procedure TCollectionMergePlan.ApplyInternal(const BackupFolder: string; const Progress: TMergeProgress;
   const Canceled: TMergeCanceled);
 var Source: TMergeSource; Iterator: IBookIterator; Book, Existing: TBookRecord;
-  ID, I, Count, OriginalID: Integer; Physical, SourceKey, Identity: string; DestinationKey: TBookKey;
+  ID, I, Count, OriginalID: Integer; Physical, SourceKey, Identity, PreferredPhysical, Container: string;
+  DestinationKey: TBookKey;
   IncomingCopy, UserFields: TBookRecord; KeepExistingFile, KeepExistingMetadata, Changed, AuthorsChanged, GenresChanged: Boolean;
   Seen: TDictionary<Integer, Boolean>; Remap: TDictionary<string, Integer>;
   Series, Publishers, OldSeries, OldPublishers: TBookSeries; Sequence: TBookSeriesData; Genre: TGenreData;
@@ -528,6 +582,9 @@ var Source: TMergeSource; Iterator: IBookIterator; Book, Existing: TBookRecord;
   MergeUpdater: IBookMergeMetadataUpdater; DeltaUpdater: IBookMergeMetadataDeltaUpdater;
   OriginalCopyRecorder: IBookMergeOriginalCopyRecorder;
   SourceSeriesProvider: IBookSeriesStreamProvider; SourceSeriesStream: IBookSeriesReadStream;
+  DeferredMatches: TList<Integer>;
+  DeferredIndex: Integer;
+  ReadingDeferred: Boolean;
   procedure PrepareReadSnapshot;
   {$IFDEF WIN64}
   var Memory: TMemoryStatusEx; Budget, Used, EntryBytes: UInt64;
@@ -670,6 +727,25 @@ var Source: TMergeSource; Iterator: IBookIterator; Book, Existing: TBookRecord;
       DB.Free; RecordSQLiteProfile('merge','phase','backups',Started);
     end;
   end;
+  procedure CaptureExistingCopy;
+  var FileKey: string;
+  begin
+    if Seen.ContainsKey(ID) then Exit;
+    FileKey:='base:' + PhysicalIdentityAt(Existing,ResolvedContainer(Existing));
+    if Assigned(OriginalCopyRecorder) then
+      OriginalCopyRecorder.CaptureOriginalCopyIfMissing(FileKey,Existing.CollectionName,Existing)
+    else if Length(FTarget.GetCatalogBookCopies(Existing.BookKey))=0 then
+      FTarget.SetCatalogBookCopy(FileKey,Existing.CollectionName,Existing);
+  end;
+  procedure MapSourceBook;
+  begin
+    FTarget.SetCatalogBookID(SourceKey,ID);
+    FLocations.AddOrSetValue(Physical,ID);
+    Seen.AddOrSetValue(ID,True);
+    Remap.AddOrSetValue(Source.ID+':'+IntToStr(OriginalID),ID);
+    Inc(Count); NotifyMergeTestPoint('rows-written');
+    if Assigned(Progress) and (Count mod 100=0) then Progress(Count,FTotal);
+  end;
 begin
   if not FReady then raise Exception.Create('Сначала выполните предпросмотр объединения.');
   FCommitted:=False; FCatalogCommitted:=False; CheckStamps; CheckResolvedContainers;
@@ -696,7 +772,10 @@ begin
       Manifest.SaveToFile(TPath.Combine(BackupFolder, 'restore-paths.txt'), TEncoding.UTF8);
     finally Manifest.Free; end;
   end;
-  CheckStamps; CheckResolvedContainers; FResolvedContainers.Clear;
+  CheckStamps; CheckResolvedContainers;
+  if Assigned(FExactFiles) then FExactFiles.CheckMatchStamps(function: Boolean
+    begin Result:=Assigned(Canceled) and Canceled(); end);
+  FResolvedContainers.Clear;
   if Assigned(FBeforeBegin) then FBeforeBegin(FTarget);
   if BackupFolder<>'' then
     TFile.WriteAllText(TPath.Combine(BackupFolder, 'status.txt'), 'Подготовлено', TEncoding.UTF8);
@@ -707,6 +786,8 @@ begin
   GenreCache := TDictionary<string, TGenreData>.Create;
   ImportCache := TImportCache.Create;
   Mapped := TUserData.Create; StoredBooks := nil; CachedBooks := nil; CachedSeries:=nil;
+  DeferredMatches:=nil;
+  if Assigned(FExactMatches) then DeferredMatches:=TList<Integer>.Create;
   FReadCacheHits:=0; FReadCacheBooks:=0; Count := 0; SystemStarted := False;
   Supports(FTarget,IBookMergeOriginalCopyRecorder,OriginalCopyRecorder);
   SavedHide := FTarget.GetHideDeleted; SavedLocal := FTarget.GetShowLocalOnly;
@@ -729,6 +810,9 @@ begin
       for Source in FSources do
       begin
         AuthorCache.Clear;
+        DeferredIndex:=0;
+        ReadingDeferred:=False;
+        if Assigned(DeferredMatches) then DeferredMatches.Clear;
         Iterator := AllBooks(Source.Collection, True);
         SourceSeriesStream:=nil;
         if Supports(Source.Collection,IBookSeriesStreamProvider,SourceSeriesProvider) then
@@ -736,23 +820,52 @@ begin
         while True do
         begin
           PhaseStarted := SQLiteProfileClock;
-          HasNext := Iterator.Next(Book);
+          HasNext:=not ReadingDeferred and Iterator.Next(Book);
           RecordSQLiteProfile('merge','phase','read-source',PhaseStarted);
-          if not HasNext then Break;
+          if not HasNext then
+          begin
+            ReadingDeferred:=True;
+            if not Assigned(DeferredMatches) or (DeferredIndex>=DeferredMatches.Count) then Break;
+            Source.Collection.GetBookRecord(CreateBookKey(DeferredMatches[DeferredIndex],Source.Collection.CollectionID),Book,False);
+            Inc(DeferredIndex);
+          end;
           if Assigned(Canceled) and Canceled() then raise EAbort.Create('Объединение отменено.');
           PhaseStarted := SQLiteProfileClock;
           OriginalID := Book.BookKey.BookID;
-          Physical := PhysicalIdentityAt(Book,ResolvedContainer(Book)); SourceKey := SourceKeyAt(Source,Book,ResolvedContainer(Book));
+          Container:=ResolvedContainer(Book);
+          Physical := PhysicalIdentityAt(Book,Container,FPolicy=mpExactFiles);
+          SourceKey := SourceKeyAt(Source,Book,Container);
           ID:=0;
           if Assigned(FBookLookup) then ID:=FBookLookup(Source,Book)
           else if FHasStableSourceLinks then
           begin Inc(FSourceLookupCount); ID:=FTarget.GetCatalogBookID(SourceKey); end;
           if ID = 0 then FLocations.TryGetValue(Physical, ID);
           Identity := '';
-          if FPolicy <> mpKeepAll then
+          if FPolicy in [mpSourcePriority,mpSmallestFile] then
           begin
             Identity := BookLibraryIdentity(Book, Source.LibraryNamespace);
             if (ID = 0) and (Identity <> '') then FIdentities.TryGetValue(Identity, ID);
+          end;
+          if Assigned(FExactMatches) then
+          begin
+            if (ID=0) and FExactMatches.TryGetValue(Source.ID+':'+IntToStr(OriginalID),PreferredPhysical) and
+              not FLocations.TryGetValue(PreferredPhysical,ID) then
+            begin
+              if ReadingDeferred then
+                raise EReadError.Create('Совпавшая книга отсутствует в плане. Проверьте источники ещё раз.');
+              DeferredMatches.Add(OriginalID);
+              Continue;
+            end;
+            if ID<>0 then
+            begin
+              ReadExisting(ID,Existing);
+              CaptureExistingCopy;
+              IncomingCopy:=Book;
+              IncomingCopy.BookKey:=Existing.BookKey;
+              FTarget.SetCatalogBookCopy(SourceKey,Source.Name,IncomingCopy);
+              MapSourceBook;
+              Continue;
+            end;
           end;
           RecordSQLiteProfile('merge','phase','identify-and-lookup',PhaseStarted);
           IncomingCopy := Book;
@@ -765,7 +878,7 @@ begin
           Publishers := Book.PublisherSeries;
           RecordSQLiteProfile('merge','phase','read-source-series',PhaseStarted);
           PhaseStarted := SQLiteProfileClock;
-          Book.Folder := ResolvedContainer(Book);
+          Book.Folder := Container;
           if not (Book.GetBookFormat(Book.Folder) in [bfFb2Archive, bfRawArchive]) then
             Book.Folder := IncludeTrailingPathDelimiter(Book.Folder);
           Book.CollectionRoot := FTarget.CollectionRoot;
@@ -811,14 +924,7 @@ begin
             ReadExisting(ID,Existing);
             RecordSQLiteProfile('merge','phase','read-existing-book',PhaseStarted);
             PhaseStarted := SQLiteProfileClock;
-            if (FPolicy <> mpKeepAll) and not Seen.ContainsKey(ID) then
-            begin
-              if Assigned(OriginalCopyRecorder) then
-                OriginalCopyRecorder.CaptureOriginalCopyIfMissing('base:' +
-                  PhysicalIdentityAt(Existing,ResolvedContainer(Existing)),Existing.CollectionName,Existing)
-              else if Length(FTarget.GetCatalogBookCopies(Existing.BookKey))=0 then
-                FTarget.SetCatalogBookCopy('base:' + PhysicalIdentityAt(Existing,ResolvedContainer(Existing)),Existing.CollectionName,Existing);
-            end;
+            if FPolicy<>mpKeepAll then CaptureExistingCopy;
             KeepExistingFile := ((FPolicy = mpSourcePriority) and Seen.ContainsKey(ID)) or
               ((FPolicy = mpSmallestFile) and (Existing.Size > 0) and
                 ((Book.Size <= 0) or (Book.Size >= Existing.Size)));
@@ -937,10 +1043,7 @@ begin
           if Changed and Assigned(CachedSeries) then CachedSeries.Remove(ID);
           RecordSQLiteProfile('merge','phase','system-card-update',PhaseStarted);
           PhaseStarted := SQLiteProfileClock;
-          FTarget.SetCatalogBookID(SourceKey, ID); FLocations.AddOrSetValue(Physical, ID); Seen.AddOrSetValue(ID, True);
-          Remap.AddOrSetValue(Source.ID + ':' + IntToStr(OriginalID), ID);
-          Inc(Count); NotifyMergeTestPoint('rows-written');
-          if Assigned(Progress) and (Count mod 100 = 0) then Progress(Count, FTotal);
+          MapSourceBook;
           RecordSQLiteProfile('merge','phase','source-map-and-progress',PhaseStarted);
         end;
       end;
@@ -978,6 +1081,8 @@ begin
       if Assigned(FBeforeCommit) then FBeforeCommit(FTarget);
       NotifyMergeTestPoint('before-commit');
       if Assigned(Canceled) and Canceled() then raise EAbort.Create('Объединение отменено.');
+      if Assigned(FExactFiles) then FExactFiles.CheckMatchStamps(function: Boolean
+        begin Result:=Assigned(Canceled) and Canceled(); end);
       // Once saving starts, finish both stores. A late stop must not interrupt
       // COMMIT or the restoration needed if the other store fails.
       SQLiteCancelCallback:=nil;
@@ -1016,7 +1121,7 @@ begin
     FTarget.SetHideDeleted(SavedHide); FTarget.SetShowLocalOnly(SavedLocal);
     SourceSeriesStream:=nil; SourceSeriesProvider:=nil;
     CachedSeries.Free; CachedBooks.Free; StoredBooks.Free; ImportCache.Free; GenreCache.Free; AuthorCache.Free;
-    Mapped.Free; Remap.Free; Seen.Free;
+    DeferredMatches.Free; Mapped.Free; Remap.Free; Seen.Free;
   end;
 end;
 

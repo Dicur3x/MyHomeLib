@@ -21,7 +21,7 @@ def load(name):
 
 
 c, cr3 = load('convert_book'), load('cr3_input')
-PICTURE = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0a8AAAAASUVORK5CYII=')
+PICTURE = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=')
 XML = ('''<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
 <description><title-info><genre>prose</genre><author><nickname>Автор</nickname></author><book-title>Книга 😀</book-title><coverpage><image l:href="#cover"/></coverpage><lang>ru</lang></title-info><document-info><author><nickname>Editor</nickname></author><date>2026-10-24</date><id>cache-fixture</id><version>1.0</version></document-info></description>
 <body><section id="first"><title><p>Глава</p></title><p>Начало <strong>жирный</strong> хвост ё ї ў.</p><p><a l:href="#note" type="note">Сноска</a></p></section><section><p>Последний абзац.</p></section></body>

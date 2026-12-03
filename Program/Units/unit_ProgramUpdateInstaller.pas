@@ -499,6 +499,10 @@ begin
       FullName:=RuntimeFilePath(TPath.Combine(AppPath,Name));
       if not FileExists(FullName) or (TFile.GetSize(FullName)=0) then Exit;
     end;
+    // The former HomeLibre bridge needs a refresh even though the library version is unchanged.
+    if (ID='DjVuLibre') and (Version='3.5.29') and
+      SameText(UpdateSHA256(RuntimeFilePath(TPath.Combine(AppPath,'tools/djvu/HomeLibDjvu.exe'))),
+        '68b8c5f03944f5457e2447bdf8397704902fb5d5dc4e92c15f7a2ad199c2c6a0') then Exit;
     if (ID='7-Zip') and not SameText(UpdateFileVersion(TPath.Combine(AppPath,'tools/7zip/7z.exe')),
       UpdateFileVersion(TPath.Combine(AppPath,'tools/7zip/7z.dll'))) then Exit;
     Result:=False;

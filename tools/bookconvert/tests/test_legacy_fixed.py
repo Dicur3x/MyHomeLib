@@ -33,7 +33,7 @@ TOOLS = Path(os.environ.get('HOMELIB_TEST_TOOLS', ROOT.parents[1] / 'Program/Out
 
 def pdf_fixture(text=True, ocr=False, pages=1, image_only_last=False, tiled_scan=False, outline=False,
                 broken_destination=False, font_hyphen=False, ligature_page=None, structure_destination=False,
-                metadata=None):
+                metadata=None, named_destination=False):
     # Tiny independent PDF writer for a deterministic text/illustration fixture.
     content = b'q 90 0 0 65 40 170 cm /Im Do Q\n'
     if tiled_scan:
@@ -96,6 +96,10 @@ def pdf_fixture(text=True, ocr=False, pages=1, image_only_last=False, tiled_scan
         last = ambiguous if structure_destination else appendix
         count = 4 if structure_destination else 3
         appendix_action = f'/A << /S /GoTo /D [{appendix_page} /Fit] >>'
+        if named_destination:
+            objects[0] = (f'<< /Type /Catalog /Pages 2 0 R /Outlines {parent} 0 R '
+                          f'/Names << /Dests << /Names [(destination) [{appendix_page} /FitH 240]] >> >> >>').encode()
+            appendix_action = '/A << /S /GoTo /D (destination) >>'
         if structure_destination:
             appendix_action = (f'/Next {ambiguous} 0 R /SE {appendix_structure} 0 R '
                                '/A << /S /GoTo /D [null /FitH 240] >>')
@@ -160,6 +164,44 @@ class LegacyFixed(unittest.TestCase):
         self.assertEqual(fixed.djvu_bibliography(metadata),
                          {'title': 'Title "here"', 'author': 'Иra', 'language': 'ru'})
     def setUp(self): self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
+
+    def test_pdf_recovery_keeps_original_number_of_a_missing_page(self):
+        wheel = TOOLS / 'bookconvert' / 'pdf-runtime' / 'pypdf.whl'
+        if not (TOOLS / 'pdfium' / 'pdfium.dll').is_file() or not wheel.is_file():
+            self.skipTest('PDFium and the pinned PDF parsing runtime are required')
+        repair = module('pdf_container_recovery')
+        complete = pdf_fixture(pages=3)
+        prefix = complete.split(b'\nxref\n', 1)[0] + b'\n'
+        prefix, removed = re.subn(rb'(?ms)^7 0 obj\n.*?\nendobj\n', b'', prefix)
+        self.assertEqual(removed, 1)
+        source = self.root / 'incomplete.pdf'
+        source.write_bytes(prefix)
+        epub = self.root / 'recovered.epub'
+        report = c.convert_book(source, epub, tools_root=TOOLS)
+        self.assertIn(repair.WARNING, c.source_damage_warnings(report['warnings']))
+        self.assertTrue(any('2 (всего 1)' in note for note in report['warnings']))
+        with zipfile.ZipFile(epub) as archive:
+            sections = {node.get('id'): c.plain(node) for path in archive.namelist() if path.endswith('.xhtml')
+                        for node in c.xml(archive.read(path)).iter() if c.tag(node) == 'section'}
+        self.assertIn('First readable paragraph', sections['page-1'])
+        self.assertIn('Страница 2 не читается', sections['page-2'])
+        self.assertIn('First readable paragraph', sections['page-3'])
+        self.assertEqual(source.read_bytes(), prefix)
+
+        candidate = self.root / 'should-not-exist.pdf'
+        def cancel():
+            raise c.ConversionError('Отменено')
+        with self.assertRaisesRegex(c.ConversionError, 'Отменено'):
+            repair.prepare(source, candidate, cancel, wheel=wheel)
+        self.assertFalse(candidate.exists())
+
+        invalid = self.root / 'unverified.pdf'
+        invalid.write_bytes(prefix.replace(b'/Count 3 >>', b'/Count 5 >>', 1))
+        self.assertIsNone(repair.prepare(invalid, candidate, wheel=wheel))
+        self.assertFalse(candidate.exists())
+        source.write_bytes(complete)
+        self.assertIsNone(repair.prepare(source, candidate, wheel=wheel))
+        self.assertFalse(candidate.exists())
     def tearDown(self): self.temp.cleanup()
 
     def test_pdf_cmap_keeps_already_mapped_characters(self):
@@ -254,6 +296,37 @@ class LegacyFixed(unittest.TestCase):
             api.FPDF_DestroyLibrary()
         self.assertEqual(source.read_bytes(), original)
         self.assertTrue(destination.read_bytes().startswith(original))
+
+    @unittest.skipUnless((TOOLS/'bookconvert/pdf-runtime/pypdf.whl').is_file(), 'PDF repair runtime')
+    def test_pdf_font_scan_skips_unindexed_xobjects(self):
+        repair = module('pdf_font_encoding')
+        source = self.root / 'missing-xobject.pdf'
+        source.write_bytes(pdf_fixture())
+        wheel = TOOLS/'bookconvert/pdf-runtime/pypdf.whl'
+        with patch.object(repair.sys, 'path', [str(wheel), *repair.sys.path]):
+            from pypdf import PdfReader
+            from pypdf.generic import DictionaryObject, IndirectObject, NameObject
+            with source.open('rb') as stream, PdfReader(stream) as reader:
+                missing = IndirectObject(70000, 0, reader)
+                resources = DictionaryObject({NameObject('/XObject'):
+                                              DictionaryObject({NameObject('/Missing'): missing})})
+                with patch.object(reader, 'get_object', side_effect=AssertionError('unindexed object was read')):
+                    self.assertEqual(list(repair.resource_fonts([resources])), [])
+
+    @unittest.skipUnless((TOOLS/'bookconvert/pdf-runtime/pypdf.whl').is_file(), 'PDF repair runtime')
+    def test_pdf_named_destination_recovery_verifies_its_outline_position(self):
+        repair = module('pdf_font_encoding')
+        source = self.root / 'named.pdf'
+        source.write_bytes(pdf_fixture(pages=3, outline=True, named_destination=True))
+        wheel = TOOLS/'bookconvert/pdf-runtime/pypdf.whl'
+        with patch.object(repair.sys, 'path', [str(wheel), *repair.sys.path]):
+            from pypdf import PdfReader
+            with source.open('rb') as stream, PdfReader(stream) as reader:
+                expected = [(1, 'Chapter', 1), (2, 'Subchapter', 2), (0, 'Appendix', 1)]
+                _, replacement, target = repair.outline_updates(reader, None, expected)[0]
+                self.assertEqual(target, (3, 'Appendix', 1))
+                self.assertEqual(list(replacement['/A']['/D'][1:]), ['/FitH', 240])
+                self.assertEqual(repair.outline_updates(reader, None, expected[:-1] + [(0, 'Another title', 1)]), [])
 
     @unittest.skipUnless(os.name == 'nt' and (TOOLS/'pdfium/pdfium.dll').is_file() and
                          (TOOLS/'bookconvert/pdf-runtime/pypdf.whl').is_file(), 'PDF repair runtime')
@@ -989,6 +1062,19 @@ class LegacyFixed(unittest.TestCase):
         self.assertEqual(image.get('alt'), 'Исходная строка DjVu, страница 3')
         self.assertEqual(control_pages[('[OCR U+001F]',)], [(3, True)])
 
+    def test_many_scan_fragments_keep_a_complete_page_and_searchable_text(self):
+        book = text_inputs.Book(c, self.root/'crowded-scan.djvu', set())
+        book.page_count = 5000
+        pixels = b'\xff'*150 + b'\x00'*30 + b'\xff'*120
+        text = 'This readable paragraph stays alongside the complete page image.'
+        lines = [{'text':text, 'box':(0,4,10,7)}]
+        with patch.object(fixed, 'illustration_regions', return_value=([(0,0,8,8)]*4, [])):
+            fixed.emit_page(book, 7, lines, pixels, 10, 10, 10, 10, source_format='DjVu')
+        [image] = list(book.body[0].iter(f'{{{c.XH}}}img'))
+        self.assertEqual(image.get('alt'), 'Страница 7')
+        self.assertIn(text, c.plain(book.body[0]))
+        self.assertTrue(any('фрагментов' in warning for warning in book.warnings))
+
     def test_djvu_text_only_preserves_legacy_and_readable_damaged_text_in_the_same_batch(self):
         tools = self.root / 'tools'
         (tools / 'djvu').mkdir(parents=True)
@@ -1156,6 +1242,43 @@ class LegacyFixed(unittest.TestCase):
                 self.assertEqual(sum(c.tag(node) == 'img' for node in book.body.iter()), total)
                 self.assertEqual('Last page text' in c.plain(book.body), has_text)
 
+    def test_recovered_djvu_skips_only_proven_missing_page_files(self):
+        index = self.root / 'index.djvu'
+        rows = [f'{n:4} P    1234  p{n:03}.djvu\r\n'.encode() for n in range(1, 5)]
+        for number in (2, 4):
+            self.root.joinpath(f'p{number:03}.djvu').touch()
+        listing = b'\xef\xbb\xbf' + b''.join(rows)
+        self.assertEqual(fixed.djvu_recovered_pages(listing, index, 4), {2, 4})
+        for invalid in (rows[:-1], list(reversed(rows)), [*rows[:3], rows[3].replace(b'p004', b'p002')]):
+            self.assertIsNone(fixed.djvu_recovered_pages(b''.join(invalid), index, 4))
+
+        requested = []
+        book = text_inputs.Book(c, index, set())
+
+        def run(args, stdout, **_options):
+            command = args[args.index('-e') + 1] if '-e' in args else ''
+            if command == 'n':
+                stdout.write(b'4')
+            elif command == 'ls':
+                stdout.write(listing)
+            elif command == 'print-outline':
+                pass
+            elif command in {'select 2; print-txt', 'select 4; print-txt'}:
+                stdout.write(b'(page 0 0 0 0 "")\n')
+            else:
+                self.assertFalse(command)
+                requested.extend(value for value in args if value.startswith('-page='))
+                stdout.write(b'P6\n1 1\n255\n\x10\x20\x30')
+            return subprocess.CompletedProcess(args, 0, b'', b'')
+
+        with patch.object(fixed.subprocess, 'run', side_effect=run):
+            fixed.read_djvu_pages(book, Path('djvused.exe'), Path('ddjvu.exe'), index, True)
+        self.assertEqual(requested, ['-page=2-2', '-page=4-4'])
+        self.assertEqual([node.get('id') for node in book.body], [f'page-{n}' for n in range(1, 5)])
+        self.assertEqual([node.get('id') for node in book.body if any(c.tag(child) == 'img' for child in node.iter())],
+                         ['page-2', 'page-4'])
+        self.assertTrue(any('1, 3 (всего 2)' in warning for warning in book.warnings))
+
     def test_djvu_bilevel_masks_require_complete_uncoloured_pages(self):
         dump = (b'    DIRM [22]   Document directory (bundled, 4 files 4 pages)\n'
                 b'    FORM:DJVU [100] {a.djvu} [P1]\n      INFO [10]\n      Sjbz [10]\n'
@@ -1190,6 +1313,13 @@ class LegacyFixed(unittest.TestCase):
                            dump.replace(b'      INFO', b'        INFO', 1),
                            dump.replace(b'bundled', b'indirect')):
             self.assertEqual(fixed.djvu_bundled_dimensions(incomplete, 3), {})
+
+    def test_djvu_uses_larger_batches_only_within_the_raster_budget(self):
+        sizes = {page: (1000, 1600) for page in range(1, 25)}
+        self.assertEqual(list(fixed.djvu_page_batches(24, sizes, 3200)), [(0, 12), (12, 24)])
+        wide = {page: (3200, 1600) for page in range(1, 10)}
+        self.assertEqual(list(fixed.djvu_page_batches(9, wide, 3200)), [(0, 4), (4, 8), (8, 9)])
+        self.assertEqual(list(fixed.djvu_page_batches(9, {}, 3200)), [(0, 4), (4, 8), (8, 9)])
 
     def test_chm_resolves_links_and_images_inside_its_virtual_root(self):
         source = self.root / 'manual.chm'
@@ -1284,6 +1414,39 @@ class LegacyFixed(unittest.TestCase):
         self.assertIn('Broken.PNG;382543', warnings)
         self.assertIn('notes.txt;382543', warnings)
         self.assertNotIn('Figure.PNG;382543', warnings)
+
+    def test_chm_recovers_local_images_with_old_web_paths_or_cyrillic_names(self):
+        source = self.root / 'saved.chm'
+        source.touch()
+        tool = self.root / 'tools/7zip/7z.exe'
+        tool.parent.mkdir(parents=True)
+        tool.touch()
+        picture = fixed.png(b'\x10\x20\x30', 1, 1)
+        other = fixed.png(b'\x30\x20\x10', 1, 1)
+        members = {
+            'book/page.html': ('<p><img src="/old/figure.png" alt="Relocated">'
+                               '<img src="áåðêóò.png" alt="Cyrillic">'
+                               '<img src="/old/duplicate.png" alt="Ambiguous">'
+                               '<img src="https://example.invalid/figure.png" alt="Remote"></p>').encode(),
+            'book/figure.png': picture,
+            'book/беркут.png': other,
+            'book/duplicate.png': picture,
+            'other/duplicate.png': other,
+        }
+        listing = ''.join(f'Path = {name}\nSize = {len(data)}\n\n' for name, data in members.items()).encode()
+
+        def run_7zip(arguments, stdout, **_):
+            stdout.write(listing if arguments[2] == 'l' else members[arguments[-1]])
+            return subprocess.CompletedProcess(arguments, 0, stderr=b'')
+
+        book = text_inputs.Book(c, source, set(), tools_root=tool.parents[1])
+        book.work_root = self.root
+        with patch.object(legacy.subprocess, 'run', side_effect=run_7zip):
+            legacy.read_chm(book, text_inputs.read_html, text_inputs.decode)
+        images = {node.get('alt'): book.resources[node.get('src')][0]
+                  for node in book.body.iter() if c.tag(node) == 'img'}
+        self.assertEqual(images, {'Relocated': picture, 'Cyrillic': other})
+        self.assertEqual(book.unreadable_images, 2)
 
     def test_large_chm_spools_html_without_losing_links_or_images(self):
         source = self.root / 'spooled.chm'

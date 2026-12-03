@@ -264,6 +264,7 @@ type
     PublisherSeries: TBookSeries;
     PublisherSeriesKnown: Boolean;
     PublisherSeqNumber: Integer;
+    ExportCatalogueMetadata: string;
 
     function GetFileType: string;
     function DisplayLibID: string;
@@ -490,6 +491,7 @@ uses
   unit_BookMetadataCache,
   unit_LibrarySourceID,
   unit_Errors,
+  unit_ZipMemberDeletion,
   unit_Settings;
 
 resourcestring
@@ -1226,6 +1228,7 @@ begin
   CollectionRoot := '';
   Annotation := '';
   Review := '';
+  ExportCatalogueMetadata := '';
   Translators := '';
   Publisher := '';
   City := '';
@@ -1415,6 +1418,7 @@ begin
   Result := nil;
   archiver := nil;
   BookFileName := GetBookFileName;
+  if IsLinkedSource and (Length(BookFileName)>=MAX_PATH) then BookFileName:=DeletionNativePath(BookFileName);
 
   BookFormat := GetBookFormat;
   if BookFormat in [bfFb2Archive, bfFbd, bfRawArchive] then

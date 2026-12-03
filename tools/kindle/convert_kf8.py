@@ -50,9 +50,10 @@ def read_mobi_text(read_raw, header):
 
 
 def unpack_preserving_resource_slots(kindleunpack, source, work, *, epubver):
-    """Leave empty slots for font records that KindleUnpack cannot extract."""
+    """Keep resource indices and keep thumbnails referenced by book content."""
     extract_font = kindleunpack.processFONT
     read_raw = kindleunpack.MobiHeader.getRawML
+    process_package = kindleunpack.OPFProcessor
     incomplete_fonts = []
 
     def read_text(header):
@@ -69,13 +70,28 @@ def unpack_preserving_resource_slots(kindleunpack, source, work, *, epubver):
                 incomplete_fonts.append(index)
         return result
 
+    def preserve_visible_thumbnail(files, metadata, fileinfo, resources, has_ncx, header, used, *args, **kwargs):
+        thumbnail = metadata.get('ThumbOffset')
+        if thumbnail and header.isK8():
+            index = int(thumbnail[0])
+            if 0 <= index < len(resources) and (name := resources[index]):
+                cover = metadata.get('CoverOffset')
+                if (cover and int(cover[0]) == index) or used.get(name) == 'used':
+                    # The upstream OPF writer drops the thumbnail even when
+                    # the same slot already supplies a cover or illustration.
+                    metadata = dict(metadata)
+                    del metadata['ThumbOffset']
+        return process_package(files, metadata, fileinfo, resources, has_ncx, header, used, *args, **kwargs)
+
     kindleunpack.processFONT = keep_font_slot
     kindleunpack.MobiHeader.getRawML = read_text
+    kindleunpack.OPFProcessor = preserve_visible_thumbnail
     try:
         kindleunpack.unpackBook(str(source), str(work), epubver=epubver, use_hd=True)
     finally:
         kindleunpack.processFONT = extract_font
         kindleunpack.MobiHeader.getRawML = read_raw
+        kindleunpack.OPFProcessor = process_package
     return incomplete_fonts
 
 

@@ -37,6 +37,7 @@ type
 // complete conversion; replacing a saved copy requires explicit consent and
 // never permits replacing the source book, including another hard-link name.
 function IsBasicConversionSource(const Extension: string): Boolean;
+function BookCopyNeedsRecovery(const Extension: string; Source: TStream; const IsCanceled: TFunc<Boolean>): Boolean;
 function IsValidScanPageExclusions(const Value: string): Boolean;
 function TryReadBookImageQualityOptions(const FileName: string; out Options: TBookImageQualityOptions): Boolean;
 
@@ -49,9 +50,9 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const OverwriteExisting: Boolean = False; const ProtectedSourceFile: string = '';
   const PackedOutput: Boolean = False; const OutputProfile: string = '';
   const ExtractTextLayer: Boolean = False; const Grayscale: Boolean = False;
-  const MeasureScans: Boolean = False; const SkipDamagedFB2Image: Boolean = False;
+  const MeasureScans: Boolean = False;
   const ConfirmDamagedContent: TFunc<string,Boolean> = nil; const QuickScanEstimate: Boolean = False;
-  const FillCatalogueMetadata: Boolean = False);
+  const FillCatalogueMetadata: Boolean = False; const CatalogueData: string = ''; const StopOnDamage: Boolean = False);
 
 implementation
 
@@ -98,22 +99,34 @@ begin
     if Value is TJSONString then RecordComponentToolUse(Value.Value);
 end;
 
+function BookCopyNeedsRecovery(const Extension: string; Source: TStream; const IsCanceled: TFunc<Boolean>): Boolean;
+begin
+  if Extension='.fb2' then Exit(not ValidFB2Copy(Source,IsCanceled));
+  if Extension='.epub' then Exit(not ReaderHasCompleteEpubSpine(Source,IsCanceled));
+  Result:=False;
+end;
+
 function CopyUnchangedBook(const SourceFile, SourceExtension, TargetFile: string;
   Source: TStream; const IsCanceled: TFunc<Boolean>; OverwriteExisting: Boolean;
-  const ProtectedSourceFile: string; SkipDamagedFB2Image: Boolean): Boolean;
+  const ProtectedSourceFile: string; AllowRecovery: Boolean): Boolean;
 var Input: TStream; Writer: TFileStream; SavedPosition: Int64;
   Temporary: string; Buffer: TBytes; Count: Integer;
 begin
   Result:=False;
   if not SameText(SourceExtension,ExtractFileExt(TargetFile)) or
     not ((SourceExtension='.fb2') or (SourceExtension='.epub')) or
-    not FileExists(SourceFile) or not SameText(DetectReaderExtension(SourceFile),SourceExtension) then Exit;
+    not FileExists(SourceFile) then Exit;
   if Assigned(IsCanceled) and IsCanceled() then Abort;
   Input:=Source;
   if not Assigned(Input) then Input:=TFileStream.Create(SourceFile,fmOpenRead or fmShareDenyWrite);
   SavedPosition:=Input.Position;
   Temporary:='';
   try
+    if BookCopyNeedsRecovery(SourceExtension,Input,IsCanceled) then
+    begin
+      if AllowRecovery or (SourceExtension='.epub') then Exit;
+      raise EReadError.Create('Исходный FB2 повреждён или не содержит тела книги.');
+    end;
     Temporary:=CreateBookOutputStage(TargetFile);
     Input.Position:=0; SetLength(Buffer,256*1024);
     Writer:=TFileStream.Create(Temporary,fmCreate);
@@ -126,12 +139,6 @@ begin
       if Writer.Size=0 then raise EReadError.Create('Исходная книга пуста.');
       if not FlushFileBuffers(Writer.Handle) then RaiseLastOSError;
     finally Writer.Free; end;
-    if (SourceExtension='.fb2') and not ValidFB2Copy(Temporary,IsCanceled) then
-    begin
-      if SkipDamagedFB2Image then Exit;
-      raise Exception.Create('Исходный FB2 повреждён или не содержит тела книги.');
-    end;
-    if (SourceExtension='.epub') and not ReaderHasCompleteEpubSpine(Temporary,IsCanceled) then Exit;
     if Assigned(IsCanceled) and IsCanceled() then Abort;
     PublishBookOutput(Temporary,TargetFile,OverwriteExisting,ProtectedSourceFile);
     Temporary:=''; Result:=True;
@@ -258,8 +265,8 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const OnProgress: TBookConversionProgress; const ImageQuality: string;
   const ChooseImageQuality: TBookImageQualityChooser;
   const OverwriteExisting: Boolean; const ProtectedSourceFile: string; const PackedOutput: Boolean;
-  const OutputProfile: string; const ExtractTextLayer, Grayscale, MeasureScans, SkipDamagedFB2Image: Boolean;
-  const ConfirmDamagedContent: TFunc<string,Boolean>; const QuickScanEstimate, FillCatalogueMetadata: Boolean);
+  const OutputProfile: string; const ExtractTextLayer, Grayscale, MeasureScans: Boolean;
+  const ConfirmDamagedContent: TFunc<string,Boolean>; const QuickScanEstimate, FillCatalogueMetadata: Boolean; const CatalogueData: string; const StopOnDamage: Boolean);
 var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetTemporary, LastDiagnosticStage: string;
   Input, Writer: TStream; SavedPosition: Int64; Log: TStringStream;
   Started, LastAdvance, LastPoll: UInt64; Report: TJSONValue; ArrayValue: TJSONValue; I: Integer;
@@ -268,17 +275,17 @@ var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetT
   PreparingWordNotes: Boolean;
   LastSequence, CompletedPages, PageTotal, LastPercent, RenderedPages, KindleCompleted: Integer;
   WrittenEpubResources, CheckedEpubResources, PreparedGifs, PreparedDocumentChunks, PreparedWordTotal: Integer;
-  ReadFb2SourceBytes, PreparedFb2Images: Integer;
+  ReadFb2SourceBytes, PreparedFb2Images, PreparedOfficeImages, PreparedRtfBytes, PreparedDjvuBatches: Integer;
   PreparedChmDocuments, WrittenFb2Resources, WrittenFb2Sections, CheckedFb2Sections: Integer;
   Header: TBytes; MaximumInput: Int64;
   ImageOptionsName, ImageChoiceName: string; ImageChoiceHandled: Boolean;
   EstimateCompleted, OptimizedCompleted: Integer;
   QualityProfile, ScanLayout, ScanExclude, DamageNotice: string;
-  RecoverDamagedFB2, KindleEpubStaging: Boolean;
+  AllowRecovery, KindleEpubStaging: Boolean;
 
 begin
   Extension:=LowerCase(SourceExtension); TargetExtension:=LowerCase(ExtractFileExt(TargetFile));
-  RecoverDamagedFB2:=SkipDamagedFB2Image or Assigned(ConfirmDamagedContent);
+  AllowRecovery:=not ForReading and not StopOnDamage and Assigned(ConfirmDamagedContent);
   KindleEpubStaging:=MatchStr(OutputProfile,['kfx','azw8']);
   if OutputProfile<>'' then
   begin
@@ -300,9 +307,9 @@ begin
   if OverwriteExisting and (SameBookOutputFile(TargetFile,SourceFile) or SameBookOutputFile(TargetFile,ProtectedSource)) then
     raise Exception.Create('Папка и имя результата совпадают с исходной книгой. Выберите другую папку или маску имени.');
   if Assigned(Warnings) then Warnings.Clear;
-  if (OutputProfile='') and not ForReading and not Grayscale and (QualityProfile='original') and (ScanLayout='keep') and
+  if (OutputProfile='') and not ForReading and not FillCatalogueMetadata and not Grayscale and (QualityProfile='original') and (ScanLayout='keep') and
     CopyUnchangedBook(SourceFile,Extension,TargetFile,Source,IsCanceled,OverwriteExisting,ProtectedSource,
-      RecoverDamagedFB2) then
+      AllowRecovery) then
   begin
     if Assigned(OnProgress) then OnProgress(100,0,0,'complete');
     Exit;
@@ -362,6 +369,9 @@ begin
   if Length(Missing)>0 then
     raise EMHLComponentRequired.Create(Missing,'Для выбранной книги нужны дополнительные компоненты: '+
       String.Join(', ',Missing)+'.');
+  if not ForReading and StopOnDamage and
+    (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_SOURCE_DAMAGE_API) then
+    raise EMHLComponentRequired.Create('BookProcessing','Обновите модуль подготовки книг для проверки повреждений при сохранении.');
   if not ForReading and Assigned(ConfirmDamagedContent) and
     (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_PARTIAL_EXPORT_API) then
     raise EMHLComponentRequired.Create('BookProcessing',
@@ -390,6 +400,7 @@ begin
   Started:=GetTickCount64; LastAdvance:=Started; LastPoll:=0;
   KindleWriting:=False; KindleCompleted:=0;
   WrittenEpubResources:=-1; CheckedEpubResources:=-1; PreparedGifs:=0; PreparedDocumentChunks:=0; PreparedWordTotal:=0;
+  PreparedOfficeImages:=0; PreparedRtfBytes:=0; PreparedDjvuBatches:=0;
   ReadFb2SourceBytes:=0; PreparedFb2Images:=-1;
   PreparingWordNotes:=False;
   PreparedChmDocuments:=-1; WrittenFb2Resources:=-1;
@@ -465,6 +476,21 @@ begin
           ((PreparedWordTotal=0) or (Completed>PreparedDocumentChunks)) then
         begin
           PreparedWordTotal:=Total; PreparedDocumentChunks:=Completed; Advanced:=True;
+        end
+        else if (Stage='preparing-office-images') and MatchStr(Extension,['.rtf','.docx']) and not Finalizing and
+          (Total=0) and (Completed>PreparedOfficeImages) and (Completed<=25000) then
+        begin
+          PreparedOfficeImages:=Completed; Advanced:=True;
+        end
+        else if (Stage='preparing-rtf') and (Extension='.rtf') and not Finalizing and
+          (Total<=MAX_BASIC_CONVERSION_SOURCE) and (Completed>PreparedRtfBytes) and (Completed<=Total) then
+        begin
+          PreparedRtfBytes:=Completed; Advanced:=True;
+        end
+        else if (Stage='preparing-djvu-batch') and MatchStr(Extension,['.djvu','.djv','.dju','.djm','.djvm']) and
+          not Finalizing and (Total=0) and (Completed>PreparedDjvuBatches) and (Completed<=15000) then
+        begin
+          PreparedDjvuBatches:=Completed; Advanced:=True;
         end
         else if (Stage='preparing-docx-notes') and not Finalizing and (Total=0) and
           (Completed>=0) and (Completed<=20000) and ((Completed>0) or not PreparingWordNotes) then
@@ -681,8 +707,6 @@ begin
     if ((Actual='.zip') and (Extension='.cbz')) or ((Actual='.rar') and (Extension='.cbr')) or
       ((Actual='.7z') and (Extension='.cb7')) then
       Actual:=Extension;
-    if not ForReading and SkipDamagedFB2Image and (Actual='.fb2') and (BookProcessingSaveOptionsAPI(AppPath)<6) then
-      raise EMHLComponentRequired.Create('BookProcessing','Для пропуска повреждённых изображений FB2 обновите модуль подготовки книг.');
     var IsLargeInput:=TFile.GetSize(InputName)>MAX_BASIC_CONVERSION_SOURCE;
     if IsLargeInput and (Actual='.pdf') and (BookProcessingSaveOptionsAPI(AppPath)<4) then
       raise EMHLComponentRequired.Create('BookProcessing','Для конвертации больших PDF обновите модуль подготовки книг.');
@@ -697,6 +721,10 @@ begin
     StreamingConversion:=IsLargeInput and (StreamingEpub or StreamingFB2 or StreamingKindle or (Actual='.chm'));
     if StreamingConversion and (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_EXTENDED_EXPORT_API) then
       raise EMHLComponentRequired.Create('BookProcessing','Для обработки этой большой книги обновите модуль подготовки книг.');
+    // The converter starts spooling FB2 at half the ordinary input limit.
+    if StreamingFB2 and (TFile.GetSize(InputName)>MAX_BASIC_CONVERSION_SOURCE div 2) and
+      (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
+      StreamingConversion:=True;
     // The compressed file size does not measure the amount of book markup.
     if ((Actual='.chm') or (not ForReading and (Actual='.epub') and (TargetExtension='.fb2') and
       (OutputProfile=''))) and (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
@@ -730,10 +758,14 @@ begin
         end,DocWarning,DocPartial);
       if (DocWarning<>'') and Assigned(Warnings) then Warnings.Add(DocWarning);
       if not ForReading and DocPartial and (DocWarning<>'') then
+      begin
+        if StopOnDamage then
+          raise EReadError.Create('Исходная книга повреждена. Включите восстановление в окне сохранения.'+sLineBreak+DocWarning);
         DamageNotice:=DocWarning+sLineBreak;
+      end;
       Extension:=ExtractFileExt(InputName);
     end;
-    if (Extension='.docx') and (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
+    if MatchStr(Extension,['.docx','.rtf']) and (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
       StreamingConversion:=True;
     // The Python same-format path validates and copies the exact bytes. Do
     // not publish an unchecked source merely because its suffix matches.
@@ -745,13 +777,21 @@ begin
         if not ForReading then
         begin
           Arguments:=Arguments+TArray<string>.Create('--image-quality',QualityProfile,'--scan-layout',ScanLayout);
-          if FillCatalogueMetadata then Arguments:=Arguments+TArray<string>.Create('--catalogue-metadata');
+          if FillCatalogueMetadata then
+          begin
+            Arguments:=Arguments+TArray<string>.Create('--catalogue-metadata');
+            if CatalogueData<>'' then
+            begin
+              var MetadataFile:=TPath.Combine(Work,'catalogue.json');
+              TFile.WriteAllText(MetadataFile,CatalogueData,TEncoding.UTF8);
+              Arguments:=Arguments+TArray<string>.Create('--catalogue-data',MetadataFile);
+            end;
+          end;
           if Grayscale and (QualityProfile<>'none') then Arguments:=Arguments+TArray<string>.Create('--grayscale');
-          if RecoverDamagedFB2 and (Actual='.fb2') and (BookProcessingSaveOptionsAPI(AppPath)>=6) then
+          if AllowRecovery and (Extension='.fb2') then
             Arguments:=Arguments+TArray<string>.Create('--skip-damaged-fb2-image');
-          if Assigned(ConfirmDamagedContent) and (Extension='.epub') and
-             ((TargetExtension='.fb2') or (TargetExtension='.epub')) and
-             (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
+          // Some sources, including Kindle books, are unpacked to a private EPUB.
+          if AllowRecovery and (BookProcessingSaveOptionsAPI(AppPath)>=BOOK_PROCESSING_EXTENDED_EXPORT_API) then
             Arguments:=Arguments+TArray<string>.Create('--allow-partial-epub');
           if OutputProfile<>'' then Arguments:=Arguments+TArray<string>.Create('--output-profile',OutputProfile);
           if TextLayerOnly then Arguments:=Arguments+TArray<string>.Create('--text-layer-only');
@@ -829,9 +869,17 @@ begin
             for I:=0 to TJSONArray(ArrayValue).Count-1 do Warnings.Add(TJSONArray(ArrayValue).Items[I].Value);
           if not ForReading then
           begin
+            var SourceDamage:=TJSONObject(Report).GetValue('source_damage');
+            if StopOnDamage and (SourceDamage is TJSONArray) and (TJSONArray(SourceDamage).Count>0) then
+              raise EReadError.Create('Исходная книга повреждена. Включите восстановление в окне сохранения.'+
+                sLineBreak+TJSONArray(SourceDamage).Items[0].Value);
             var Damaged:=TJSONObject(Report).GetValue('damaged_content');
             if Damaged is TJSONArray then
               for var Notice in TJSONArray(Damaged) do
+                if (Notice is TJSONString) and (Notice.Value<>'') then
+                  DamageNotice:=DamageNotice+Notice.Value+sLineBreak;
+            if (DamageNotice='') and (SourceDamage is TJSONArray) then
+              for var Notice in TJSONArray(SourceDamage) do
                 if (Notice is TJSONString) and (Notice.Value<>'') then
                   DamageNotice:=DamageNotice+Notice.Value+sLineBreak;
             if (DamageNotice='') and (ArrayValue is TJSONArray) then

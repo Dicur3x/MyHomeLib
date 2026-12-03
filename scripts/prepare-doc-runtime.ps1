@@ -16,9 +16,21 @@ function Assert-Hash([string]$Path,[string]$Expected) {
         throw "DOC component differs from its release pin: $Path"
     }
 }
-Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\HomeLibreDoc.cs') $pin.source_sha256
-Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\DocVmlFigures.cs') $pin.vml_source_sha256
-Assert-Hash (Join-Path $repository 'Utils\HomeLibreDoc\DrawingMlFigures.cs') $pin.drawingml_source_sha256
+function Assert-SourceHash([string]$Path,[string]$Expected) {
+    # Git can check out C# source with CRLF on Windows.
+    $utf8 = [System.Text.Encoding]::UTF8
+    $text = $utf8.GetString([System.IO.File]::ReadAllBytes($Path))
+    $bytes = $utf8.GetBytes($text.Replace([string][char]13 + [char]10, [string][char]10))
+    $algorithm = [System.Security.Cryptography.SHA256]::Create()
+    try { $actual = [BitConverter]::ToString($algorithm.ComputeHash($bytes)).Replace('-','') }
+    finally { $algorithm.Dispose() }
+    if ($actual -ine $Expected) {
+        throw "DOC component source differs from its release pin: $Path"
+    }
+}
+Assert-SourceHash (Join-Path $repository 'Utils\HomeLibreDoc\HomeLibreDoc.cs') $pin.source_sha256
+Assert-SourceHash (Join-Path $repository 'Utils\HomeLibreDoc\DocVmlFigures.cs') $pin.vml_source_sha256
+Assert-SourceHash (Join-Path $repository 'Utils\HomeLibreDoc\DrawingMlFigures.cs') $pin.drawingml_source_sha256
 if ($Copy) {
     $cachePath = [System.IO.Path]::GetFullPath($CacheRoot)
     if ($cachePath.StartsWith('E:',[System.StringComparison]::OrdinalIgnoreCase)) {throw 'Drive E is prohibited.'}

@@ -62,7 +62,7 @@ uses
   System.Generics.Collections, Vcl.Forms, Vcl.StdCtrls,
   Vcl.ExtCtrls, System.SyncObjs, unit_MHLOperationStatus,
   Winapi.Windows, Winapi.Messages, unit_ReaderFormats, unit_ReaderKindle, unit_ReaderOffice, unit_ReaderLegacy, unit_Settings, unit_Consts, unit_FLibraryCompat, unit_MHLExternalTools,
-  unit_MHLArchiveHelpers, unit_WebPCompat, unit_BookMetadataCache, unit_BookCache, dm_user, unit_ProgramUpdates, unit_BookConversion, unit_ComponentUpdates, unit_Diagnostics;
+  unit_MHLArchiveHelpers, unit_WebPCompat, unit_BookMetadataCache, unit_BookCache, dm_user, unit_ProgramUpdates, unit_BookConversion, unit_ComponentUpdates, unit_Diagnostics, unit_ZipMemberDeletion;
 
 type
   TReaderThreadAccess = class(TThread);
@@ -1269,11 +1269,12 @@ var Source, Folder, Stamp, StampFile, Temporary, TemporaryStamp: string;
   Corrected: TBookRecord; Writer: TBookCacheWrite; Actual, Member: string; Archive: TMHLZip;
 begin
   Source := Book.GetBookFileName;
+  if Book.IsLinkedSource and (Length(Source)>=MAX_PATH) then Source:=DeletionNativePath(Source);
   Format := Book.GetBookFormat;
   if not FileExists(Source) then
   begin
     if Book.IsLinkedSource then
-      raise EFileNotFoundException.Create('Не найден исходный файл книги: '+Source+sLineBreak+
+      raise EFileNotFoundException.Create('Не найден исходный файл книги: '+Book.GetBookFileName+sLineBreak+
         'Подключите диск. Если книгу перенесли, откройте «Информация о книге → Файл» в исходной коллекции и укажите новый путь.');
     raise EFileNotFoundException.Create('Не найден файл или архив коллекции: '+Source+#13#10+
       'Книга: '+Book.FileName+Book.FileExt+#13#10+'Проверьте папку книг и наличие архива, указанного в INPX.');

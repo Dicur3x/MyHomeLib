@@ -224,7 +224,7 @@ internal static class HomeLibDoc
         var entry = archive.GetEntry(name);
         var repaired = count > 0 && storyLength > 1 && storyStart >= 0 && storyStart + storyLength <= document.Text.Count &&
             rangeSize == ((long)count + 2) * 4 && (long)rangeOffset + rangeSize <= document.TableStream.Length &&
-            entry != null && entry.Length <= MaximumBytes && ids.Count == count &&
+            entry != null && entry.Length <= MaximumBytes &&
             ids.Select((id, index) => id == index.ToString(CultureInfo.InvariantCulture)).All(matches => matches);
         if (repaired)
         {
@@ -232,9 +232,105 @@ internal static class HomeLibDoc
             XDocument part;
             using (var data = entry.Open()) part = XDocument.Load(data, LoadOptions.PreserveWhitespace);
             repaired = GroupNoteParagraphs(part, document, family, (int)storyStart, storyLength, positions, count);
+            if (repaired && ids.Count != count)
+                repaired = RestoreCustomNoteReferences(archive, document, family, (int)storyStart, positions,
+                    references, ids.Count, replacements);
             if (repaired) replacements.Add(name, part);
         }
         if (!repaired) Console.WriteLine("NOTE_LAYOUT " + family);
+    }
+
+    private sealed class CustomNoteReference
+    {
+        internal int Id, Before, Offset;
+        internal char Symbol;
+        internal string Context;
+        internal XElement Text;
+    }
+
+    private static bool RestoreCustomNoteReferences(ZipArchive archive, WordDocument document, string family,
+        int storyStart, List<int> positions, Plex<short> references, int emitted,
+        Dictionary<string, XDocument> replacements)
+    {
+        // [MS-DOC] PlcffndRef and PlcfendRef use zero for a custom symbol.
+        // DocSharp emits only automatic references, with sequential IDs.
+        var automatic = new List<int>();
+        var custom = new List<CustomNoteReference>();
+        var mainLength = document.FIB.ccpText;
+        if (references.CharacterPositions.Count != references.Elements.Count) return false;
+        for (int i = 0; i < references.Elements.Count; i++)
+        {
+            var cp = references.CharacterPositions[i];
+            if (cp < 0 || cp >= mainLength || (i > 0 && references.CharacterPositions[i - 1] >= cp)) return false;
+            var mark = document.Text[cp];
+            if (references.Elements[i] != 0)
+            {
+                if (mark != TextMark.AutoNumberedFootnoteReference) return false;
+                automatic.Add(i);
+                continue;
+            }
+            var start = storyStart + positions[i];
+            var separated = cp + 1 == mainLength || char.IsWhiteSpace(document.Text[cp + 1]);
+            if (positions[i + 1] - positions[i] < 2 || char.IsControl(mark) || char.IsSurrogate(mark) ||
+                char.IsWhiteSpace(mark) || mark != document.Text[start] ||
+                (!separated && !char.IsWhiteSpace(document.Text[start + 1]))) return false;
+            var left = cp;
+            while (left > 0 && cp - left < 24 && !char.IsControl(document.Text[left - 1])) left--;
+            var right = cp + 1;
+            while (right < mainLength && right - cp <= 24 && !char.IsControl(document.Text[right])) right++;
+            if (right - left < 8) return false;
+            custom.Add(new CustomNoteReference { Id = i, Symbol = mark, Before = cp - left,
+                Context = new string(document.Text.GetRange(left, right - left).ToArray()) });
+        }
+        // Never attach a note to guessed text or to a repeated passage.
+        if (automatic.Count != emitted || custom.Count == 0 || (long)custom.Count * mainLength > 64000000) return false;
+        const string main = "word/document.xml";
+        XDocument content;
+        if (!replacements.TryGetValue(main, out content))
+        {
+            var entry = archive.GetEntry(main);
+            if (entry == null || entry.Length > 16 * 1024 * 1024) return false;
+            using (var file = entry.Open()) content = XDocument.Load(file, LoadOptions.PreserveWhitespace);
+        }
+        if (content.Root == null) return false;
+        foreach (var paragraph in content.Root.Descendants(Word + "p"))
+        {
+            var runs = paragraph.Descendants(Word + "t")
+                .Where(node => node.Parent.Name == Word + "r" && node.Ancestors(Word + "p").First() == paragraph).ToArray();
+            var text = string.Concat(runs.Select(node => node.Value));
+            foreach (var reference in custom)
+            {
+                var match = text.IndexOf(reference.Context, StringComparison.Ordinal);
+                if (match < 0) continue;
+                if (reference.Text != null || text.IndexOf(reference.Context, match + 1, StringComparison.Ordinal) >= 0) return false;
+                var offset = match + reference.Before;
+                foreach (var node in runs)
+                {
+                    if (offset >= node.Value.Length) { offset -= node.Value.Length; continue; }
+                    reference.Text = node;
+                    reference.Offset = offset;
+                    break;
+                }
+            }
+        }
+        if (custom.Any(mark => mark.Text == null) ||
+            custom.GroupBy(mark => new { mark.Text, mark.Offset }).Any(positionsAtMark => positionsAtMark.Count() != 1)) return false;
+        var name = Word + (family + "Reference");
+        var original = content.Root.Descendants(name).ToArray();
+        if (original.Length != automatic.Count) return false;
+        for (int i = 0; i < original.Length; i++) original[i].SetAttributeValue(Word + "id", automatic[i]);
+        foreach (var mark in custom.OrderByDescending(item => item.Offset))
+        {
+            var text = mark.Text.Value;
+            var after = new XElement(mark.Text) { Value = text.Substring(mark.Offset + 1) };
+            mark.Text.Value = text.Substring(0, mark.Offset);
+            mark.Text.SetAttributeValue(XNamespace.Xml + "space", "preserve");
+            after.SetAttributeValue(XNamespace.Xml + "space", "preserve");
+            mark.Text.AddAfterSelf(new XElement(name, new XAttribute(Word + "id", mark.Id),
+                new XAttribute(Word + "customMarkFollows", "1")), new XElement(Word + "t", mark.Symbol), after);
+        }
+        replacements[main] = content;
+        return true;
     }
 
     private static bool GroupNoteParagraphs(XDocument part, WordDocument document, string family,

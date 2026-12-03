@@ -167,9 +167,10 @@ def plain_text_fixed_rows(lines):
 
 
 class Book:
-    def __init__(self, api, source, warnings, title='', author='', language='', resource_root=None, tools_root=None, reading=False, progress=None, image_export=None, omit_images=False, resource_scope=None, static_gifs=False, cancel_check=None, document_outline=None, catalogue_metadata=False):
+    def __init__(self, api, source, warnings, title='', author='', language='', resource_root=None, tools_root=None, reading=False, progress=None, image_export=None, omit_images=False, resource_scope=None, static_gifs=False, cancel_check=None, document_outline=None, catalogue_metadata=False, catalogue_data=None, mobi_image_notices=None):
         self.c, self.source, self.warnings = api, source, warnings
-        self.catalogue = dict(title=title, author=author, language=language) if catalogue_metadata and not reading else None
+        self.catalogue = api.export_catalogue(dict(title=title, author=author, language=language, reading=reading,
+                                                  catalogue_metadata=catalogue_metadata, catalogue_data=catalogue_data))
         self._title, self.author, self.language = ('', '', 'und') if self.catalogue else (title, author, language or 'und')
         self.fb3_description = None
         self.publication_metadata = None
@@ -180,6 +181,7 @@ class Book:
         self.tools_root = Path(tools_root).resolve() if tools_root else Path(__file__).resolve().parent.parent
         self.total = 0
         self.unreadable_images = 0
+        self.mobi_image_notices = mobi_image_notices or {}
         self.image_store = None
         self.section_store = None
         self.reading = reading
@@ -329,11 +331,14 @@ class Book:
         if parts.scheme or parts.netloc:
             return self.unreadable_image(parts.path)
         relative = unquote(parts.path)
+        if relative.startswith('/'):
+            # A website-root reference has no local origin in an offline document.
+            return self.unreadable_image(relative)
         if '\\' in relative or '\x00' in relative:
             self.fail('Некорректный путь изображения.')
         path = (self.resource_root / relative).resolve()
         if not path.is_relative_to(self.resource_scope):
-            self.fail('Не найдено локальное изображение: ' + href[:200])
+            return self.unreadable_image(relative)
         if not path.is_file():
             return self.unreadable_image(relative)
         if path.stat().st_size > 16 * 1024 * 1024:
@@ -352,14 +357,19 @@ class Book:
             detail = f' Адрес «{directory}» указывает на папку без имени файла.'
         self.warnings.add('Часть изображений исходника недоступна. На их местах стоят отметки.')
         self.warnings.add(f'Изображение {self.unreadable_images} недоступно.' + detail)
-        return self.el('span', f'[Изображение {self.unreadable_images} недоступно.]')
+        return self.el('span', f'[Изображение {self.unreadable_images} недоступно.]',
+                       **{'class': 'homelibre-image-unavailable'})
 
     def optional_image(self, data, resource=''):
         try:
             name = posixpath.basename(resource.replace('\\', '/'))
-            data, note = self.c.recover_book_jpeg(data, self.warnings, name, self.cancel_check)
-            self.c.check_embedded_raster(data)
+            if data.startswith(b'\xff\xd8\xff'):
+                data, note = self.c.recover_book_jpeg(data, self.warnings, name, self.cancel_check)
+            else:
+                data = self.c.check_embedded_raster(data, self.warnings)
+                note = ''
             picture = self.image(data)
+            note = note or self.mobi_image_notices.get(name)
             if note and self.c.tag(picture) == 'img':
                 picture.tail = f' [{note}]'
             return picture
@@ -384,11 +394,21 @@ class Book:
                         self.warnings.add('Нечитаемые символы исходника отмечены знаком �.')
                     setattr(n, prop, value)
 
+    def add_publication_field(self, name, value):
+        if self.publication_metadata is None:
+            self.publication_metadata = self.c.element(self.c.OP, 'metadata')
+        if name.startswith('homelibre:'):
+            self.c.add_epub_custom_metadata(self.publication_metadata, name, value)
+        else:
+            self.publication_metadata.append(self.c.element(self.c.DC, name, value))
+
     def finish(self, output):
         if self.scan_export is not None: self.scan_export.finish()
         c = self.c
         if self.catalogue:
             for field, attr in (('title', '_title'), ('author', 'author'), ('language', 'language')):
+                if field == 'author' and self.catalogue.get('authors'):
+                    continue
                 if not c.catalogue_field({field: getattr(self, attr)}, field):
                     value = c.catalogue_field(self.catalogue, field)
                     if value:
@@ -639,14 +659,47 @@ def empty_layout_image(attrs, raw):
 class HTMLInput(HTMLParser):
     VOID = {'br', 'hr', 'img', 'meta', 'link', 'input', 'source', 'wbr', 'area', 'base', 'embed', 'param', 'col'}
     BLOCK = {'p', 'div', 'section', 'article', 'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr'}
+    SHADOW_HOST = {'article', 'aside', 'blockquote', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+                   'header', 'main', 'nav', 'p', 'section', 'span'}
+
     def __init__(self, book, root=None):
         super().__init__(convert_charrefs=True)
         self.b = book; self.stack = [('root', book.body if root is None else root, 0)]
         self.hidden = []; self.in_head = False; self.title = []; self.in_title = False; self.nodes = 0
         self.named_anchors=set()
+        self.publication_hosts = set()
 
     def empty_layout_image(self, attrs):
         return empty_layout_image(attrs,self.get_starttag_text() or '')
+
+    def publication_template(self, attrs):
+        if self.in_head:
+            return False
+        host, node, _ = self.stack[-1]
+        if node in self.publication_hosts or (host not in self.SHADOW_HOST and '-' not in host):
+            return False
+        mode = (attrs.get('shadowrootmode') or '').lower()
+        if mode not in {'open', 'closed'}:
+            # Saved sites also store publication markup in a template inside
+            # or immediately after its named content container.
+            identity = re.fullmatch(r'(article|book|chapter|story)[_-]template', attrs.get('id') or '', re.I)
+            if identity is None:
+                return False
+            expected = {identity[1].lower() + suffix for suffix in ('-container', '_container')}
+            candidates = [node]
+            if len(node):
+                last = node[-1]
+                if self.b.c.tag(last) in self.SHADOW_HOST and not len(last) and not (last.text or '').strip() and not (last.tail or '').strip():
+                    candidates.append(last)
+            for candidate in candidates:
+                names = {candidate.get('id', '').lower(), *candidate.get('class', '').lower().split()}
+                if expected.intersection(names) and candidate not in self.publication_hosts:
+                    node = candidate
+                    break
+            else:
+                return False
+        self.publication_hosts.add(node)
+        return True
 
     def handle_starttag(self, name, attrs):
         attrs = dict(attrs)
@@ -654,7 +707,9 @@ class HTMLInput(HTMLParser):
             if name not in self.VOID: self.hidden.append(name)
             return
         # The static reading view can show the fallback in the document body.
-        if name in {'script', 'style', 'iframe', 'object', 'embed', 'template'} or (name == 'noscript' and self.in_head):
+        if (name in {'script', 'style', 'iframe', 'object', 'embed'} or
+                (name == 'template' and not self.publication_template(attrs)) or
+                (name == 'noscript' and self.in_head)):
             self.b.warnings.add('Сценарии, внешние стили и встроенные объекты HTML не переносятся.')
             if name not in self.VOID: self.hidden.append(name)
             return
@@ -683,7 +738,7 @@ class HTMLInput(HTMLParser):
         self.nodes += 1
         if name in self.BLOCK and self.stack[-1][0] == 'p': self.stack.pop()
         if name == 'li' and self.stack[-1][0] == 'li': self.stack.pop()
-        mapped = {'b': 'strong', 'i': 'em', 'strike': 's', 'font': 'span', 'center': 'div'}.get(name, name)
+        mapped = {'b': 'strong', 'i': 'em', 'strike': 's', 'font': 'span', 'center': 'div', 'template': 'div'}.get(name, name)
         allowed = self.BLOCK | {'a', 'strong', 'em', 's', 'u', 'span', 'sub', 'sup', 'code', 'br', 'img', 'caption', 'aside', 'header', 'footer', 'figure', 'figcaption'}
         if mapped not in allowed: mapped = 'span'
         if mapped == 'img':
@@ -856,13 +911,23 @@ def deduplicate_anchors(book, named_anchors=()):
 def read_html(book, data, html5=False):
     declaration = re.search(br'<meta\b[^>]*charset\s*=\s*[\'\"]?\s*([\w-]+)', data[:8192], re.I)
     encoding = declaration[1].decode('ascii') if declaration else None
-    if encoding and (alias := re.fullmatch(r'win(?:dows)?[-_]?(125[0-8])', encoding, re.I)):
+    if encoding and (alias := re.fullmatch(r'(?:win(?:dows)?|cp)[-_]?(125[0-8])', encoding, re.I)):
         encoding = 'cp' + alias[1]
-    try:
-        text = decode(data, encoding or 'utf-8-sig')
-    except UnicodeDecodeError:
-        encoding = encoding or 'cp1251'
-        text = data.decode(encoding, errors='replace')
+    if data.startswith(codecs.BOM_UTF8):
+        encoding = 'utf-8-sig'
+    if encoding:
+        try:
+            text = decode(data, encoding)
+        except UnicodeDecodeError:
+            text = data.decode(encoding, errors='replace')
+        except LookupError:
+            encoding = None
+    if not encoding:
+        try:
+            text = decode(data, 'utf-8-sig')
+        except UnicodeDecodeError:
+            encoding = 'cp1251'
+            text = data.decode(encoding, errors='replace')
     if '\ufffd' in text:
         book.warnings.add('Нечитаемые символы HTML отмечены знаком �.')
     if html5:
@@ -875,6 +940,15 @@ def read_html(book, data, html5=False):
             text = html5lib.serialize(tree, quote_attr_values='always', omit_optional_tags=False)
         finally: sys.path.remove(vendor)
     parser = HTMLInput(book); parser.feed(text); parser.close()
+    if book.unreadable_images:
+        def has_content(node):
+            text = node.text or ''
+            if node.get('class') == 'homelibre-image-unavailable':
+                text = re.sub(r'^\[Изображение [0-9]+ недоступно\.\]', '', text)
+            return book.c.tag(node) == 'img' or (text + (node.tail or '')).strip()
+
+        if not any(map(has_content, book.body.iter())):
+            book.fail('В документе нет текста или изображений для конвертации.')
     renamed = deduplicate_anchors(book, parser.named_anchors)
     if renamed:book.warnings.add('Повторяющиеся метки переходов HTML переименованы: '+str(renamed)+'. Ссылки ведут к первой метке.')
     if (encoding and not data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF8))
@@ -918,17 +992,43 @@ def read_markdown(book, data):
         # attribute and local-resource checks before entering the reading book.
         parser = mistune.create_markdown(escape=False, plugins=['table', 'footnotes', 'strikethrough', 'url'])
         text = decode_plain_text(data, book.warnings)
-        # Consume the quoted title/author/language block our Markdown writer
-        # emits. Other YAML or Markdown separators remain part of the text.
-        front = re.match(r'^---\r?\n((?:(?:title|author|language): [^\r\n]*\r?\n){1,3})---\r?\n', text)
+        # Interpret only the JSON-compatible front matter emitted by HomeLibre.
+        scalars = {'title', 'author', 'language', 'description', 'keywords', 'publisher', 'city', 'date', 'isbn'}
+        lists = {'author', 'genres', 'translators'}
+        series = {'series', 'publisher_series'}
+        keys = '|'.join(sorted(scalars | lists | series))
+        front = re.match(r'^---\r?\n((?:(?:' + keys + r'): [^\r\n]*\r?\n){1,13})---\r?\n', text)
         if front:
             try:
                 pairs = [line.split(': ', 1) for line in front[1].splitlines()]
                 values = {key: json.loads(value) for key, value in pairs}
-                if len(values) == len(pairs) and all(isinstance(value, str) for value in values.values()):
-                    for field, value in values.items():
-                        if value.strip():
-                            setattr(book, field, value)
+                valid = all(isinstance(value, str) and key in scalars or isinstance(value, list) and (
+                    key in lists and all(isinstance(item, str) for item in value) or key in series and
+                    all(isinstance(item, dict) and isinstance(item.get('title'), str) for item in value)
+                ) for key, value in values.items())
+                if valid and len(values) == len(pairs):
+                    for key in ('title', 'language'):
+                        if value := values.get(key, '').strip():
+                            setattr(book, key, value)
+                    author = values.get('author', '')
+                    for name in ([author] if isinstance(author, str) else author):
+                        if name.strip():
+                            book.add_publication_field('creator', name)
+                    for key, field in (('description', 'description'), ('publisher', 'publisher'),
+                                       ('date', 'date'), ('city', book.c.EPUB_CITY), ('keywords', book.c.EPUB_KEYWORDS)):
+                        if value := values.get(key, '').strip():
+                            book.add_publication_field(field, value)
+                    if value := values.get('isbn', '').strip():
+                        book.add_publication_field('identifier', 'urn:isbn:' + value)
+                    for name in values.get('genres', ()):
+                        book.add_publication_field('subject', name)
+                    for key, field in (('series', book.c.EPUB_SERIES), ('publisher_series', book.c.EPUB_PUBLISHER_SERIES)):
+                        if value := values.get(key):
+                            book.add_publication_field(field, json.dumps(value, ensure_ascii=False))
+                    if names := values.get('translators'):
+                        if book.publication_metadata is None:
+                            book.publication_metadata = book.c.element(book.c.OP, 'metadata')
+                        book.c.write_epub_translators(book.publication_metadata, names)
                     text = text[front.end():]
             except ValueError:
                 pass
@@ -1299,29 +1399,32 @@ def word_drawing_spacer(node):
         return width, height, label
 
 
-def empty_docx_textbox(node):
-    """Recognize an unpainted VML textbox containing only empty paragraphs.
-
-    Filled/stroked default to true. Do not drop text, symbols, fields, images,
-    bookmarks or unknown shape children as if they were empty decoration.
-    """
+def unpainted_docx_textbox(node):
     vml = '{urn:schemas-microsoft-com:vml}'
     shapes = [child for child in node if child.tag == vml+'shape']
     if len(shapes) != 1 or any(child.tag not in {vml+'shapetype', vml+'shape'} for child in node):
-        return False
+        return None
     shape = shapes[0]
     if any(shape.get(name, '').lower() not in {'f','false','0'} for name in ('filled','stroked')):
-        return False
+        return None
     boxes = [child for child in shape if child.tag == vml+'textbox']
     if len(boxes) != 1 or any(child.tag not in {vml+'textbox','{urn:schemas-microsoft-com:office:word}wrap'} for child in shape):
-        return False
+        return None
     box = boxes[0]
     if any(name not in {'style','inset'} for name in box.attrib):
-        return False
+        return None
     if any(declaration.strip() and declaration.split(':',1)[0].strip().lower() != 'mso-next-textbox'
            for declaration in box.get('style','').split(';')):
-        return False
+        return None
     if len(box) != 1 or box[0].tag != '{'+W+'}txbxContent':
+        return None
+    return box[0]
+
+
+def empty_docx_textbox(node):
+    # Text, symbols, fields, images and bookmarks can make an unpainted box visible.
+    content = unpainted_docx_textbox(node)
+    if content is None:
         return False
     visible_properties = {'{'+W+'}'+name for name in ('pBdr','shd','bdr','numPr')}
     def empty_content(item):
@@ -1332,7 +1435,7 @@ def empty_docx_textbox(node):
         if item.tag in {'{'+W+'}pPr','{'+W+'}rPr'}:
             return not any(prop.tag in visible_properties for prop in item.iter())
         return item.tag in {'{'+W+'}txbxContent','{'+W+'}p','{'+W+'}r'} and all(empty_content(child) for child in item)
-    return empty_content(box[0])
+    return empty_content(content)
 
 
 def docx_white_page_overlay(node):
@@ -1365,6 +1468,29 @@ def docx_white_page_overlay(node):
             and all(float(position[key][:-2]) > 0 for key in ('width', 'height')))
 
 
+def docx_patterned_page_background(node, relationships, members):
+    if len(node) != 1 or node[0].tag != _VML + 'rect':
+        return False
+    rectangle = node[0]
+    if ([child.tag for child in rectangle] != [_VML + 'fill', _VML + 'imagedata']
+            or any(len(child) or (child.text or '').strip() or (child.tail or '').strip() for child in rectangle)
+            or (rectangle.text or '').strip()
+            or any(key != _OFFICE + 'title' or value.strip() for key, value in rectangle[1].attrib.items())):
+        return False
+    fill = rectangle[0]
+    if fill.get('type') != 'pattern':
+        return False
+    target, external = relationships.get(fill.get('{' + R + '}id'), ('', True))
+    if external or target not in members:
+        return False
+    style = dict((key.strip(), value.strip()) for key, separator, value in
+                 (item.partition(':') for item in rectangle.get('style', '').lower().split(';')) if separator)
+    width = re.fullmatch(r'([1-9][0-9]{2,3}(?:\.[0-9]{1,4})?)pt', style.get('width', ''))
+    height = re.fullmatch(r'([1-9][0-9]{2,3}(?:\.[0-9]{1,4})?)pt', style.get('height', ''))
+    return (style.get('position') == 'absolute' and width is not None and height is not None
+            and float(width[1]) >= 300 and float(height[1]) >= 420)
+
+
 def empty_docx_wordart(node):
     """Check for an unpainted, floating VML plain-text WordArt placeholder."""
     vml = '{urn:schemas-microsoft-com:vml}'
@@ -1395,13 +1521,26 @@ def empty_docx_wordart(node):
     if len(paths) != 1 or any(child.tag not in {vml + 'textpath', vml + 'shadow'} for child in shape):
         return False
     text = paths[0]
-    # A return with the same preset can still paint a thin line.
-    return (not len(text) and text.get('string') is not None and
-            not text.get('string').strip(' ') and
-            not (text.text or '').strip() and
-            not text.attrib.keys() - {'string', 'fitpath', 'fitshape', 'trim', 'style', 'on'} and
-            all(not declaration.strip() or declaration.split(':', 1)[0].strip().lower() in {'font-family', 'v-text-kern'}
-                for declaration in text.get('style', '').split(';')))
+    content = text.get('string')
+    if (len(text) or content is None or (text.text or '').strip() or
+            text.attrib.keys() - {'string', 'fitpath', 'fitshape', 'trim', 'style', 'on'} or
+            any(declaration.strip() and declaration.split(':', 1)[0].strip().lower() not in {'font-family', 'v-text-kern'}
+                for declaration in text.get('style', '').split(';'))):
+        return False
+    if not content.strip(' '):
+        return True
+    # Word's complete plain-text preset stores an empty line as a lone CR.
+    # An incomplete or different template could still have a visible path.
+    guides = preset.find(vml + 'formulas')
+    return (content == '\r' and text.get('fitshape') == text.get('trim') == text.get('on','t') == 't' and
+            template_text.get('on') == template_text.get('fitpath') == 't' and
+            preset.get('coordsize') == '21600,21600' and preset.get('adj') == '10800' and
+            guides is not None and not guides.attrib and
+            all(guide.tag == vml + 'f' and set(guide.attrib) == {'eqn'} and not len(guide) for guide in guides) and
+            tuple(guide.get('eqn') for guide in guides) == (
+                'sum #0 0 10800', 'prod #0 2 1', 'sum 21600 0 @1', 'sum 0 0 @2', 'sum 21600 0 @3',
+                'if @0 @3 0', 'if @0 21600 @1', 'if @0 0 @2', 'if @0 @4 21600', 'mid @5 @6',
+                'mid @8 @5', 'mid @7 @8', 'mid @6 @7', 'sum @6 0 @5'))
 
 
 def empty_docx_connector(node):
@@ -1542,6 +1681,60 @@ def docx_anchored_horizontal_rule(picture):
     if height <= 720:
         return (width, height, left), top, weight, bytes.fromhex(color[1:])
     return None
+
+
+def docx_page_horizontal_rule(picture):
+    if len(picture) != 1 or picture[0].tag != _VML + 'shape':
+        return False
+    shape = picture[0]
+    if (len(shape) or (shape.text or '').strip() or (shape.tail or '').strip()
+            or shape.attrib.keys() - {'id', 'style', 'path', 'strokeweight', 'filled'}
+            or shape.get('filled') not in _VML_FALSE):
+        return False
+    coordinates = re.fullmatch(r'm0,0l([1-9][0-9]{0,5}),0e', shape.get('path', ''))
+    style = dict((key.strip(), value.strip()) for key, separator, value in
+                 (item.partition(':') for item in shape.get('style', '').lower().split(';')) if separator)
+    width = re.fullmatch(r'([1-9][0-9]{0,3}(?:\.[0-9]{1,4})?)pt', style.get('width', ''))
+    return (coordinates is not None and width is not None and int(coordinates[1]) == round(float(width[1]) * 20)
+            and style.get('position') == 'absolute' and style.get('height') in {'0pt', '0.05pt'}
+            and style.get('mso-position-horizontal-relative') == 'page'
+            and style.get('mso-position-vertical-relative') == 'text')
+
+
+def docx_horizontal_connector(picture):
+    if [node.tag for node in picture] != [_VML + 'shapetype', _VML + 'shape']:
+        return None
+    preset, line = picture
+    stroke, path = _VML + 'stroke', _VML + 'path'
+    if (preset.attrib != {'id': '_x0000_t32', 'coordsize': '21600,21600', _OFFICE + 'spt': '32',
+                          'path': 'm,l21600,21600e'} or [node.tag for node in preset] != [stroke, path] or
+            preset[0].attrib != {'joinstyle': 'miter'} or
+            preset[1].attrib != {_OFFICE + 'connecttype': 'custom', _OFFICE + 'connectlocs': '0,0;21600,21600',
+                                 _OFFICE + 'extrusionok': 'f'} or any(len(node) for node in preset) or
+            line.get('type') != '#_x0000_t32' or line.attrib.keys() - {'id', 'type', 'style', 'strokeweight'}):
+        return None
+    # Some old Word documents set the extrusion flag even for a flat line.
+    # Render only the zero-depth case with no extra lighting or rotation.
+    if len(line) and (len(line) != 1 or line[0].tag != _OFFICE + 'extrusion' or len(line[0]) or
+                      line[0].attrib != {WORD_NS + 'backdepth': '0', _VML + 'ext': 'view', 'on': 't'}):
+        return None
+    if any((node.text or '').strip() or (node.tail or '').strip() for node in picture.iter()):
+        return None
+    distance = r'(-?[0-9]{1,4}(?:\.[0-9]{1,4})?)pt'
+    style = re.fullmatch(r'position:absolute;margin-left:' + distance + r';margin-top:' + distance +
+                         r';width:' + distance + r';height:0pt;z-index:-?[0-9]{1,10};?', line.get('style', ''))
+    emu = line.get('strokeweight', '')
+    if not style or not re.fullmatch(r'[0-9]{1,6}', emu):
+        return None
+    left, top, width = (round(float(value) * 20) for value in style.groups())
+    weight = round(int(emu) / 635)
+    if not (abs(left) <= 1440 and abs(top) <= 720 and 0 < width <= 28800 and 0 < weight <= 720):
+        return None
+    # Anchor offsets above the paragraph are reflowed at its upper edge,
+    # retaining the full authored thickness instead of clipping the stroke.
+    top = max(top, (weight + 1) // 2)
+    height = top + (weight + 1) // 2
+    return ((width, height, left), top, weight, b'\x00\x00\x00') if height <= 720 else None
 
 
 def word_hyperlink_instruction(instruction):
@@ -1864,6 +2057,11 @@ def read_docx(book):
                 if c.tag(n) == 'title' and c.plain(n): book.title = c.plain(n)
                 elif c.tag(n) == 'creator' and c.plain(n): book.author = c.plain(n)
                 elif c.tag(n) == 'language' and c.plain(n): book.language = c.plain(n)
+                elif book.catalogue and c.plain(n):
+                    if c.tag(n) in {'description', 'subject'}:
+                        book.add_publication_field(c.tag(n), c.plain(n))
+                    if c.tag(n) == 'keywords':
+                        book.add_publication_field(c.EPUB_KEYWORDS, c.plain(n))
         style_map = {n.get('{' + W + '}styleId'): n for n in (styles if styles is not None else [])}
         notes = []; note_labels = {}; note_counters = {}
         note_body_marker = None
@@ -1903,6 +2101,7 @@ def read_docx(book):
         omitted_objects = 0; has_content = False
         picture_templates = {}
         omitted_margin_lines = 0
+        omitted_print_lines = 0
         omitted_page_overlays = 0
         saved_margin_lines = 0
         table_count = 0
@@ -2245,7 +2444,7 @@ def read_docx(book):
 
         def add_inline(src, dst, part, rels, paragraph_style=''):
             nonlocal has_content, field_depth, instruction_depth, omitted_margin_lines, saved_margin_lines
-            nonlocal omitted_page_overlays
+            nonlocal omitted_page_overlays, omitted_print_lines
             consumed_marker = -1
             for position, n in enumerate(src):
                 if position == consumed_marker:
@@ -2334,6 +2533,9 @@ def read_docx(book):
                     if branch is not None:
                         add_inline(branch, dst, part, rels, paragraph_style)
                 elif name in {'drawing', 'pict'}:
+                    if name == 'pict' and docx_patterned_page_background(n, rels, p.names):
+                        book.warnings.add('Узор фона печатных страниц DOCX пропущен при перевёрстке.')
+                        continue
                     if name == 'pict' and docx_white_page_overlay(n):
                         # Page coordinates do not identify an area in a reflowed paragraph.
                         omitted_page_overlays += 1
@@ -2352,10 +2554,20 @@ def read_docx(book):
                             span.set('title', label)
                         dst.append(span)
                         continue
+                    if name == 'pict' and docx_page_horizontal_rule(n):
+                        omitted_print_lines += 1
+                        continue
                     if name == 'pict' and (rule := docx_horizontal_rule(n)):
                         if not book.omit_images:
                             dst.append(render_horizontal_rule(*rule))
                             has_content = True
+                        continue
+                    if name == 'pict' and (connector := docx_horizontal_connector(n)):
+                        if not book.omit_images:
+                            dst.append(render_anchored_rule(*connector))
+                            has_content = True
+                            book.warnings.add('Линии DOCX сохранены у исходных абзацев. '
+                                              'Положение на печатной странице может отличаться.')
                         continue
                     if name == 'pict' and len(n) == 1 and n[0].tag == _VML + 'oval':
                         if book.omit_images:
@@ -2479,7 +2691,13 @@ def read_docx(book):
                             elif identity.startswith('rIdHomeLibreParagraphRule') and (geometry := c.word_line_geometry(description)):
                                 resolved.attrib.pop('alt', None)
                                 c.style_word_line(resolved, description, geometry)
-                                if identity.startswith('rIdHomeLibreParagraphRuleStart'):
+                                if identity.startswith('rIdHomeLibreParagraphRulePageSeparatorColumns'):
+                                    book.warnings.add('Разделитель двухколоночной страницы DOC сохранён после текста колонок. '
+                                                      'На исходной странице его линии проходят поверх текста.')
+                                elif identity.startswith('rIdHomeLibreParagraphRulePageSeparator'):
+                                    book.warnings.add('Разделители DOC сохранены между связанными абзацами и иллюстрациями. '
+                                                      'Расстояния могут измениться при перевёрстке.')
+                                elif identity.startswith('rIdHomeLibreParagraphRuleStart'):
                                     book.warnings.add('Разделители страниц DOC сохранены перед текстом. '
                                                       'Исходный отступ от края печатного листа может измениться.')
                                 elif identity.startswith('rIdHomeLibreParagraphRuleBefore'):
@@ -2503,6 +2721,8 @@ def read_docx(book):
                                     book.warnings.add('Линии старого DOC сохранены возле связанных абзацев. Их положение на печатной странице может отличаться.')
                             elif identity.startswith('rIdHomeLibreLinePage'):
                                 book.warnings.add('Страница схемы старого DOC сохранена как изображение с исходными пропорциями.')
+                            elif identity.startswith('rIdHomeLibreIllustratedPage'):
+                                book.warnings.add('Иллюстрация и фон страницы DOC сохранены вместе в исходных пропорциях.')
                         dst.append(resolved)
                         found = True
                     rendered_boxes = []
@@ -2522,9 +2742,13 @@ def read_docx(book):
                         if rendered_boxes:
                             rendered_boxes[0].insert(0, notice)
                     elif rendered_boxes and not grouped:
-                        notice = book.el('p')
-                        omit_object(notice, 'Внешний вид рисунка', 'Текст и таблицы рамки сохранены.')
-                        rendered_boxes[0].insert(0, notice)
+                        if legacy_box and unpainted_docx_textbox(n) is not None:
+                            book.warnings.add('Текст прозрачной рамки DOCX сохранён у исходного абзаца. '
+                                              'Положение на печатной странице может отличаться.')
+                        else:
+                            notice = book.el('p')
+                            omit_object(notice, 'Внешний вид рисунка', 'Текст и таблицы рамки сохранены.')
+                            rendered_boxes[0].insert(0, notice)
                     if rendered_boxes:
                         dst.extend(rendered_boxes)
                     elif not found and not grouped:
@@ -2944,6 +3168,8 @@ def read_docx(book):
             book.warnings.add(f'{c.DOCX_PAGE_OVERLAYS} ({omitted_page_overlays}). '
                               'Номера страниц или другие закрытые ими элементы могут выглядеть иначе. '
                               'Чтобы сохранить исходный вид, выберите исходный формат.')
+        if omitted_print_lines:
+            book.warnings.add(f'Горизонтальные линии печатной вёрстки DOCX пропущены: {omitted_print_lines}.')
         if omitted_margin_lines:
             book.warnings.add(f'Не перенесены вертикальные линии на полях DOCX. Пропущено линий: {omitted_margin_lines}.')
         if saved_margin_lines:
@@ -2994,7 +3220,10 @@ def read_odt(book, legacy=False):
                     for key, value in child.attrib.items(): result.setdefault(key, value)
                 name = n.get('{' + S + '}parent-style-name')
             return result
+        object_tags = {'{' + DRAW + '}object', '{' + DRAW + '}object-ole'}
         def fill(src, out):
+            object_preview = (src.tag == '{' + DRAW + '}frame' and any(n.tag in object_tags for n in src)
+                              and src.find('{' + DRAW + '}image') is not None)
             c.append_text(out, src.text)
             for n in src:
                 name = c.tag(n); target = out
@@ -3023,6 +3252,8 @@ def read_odt(book, legacy=False):
                             image = book.optional_image(p.data(href), label)
                         except zipfile.BadZipFile:
                             image = book.unreadable_image(label)
+                    if object_preview and c.tag(image) == 'img':
+                        book.warnings.add('Встроенные объекты ODT перенесены в виде изображений.')
                     out.append(image); c.append_text(out, n.tail); continue
                 elif name == 'note':
                     identity = n.get('{' + T + '}id') or 'odt-note-' + str(len(notes) + 1)
@@ -3042,7 +3273,10 @@ def read_odt(book, legacy=False):
                         if key.endswith('}number-columns-repeated') or key.endswith('}number-rows-repeated'):
                             if value != '1': book.fail('Повторяющиеся ячейки ODT пока не поддерживаются.')
                 elif name in {'annotation', 'tracked-changes', 'bookmark-end', 'soft-page-break'}: c.append_text(out, n.tail); continue
-                elif name in {'object', 'object-ole', 'formula'}: book.fail('Формулы и встроенные объекты ODT пока не поддерживаются.')
+                elif name in {'object', 'object-ole', 'formula'}:
+                    if object_preview and n.tag in object_tags:
+                        c.append_text(out, n.tail); continue
+                    book.fail('Для встроенного объекта или формулы ODT нет доступного предварительного изображения.')
                 values = style_values(n.get('{' + T + '}style-name', ''))
                 if values.get('{' + F + '}text-align') in {'center', 'end', 'start', 'justify'}:
                     target.set('style', 'text-align:' + {'end': 'right', 'start': 'left'}.get(values['{' + F + '}text-align'], values['{' + F + '}text-align']))
@@ -3738,7 +3972,7 @@ def read_rtf(book, data):
             if raster_only and (len(raw) > 16 * 1024 * 1024 or
                                 not raw.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF8'))):
                 return False
-            book.c.check_embedded_raster(raw)
+            raw = book.c.check_embedded_raster(raw, book.warnings)
             if any(crop):
                 try:
                     raster = raw
@@ -3830,7 +4064,12 @@ def read_rtf(book, data):
             for _ in range(group['unreadable_previews']):
                 append_picture(book.unreadable_image())
 
-    while at < len(text):
+    total_bytes = len(text)
+    next_progress = 256 * 1024
+    while at < total_bytes:
+        if at >= next_progress:
+            book.progress('preparing-rtf', at, total_bytes)
+            next_progress = at + 256 * 1024
         if state['pict'] is not None and not fallback:
             literal = picture_literal.match(text, at)
             if literal:
@@ -4115,9 +4354,14 @@ def to_epub(source, output, warnings, api, input_extension=None, stream_docx_ima
             try:
                 if not cover_asset.is_relative_to(book.resource_scope) or cover_asset.stat().st_size > 16 * 1024 * 1024:
                     raise api.UnreadableImage('Недоступный файл обложки.')
-                data, _ = api.recover_book_jpeg(cover_asset.read_bytes(), warnings, cover_asset.name, book.cancel_check)
-                api.check_embedded_raster(data)
+                data = cover_asset.read_bytes()
+                if data.startswith(b'\xff\xd8\xff'):
+                    data, _ = api.recover_book_jpeg(data, warnings, cover_asset.name, book.cancel_check)
+                else:
+                    data = api.check_embedded_raster(data, warnings)
                 book.cover_image = book.image(data).get('src')
+                if cover_asset.name in book.mobi_image_notices:
+                    warnings.add('Повреждённая обложка MOBI частично восстановлена.')
             except (OSError, api.UnreadableImage):
                 warnings.add('Повреждённая обложка MOBI: изображение прочитать не удалось.')
         write_reading_epub(book, output, input_extension or source.suffix.lower(), stream_docx_images)

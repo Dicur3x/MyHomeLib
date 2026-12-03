@@ -150,11 +150,14 @@ def read(book, extension):
             pages, attachments = [], []
             for name in names:
                 normalized = name.replace('\\','/')
-                if normalized.startswith('/') or ':' in normalized or '..' in normalized.split('/') or '\0' in normalized:
+                # ZIP entries are read by name and are never extracted to that path.
+                bad_drive = re.match(r'^[A-Za-z]:', normalized)
+                if (normalized.startswith('/') or bad_drive or '..' in normalized.split('/') or '\0' in normalized
+                        or (archive is None and ':' in normalized)):
                     book.fail('Некорректное имя страницы комикса.')
                 if Path(normalized).suffix.lower() in IMAGES: pages.append(name)
                 elif book.c.comic_text_attachment(normalized, extension): attachments.append(name)
-                elif not book.c.comic_sidecar(normalized, extension):
+                elif not book.c.comic_sidecar(normalized):
                     book.fail('В архиве комикса найден файл, который не является страницей: ' + name[:160])
             if not pages or len(pages) > 5000: book.fail('В комиксе нет страниц или их слишком много.')
             def order(value):

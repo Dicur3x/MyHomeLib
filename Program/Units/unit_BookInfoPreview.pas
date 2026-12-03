@@ -14,10 +14,12 @@ type
     FWorker: TThread;
     FBook: TBookRecord;
     FGeneration: Integer;
-    FPending, FClosing, FCover, FAnnotation, FMetadata, FLocalSource: Boolean;
+    FPending, FClosing, FCover, FAnnotation, FMetadata, FLocalSource, FReloadCoverOnly: Boolean;
     FOnRequestComponent: TProc<string>;
     procedure Tick(Sender: TObject);
     procedure Completed(Sender: TObject);
+    procedure DisplayCover(Sender: TObject);
+    procedure SelectCoverSource(PreferFile: Boolean);
   public
     constructor CreateFor(Owner: TComponent; Panel: TInfoPanel);
     destructor Destroy; override;
@@ -36,7 +38,22 @@ uses Winapi.Windows, Winapi.ActiveX, Winapi.RichEdit, Vcl.Graphics, FictionBook_
   unit_Interfaces, unit_ReaderCache, unit_Consts, System.Variants, dm_user,
   unit_BookMetadataCache, unit_PackageBookCover, unit_ReaderRaster, unit_ReaderPDFWorker,
   unit_XpsBookCover, unit_MHLExternalTools, unit_KindleBookCover, unit_KfxBookCover,
-  unit_SvgBookCover, unit_BookCache, unit_ReaderFormats, unit_MHLArchiveHelpers, unit_FLibraryCompat;
+  unit_SvgBookCover, unit_BookCache, unit_ReaderFormats, unit_MHLArchiveHelpers, unit_FLibraryCompat,
+  unit_CalibreLibrary, System.IniFiles, unit_AtomicIniFile, unit_FileMutex, unit_Errors;
+
+const CoverPreferencesSection = 'UseFileCover';
+
+function CoverPreferencesFile: string;
+begin
+  Result := Settings.DataPath+'book-covers.ini';
+end;
+
+function PrefersFileCover(const Book: TBookRecord): Boolean;
+var Ini: TMemIniFile;
+begin
+  Ini := TMemIniFile.Create(CoverPreferencesFile,TEncoding.UTF8);
+  try Result := Ini.ReadBool(CoverPreferencesSection,Book.LibID,False); finally Ini.Free; end;
+end;
 
 type
   TPreviewThread = class(TThread)
@@ -45,9 +62,10 @@ type
   public
     Book: TBookRecord;
     Generation: Integer;
-    NeedCover, NeedAnnotation, NeedMetadata, LocalSource: Boolean;
+    NeedCover, NeedAnnotation, NeedMetadata, LocalSource, CoverOnly: Boolean;
     Annotation, MetadataXML, Status, RequiredCoverComponent: string;
     HasDescriptor, CoverAssigned, DamagedTitle, TitleDiffers: Boolean;
+    HasCalibreCover, PreferFileCover: Boolean;
     MetadataTitle: string;
     Cover: TGraphic;
     RasterPixels:TBytes;
@@ -291,8 +309,21 @@ begin
         // A broken optional sidecar cover must not suppress the book's own
         // description/cover or the annotation already obtained from the catalog.
         try
-          Stream:=Book.GetBookPreviewCoverStream(function:Boolean begin Result:=Terminated; end);
-          try Cover:=CreateGraphicFromStream(Stream,64*1024*1024); finally Stream.Free; end;
+          if Book.IsLinkedSource then
+          begin
+            Cover:=LoadCalibreBookCover(Book.GetBookFileName);
+            HasCalibreCover:=Assigned(Cover);
+            if HasCalibreCover then
+            begin
+              PreferFileCover:=PrefersFileCover(Book);
+              if PreferFileCover then FreeAndNil(Cover);
+            end;
+          end;
+          if not Assigned(Cover) then
+          begin
+            Stream:=Book.GetBookPreviewCoverStream(function:Boolean begin Result:=Terminated; end);
+            try Cover:=CreateGraphicFromStream(Stream,64*1024*1024); finally Stream.Free; end;
+          end;
         except on E:EAbort do Exit;
           on E: EMHLComponentRequired do
           begin
@@ -580,6 +611,7 @@ end;
 destructor TBookInfoPreview.Destroy;
 begin
   FClosing:=True; FreeAndNil(FLoadStatus); FTimer.Enabled:=False;
+  FPanel.SetCoverSource('');
   if Assigned(FWorker) then
   begin FWorker.Terminate; FWorker.WaitFor; FreeAndNil(FWorker); end;
   inherited;
@@ -587,9 +619,40 @@ end;
 
 procedure TBookInfoPreview.Cancel;
 begin
-  Inc(FGeneration); FPending:=False; FreeAndNil(FLoadStatus);
+  Inc(FGeneration); FPending:=False; FReloadCoverOnly:=False; FreeAndNil(FLoadStatus);
   FPanel.SetPreviewAction('');
+  FPanel.SetCoverSource('');
   if Assigned(FWorker) then FWorker.Terminate else FTimer.Enabled:=False;
+end;
+
+procedure TBookInfoPreview.SelectCoverSource(PreferFile: Boolean);
+var FileName: string; Lock: TFileMutex; Ini: TMemIniFile;
+begin
+  if FClosing or not FBook.IsLinkedSource then Exit;
+  FileName := CoverPreferencesFile;
+  try
+    Lock := TFileMutex.Create(FileName);
+    try
+      if not Lock.TryAcquire then raise EInOutError.Create('Настройки обложек заняты. Повторите выбор.');
+      Ini := TMemIniFile.Create(FileName,TEncoding.UTF8);
+      try
+        if PreferFile then Ini.WriteBool(CoverPreferencesSection,FBook.LibID,True)
+        else Ini.DeleteKey(CoverPreferencesSection,FBook.LibID);
+        SaveMemIniFileAtomically(Ini);
+      finally Ini.Free; end;
+    finally Lock.Free; end;
+  except
+    on E: Exception do
+    begin
+      MHLShowInfo('Не удалось сохранить выбор обложки. '+E.Message);
+      Exit;
+    end;
+  end;
+  Inc(FGeneration);
+  if Assigned(FWorker) then FWorker.Terminate;
+  FReloadCoverOnly:=True;
+  FPending:=True;
+  FTimer.Enabled:=True;
 end;
 
 procedure TBookInfoPreview.Load(const Book: TBookRecord; Cover, Annotation, Metadata, LocalSource: Boolean);
@@ -617,51 +680,33 @@ begin
   if Assigned(FWorker) then
   begin
     if not FWorker.Finished then Exit;
-    FWorker.WaitFor; FreeAndNil(FWorker);
+    FWorker.WaitFor;
+    try DisplayCover(FWorker); finally FreeAndNil(FWorker); end;
   end;
   if not FPending then begin FTimer.Enabled:=False; Exit; end;
   FPending:=False;
   FLoadStatus:=TMHLOperationStatus.Create('Чтение сведений о книге из архива…');
   Worker:=TPreviewThread.Create(True); FWorker:=Worker; Worker.FreeOnTerminate:=False;
   Worker.Book:=FBook; Worker.Generation:=FGeneration;
-  Worker.NeedCover:=FCover; Worker.NeedAnnotation:=FAnnotation; Worker.NeedMetadata:=FMetadata;
+  Worker.CoverOnly:=FReloadCoverOnly;
+  Worker.NeedCover:=FCover;
+  Worker.NeedAnnotation:=FAnnotation and not Worker.CoverOnly;
+  Worker.NeedMetadata:=FMetadata and not Worker.CoverOnly;
   Worker.LocalSource:=FLocalSource;
   Worker.OnTerminate:=Completed; Worker.Start;
 end;
 
 procedure TBookInfoPreview.Completed(Sender: TObject);
 var Worker: TPreviewThread; Stream: TStringStream; Document: IXMLFictionBook;
-  Bitmap:TBitmap; RequiredComponent: string; RequestComponent: TProc<string>;
 begin
   FreeAndNil(FLoadStatus);
   Worker:=TPreviewThread(Sender);
-  if FClosing or Worker.Terminated or (Worker.Generation<>FGeneration) then Exit;
+  if FClosing or Worker.Terminated or (Worker.Generation<>FGeneration) or Worker.CoverOnly then Exit;
+  // Finish fitting the card before the next timer tick paints the cover.
   FPanel.BeginUpdate;
   try
     FPanel.SetPreviewStatus(Worker.Status);
-    RequiredComponent:=Worker.RequiredCoverComponent;
-    if (RequiredComponent='JPEG XL') and not Assigned(Worker.Cover) and
-      (Length(Worker.RasterPixels)=0) and Assigned(FOnRequestComponent) then
-    begin
-      RequestComponent:=FOnRequestComponent;
-      FPanel.SetPreviewAction('Установить JPEG XL…',
-        procedure begin RequestComponent(RequiredComponent); end);
-    end;
     if Worker.HasDescriptor then FPanel.Gallery.UseDescriptorImages;
-    if Worker.NeedCover then
-      if Length(Worker.RasterPixels)>0 then
-      begin
-        Bitmap:=TBitmap.Create;
-        try
-          Bitmap.PixelFormat:=pf32bit; Bitmap.SetSize(Worker.RasterWidth,Worker.RasterHeight);
-          // VCL ScanLine already maps visual top-to-bottom rows to its DIB.
-          for var Y:=0 to Worker.RasterHeight-1 do
-            Move(Worker.RasterPixels[Y*Worker.RasterWidth*4],
-              Bitmap.ScanLine[Y]^,Worker.RasterWidth*4);
-          FPanel.SetBookCover(Bitmap);
-        finally Bitmap.Free; end;
-      end
-      else FPanel.SetBookCover(Worker.Cover);
     if Worker.NeedAnnotation then FPanel.SetBookAnnotationText(Worker.Annotation);
     if Worker.MetadataXML<>'' then
     begin
@@ -673,6 +718,47 @@ begin
         except end;
       finally Document:=nil; Stream.Free; end;
     end;
+  finally FPanel.EndUpdate; end;
+end;
+
+procedure TBookInfoPreview.DisplayCover(Sender: TObject);
+var Worker: TPreviewThread; Bitmap: TBitmap; RequiredComponent, CoverCaption: string;
+  RequestComponent: TProc<string>;
+begin
+  Worker:=TPreviewThread(Sender);
+  if FClosing or Worker.Terminated or (Worker.Generation<>FGeneration) or not Worker.NeedCover then Exit;
+  FPanel.BeginUpdate;
+  try
+    RequiredComponent:=Worker.RequiredCoverComponent;
+    if (RequiredComponent='JPEG XL') and not Assigned(Worker.Cover) and
+      (Length(Worker.RasterPixels)=0) and Assigned(FOnRequestComponent) then
+    begin
+      RequestComponent:=FOnRequestComponent;
+      FPanel.SetPreviewAction('Установить JPEG XL…',
+        procedure begin RequestComponent(RequiredComponent); end);
+    end
+    else if Worker.CoverOnly then FPanel.SetPreviewAction('');
+    if Worker.HasCalibreCover then
+    begin
+      if not Worker.PreferFileCover then CoverCaption := 'Обложка Calibre ▾'
+      else if Assigned(Worker.Cover) or (Length(Worker.RasterPixels)>0) then CoverCaption := 'Из файла книги ▾'
+      else CoverCaption := 'Источник обложки ▾';
+      FPanel.SetCoverSource(CoverCaption,Worker.PreferFileCover,
+        procedure(PreferFile: Boolean) begin SelectCoverSource(PreferFile); end);
+    end
+    else FPanel.SetCoverSource('');
+    if Length(Worker.RasterPixels)>0 then
+    begin
+      Bitmap:=TBitmap.Create;
+      try
+        Bitmap.PixelFormat:=pf32bit; Bitmap.SetSize(Worker.RasterWidth,Worker.RasterHeight);
+        // VCL ScanLine already maps visual top-to-bottom rows to its DIB.
+        for var Y:=0 to Worker.RasterHeight-1 do
+          Move(Worker.RasterPixels[Y*Worker.RasterWidth*4],Bitmap.ScanLine[Y]^,Worker.RasterWidth*4);
+        FPanel.SetBookCover(Bitmap);
+      finally Bitmap.Free; end;
+    end
+    else FPanel.SetBookCover(Worker.Cover);
   finally FPanel.EndUpdate; end;
 end;
 

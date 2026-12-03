@@ -982,10 +982,16 @@ class Canvas(LRFStream):
         stream = io.BytesIO(s)
         while stream.tell() < len(s):
             tag = Tag(stream)
-            try:
+            if tag.id == 0xF549:
                 self._contents.append(PutObj(self._document.objects, *struct.unpack('<HHI', tag.contents)))
-            except struct.error:
-                raise LRFParseError('Incomplete LRF canvas object')
+            elif isinstance(self, (Header, Footer)) and tag.id in {
+                0xF5F1, 0xF5F2, 0xF5F3, 0xF5F4, 0xF5F5, 0xF5F6
+            }:
+                # The reflowable output keeps placed objects. The pen commands
+                # drawing decorative rules in page headers and footers do not reflow.
+                self._document.omitted_header_footer_rules = True
+            else:
+                raise LRFParseError(f'Unsupported LRF canvas command: {tag.id:04X}')
 
     def __str__(self):
         s = f'\n<{self.__class__.__name__} objid="{self.id}" '

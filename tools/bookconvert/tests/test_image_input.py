@@ -67,8 +67,10 @@ class ImageInput(unittest.TestCase):
         colors=[(30,60,90),(90,60,30),(60,90,30)]
         pages=[fixed.png(bytes(rgb)*4,2,2) for rgb in colors]
         with zipfile.ZipFile(source,'w',zipfile.ZIP_DEFLATED) as z:
-            for name,data in zip(['10.png','1.png','2.png'],pages):z.writestr(name,data)
+            for name,data in zip(['10.png','1.png','2.png'],pages):
+                z.writestr(f'Volume 1: Chapter 2/{name}',data)
             z.writestr('ComicInfo.xml','<ComicInfo/>')
+            z.writestr('chapter/DESCRIPT.ION','1.png Page one')
         self.assertEqual(c.detect_input(source),'.cbz')
         for extension in ['.epub','.fb2']:
             self.assertEqual(self.images(source,extension),[pages[1],pages[2],pages[0]])
@@ -97,7 +99,7 @@ class ImageInput(unittest.TestCase):
         tool.parent.mkdir()
         tool.touch()
         picture = fixed.png(b'\x30\x60\x90' * 4, 2, 2)
-        listed = {'1.png': picture, '2.png': picture, '3.png': picture}
+        listed = {'1.png': picture, '2.png': picture, '3.png': picture, 'checksums.SFV': b'1.png 01234567'}
         listing = '\n\n'.join(f'Path = {name}\nSize = {len(data)}\nCRC = {zlib.crc32(data):08X}'
                               for name, data in listed.items()).encode()
 
@@ -223,7 +225,7 @@ class ImageInput(unittest.TestCase):
         self.assertEqual([raw[4],raw[8],raw[13],raw[17]],[0,128,255,80])
 
     def test_comic_rejects_other_documents_and_ambiguous_names(self):
-        for index,name in enumerate(['../page.png','notes.docx']):
+        for index,name in enumerate(['../page.png','C:local.png','C:/page.png','notes.docx']):
             source=self.root/('reject'+str(index)+'.cbz')
             with zipfile.ZipFile(source,'w') as z:z.writestr('1.png',fixed.png(bytes([20,40,60])*4,2,2));z.writestr(name,b'foreign')
             output=self.root/('reject'+str(index)+'.epub')

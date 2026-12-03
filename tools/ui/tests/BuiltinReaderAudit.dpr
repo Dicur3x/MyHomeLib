@@ -248,6 +248,27 @@ begin
   finally DMUser.Free; DMUser:=nil; end;
 end;
 
+procedure AuditEpubFlow;
+var Document: TReaderDocument;
+begin
+  Document:=TReaderDocument.Create;
+  try
+    Document.Load('legacy.html');
+    Require(Document.PlainText.Contains('«Глава'+#160+'1» &laquo;'),
+      'HTML named entities were lost or decoded twice');
+    Document.Load('sample.epub');
+    Require(Document.PlainText.Contains('Первая строка'+#13+'Вторая строка'),
+      'EPUB block elements in a table cell were joined');
+    Require(Document.PlainText.Contains('ТекстВстроке'),'EPUB inline blocks were split');
+    Document.Load('epub-layout-frame.epub');
+    Require(Document.PlainText.Contains('Начало книги') and Document.PlainText.Contains('Конец книги'),
+      'EPUB layout frame lost body text');
+    Require(Document.HasTables and not string(Document.RTF).Contains('\nestrow'),
+      'EPUB one-cell layout frame still wraps the actual table');
+  finally Document.Free; end;
+  Writeln('PASS EPUB div boundaries and oversized layout frame preserve text and tables');
+end;
+
 var Doc: TReaderDocument; Form: TfrmBuiltinReader; Name, BeforeHash, Identity: string;
   Ini: TMemIniFile; Position, Progress: Integer; Watch: TStopwatch;
   PDF: TReaderPDF; Bitmap: Vcl.Graphics.TBitmap; PDFMatch: TPDFMatch; Raster: TPoint; CancelChecks: Integer; GDIInitial: Cardinal;
@@ -263,6 +284,7 @@ begin
       if ParamStr(1)='oct10-reader' then AuditOctoberReader
       else if ParamStr(1)='document-spacing' then AuditDocumentSpacing
       else if ParamStr(1)='pdf-current-page-search' then AuditPDFSearch
+      else if ParamStr(1)='epub-flow' then AuditEpubFlow
       else AuditNavigation(ParamStr(1));
       Writeln('PASS experimental built-in reader native regressions');
       CoUninitialize; Halt(0);
@@ -303,6 +325,7 @@ begin
       Require(Doc.ImageCount=1,'EPUB illustration missing');
       Require(Pos('🌍',Doc.PlainText)>0,'EPUB Unicode surrogate pair lost');
     finally Doc.Free; end;
+    AuditEpubFlow;
     Doc:=TReaderDocument.Create;
     try
       Doc.Load('sample-equivalent-png.fb2'); Encoded:=Doc.RTF;

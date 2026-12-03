@@ -7,7 +7,7 @@ uses System.SysUtils, Winapi.Windows;
 
 type
   TLiveFolderFile = record
-    Path, Identity, Revision: string;
+    Path, Identity, Revision, MetadataRevision: string;
     Ready: Boolean;
   end;
 
@@ -20,11 +20,12 @@ type
   TLiveFolderChange = record
     Source: TLiveFolderFile;
     PreviousPath: string; // Empty for a new file. No action removes a file or a record.
-    AlreadyTracked: Boolean;
+    AlreadyTracked, MetadataChanged: Boolean;
   end;
 
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
-  const Canceled: TFunc<Boolean> = nil): TLiveFolderSnapshot;
+  const Canceled: TFunc<Boolean> = nil; const MetadataName: string = '';
+  const SupportsDirectory: TFunc<string,Boolean> = nil): TLiveFolderSnapshot;
 function LiveFolderRootIdentity(const Root: string): string;
 function HoldLiveFolderFile(const Expected: TLiveFolderFile): THandle;
 function PlanLiveFolderChanges(const Previous, Current: TLiveFolderSnapshot;
@@ -127,11 +128,14 @@ begin
 end;
 
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
-  const Canceled: TFunc<Boolean>): TLiveFolderSnapshot;
+  const Canceled: TFunc<Boolean>; const MetadataName: string;
+  const SupportsDirectory: TFunc<string,Boolean>): TLiveFolderSnapshot;
 var
   Paths: TStack<string>;
   Items: TList<TLiveFolderFile>;
   Folder, Name, Path, RootPath: string;
+  MetadataChecked: Boolean;
+  Metadata, Item: TLiveFolderFile;
   Search: TWin32FindData;
   Handle: THandle;
   Status: DWORD;
@@ -143,6 +147,11 @@ begin
   Folder := RootPath;
   Result.RootIdentity := LiveFolderRootIdentity(RootPath);
   if Result.RootIdentity = '' then Exit;
+  if Assigned(SupportsDirectory) and not SupportsDirectory(RootPath) then
+  begin
+    Result.Complete := True;
+    Exit;
+  end;
   Paths := TStack<string>.Create;
   Items := nil;
   try
@@ -152,10 +161,12 @@ begin
     begin
       if Assigned(Canceled) and Canceled() then Abort;
       Folder := Paths.Pop;
+      MetadataChecked := MetadataName='';
+      Metadata := Default(TLiveFolderFile);
       Handle := FindFirstFile(PChar(DeletionNativePath(IncludeTrailingPathDelimiter(Folder)+'*')), Search);
       if Handle = INVALID_HANDLE_VALUE then
       begin
-        if (GetLastError = ERROR_FILE_NOT_FOUND) and DirectoryExists(Folder) then Continue;
+        if (GetLastError = ERROR_FILE_NOT_FOUND) and DirectoryExists(DeletionNativePath(Folder)) then Continue;
         Exit;
       end;
       try
@@ -166,8 +177,21 @@ begin
             (Search.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT = 0) then
           begin
             Path := TPath.Combine(Folder,Name);
-            if Search.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then Paths.Push(Path)
-            else if SupportsFile(Path) then Items.Add(ObserveFile(Path));
+            if Search.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+            begin
+              if not Assigned(SupportsDirectory) or SupportsDirectory(Path) then Paths.Push(Path);
+            end
+            else if SupportsFile(Path) then
+            begin
+              if not MetadataChecked then
+              begin
+                Metadata := ObserveFile(TPath.Combine(Folder,MetadataName));
+                MetadataChecked := True;
+              end;
+              Item := ObserveFile(Path);
+              if Metadata.Ready then Item.MetadataRevision := Metadata.Identity+':'+Metadata.Revision;
+              Items.Add(Item);
+            end;
           end;
           if not FindNextFile(Handle,Search) then Break;
         until False;
@@ -244,13 +268,17 @@ begin
       Key := PathKey(Item.Path);
       if not Item.Ready or
         not Earlier.TryGetValue(Key,Old) or not Old.Ready or
-        (Old.Identity<>Item.Identity) or (Old.Revision<>Item.Revision) then Continue;
+        (Old.Identity<>Item.Identity) or (Old.Revision<>Item.Revision) or
+        (Old.MetadataRevision<>Item.MetadataRevision) then Continue;
       Change.Source := Item;
       Change.PreviousPath := '';
+      Change.MetadataChanged := Item.MetadataRevision<>'';
       Change.AlreadyTracked := Registered.TryGetValue(Key,Old);
       if Change.AlreadyTracked then
       begin
-        if (Item.Identity=Old.Identity) and (Item.Revision=Old.Revision) then Continue;
+        if (Item.Identity=Old.Identity) and (Item.Revision=Old.Revision) and
+          (Item.MetadataRevision=Old.MetadataRevision) then Continue;
+        Change.MetadataChanged := Change.MetadataChanged and (Item.MetadataRevision<>Old.MetadataRevision);
       end
       else if (Item.Identity<>'') and KnownIDs.TryGetValue(Item.Identity,Known) then
       begin

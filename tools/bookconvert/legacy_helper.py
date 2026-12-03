@@ -162,6 +162,8 @@ def lrf(source,log):
         tree=xml(book.to_xml(write_files=False).encode('utf-8'))
         resources={image.file:bytes(image.stream) for image in book.image_map.values()}
         if sum(map(len,resources.values()))>MAX_TOTAL:raise ValueError('LRF images exceed 256 MB')
+        if getattr(book,'omitted_header_footer_rules',False):
+            log.warn('Декоративные линии в колонтитулах LRF не перенесены.')
     objects={node.get('objid'):node for node in tree.iter() if node.get('objid')}
     styles=Styles()
     for node in tree.findall('./Style/TextStyle'):

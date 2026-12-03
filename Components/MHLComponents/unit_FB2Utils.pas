@@ -87,13 +87,15 @@ implementation
 uses
   Windows,
   ActiveX,
+  Winapi.Wincodec,
+  System.Win.ComObj,
   UrlMon,
   unit_MHLHelpers,
   GIFImg,
   jpeg,
   pngimage,
   unit_WebPCompat, unit_ImageBounds, unit_FB2MetadataRecovery, unit_MHLExternalTools, System.RegularExpressions,
-  System.NetEncoding, System.Math, System.IOUtils, Xml.XMLDoc, Xml.XMLIntf,
+  System.NetEncoding, System.Math, System.IOUtils, System.ZLib, Xml.XMLDoc, Xml.XMLIntf,
   unit_FB2Encoding, unit_SvgBookCover;
 
 type
@@ -323,12 +325,113 @@ begin
   end;
 end;
 
+function ValidatePNGChunks(const Source: TStream; out Completed: TBytesStream): Boolean;
+const
+  Header: array[0..15] of Byte = ($89,$50,$4E,$47,$0D,$0A,$1A,$0A,0,0,0,13,$49,$48,$44,$52);
+  Ending: array[0..11] of Byte = (0,0,0,0,$49,$45,$4E,$44,$AE,$42,$60,$82);
+var Data: TBytes; Offset, ChunkEnd, NextOffset, WriteOffset, Left: Integer;
+  ChunkSize, Kind: Cardinal; HasPixels: Boolean;
+  function BigEndian(Index: Integer): Cardinal;
+  begin
+    Result := (Cardinal(Data[Index]) shl 24) or (Cardinal(Data[Index+1]) shl 16) or
+      (Cardinal(Data[Index+2]) shl 8) or Data[Index+3];
+  end;
+begin
+  Result := False;
+  Completed := nil;
+  if (Source.Size<33) or (Source.Size>16*1024*1024) then Exit;
+  Source.Position := 0;
+  SetLength(Data,Source.Size);
+  Source.ReadBuffer(Data[0],Length(Data));
+  if not CompareMem(@Data[0],@Header[0],SizeOf(Header)) then Exit;
+  Offset := 8;
+  WriteOffset := Offset;
+  HasPixels := False;
+  while (Length(Data)-Offset)>=12 do
+  begin
+    ChunkSize := BigEndian(Offset);
+    if ChunkSize>Cardinal(Length(Data)-Offset-12) then Exit;
+    ChunkEnd := Offset+8+Integer(ChunkSize);
+    NextOffset := ChunkEnd+4;
+    Kind := BigEndian(Offset+4);
+    if crc32(0,@Data[Offset+4],ChunkSize+4)<>BigEndian(ChunkEnd) then
+    begin
+      // Only remove private ancillary chunks marked safe to copy.
+      if not (Data[Offset+4] in [Ord('a')..Ord('z')]) or
+         not (Data[Offset+5] in [Ord('a')..Ord('z')]) or
+         not (Data[Offset+6] in [Ord('A')..Ord('Z')]) or
+         not (Data[Offset+7] in [Ord('a')..Ord('z')]) then Exit;
+    end
+    else
+    begin
+      if WriteOffset<>Offset then Move(Data[Offset],Data[WriteOffset],NextOffset-Offset);
+      Inc(WriteOffset,NextOffset-Offset);
+      case Kind of
+        $49444154: HasPixels := True; // IDAT
+        $49454E44: // IEND
+          begin
+            if not HasPixels or (ChunkSize<>0) then Exit;
+            if WriteOffset<>NextOffset then
+            begin
+              SetLength(Data,WriteOffset);
+              Completed:=TBytesStream.Create(Data);
+            end;
+            Exit(True);
+          end;
+      end;
+    end;
+    Offset := NextOffset;
+  end;
+  Left := Length(Data)-Offset;
+  if not HasPixels or (Left<8) or not CompareMem(@Data[Offset],@Ending[0],Left) then Exit;
+  SetLength(Data,WriteOffset+SizeOf(Ending));
+  Move(Ending[0],Data[WriteOffset],SizeOf(Ending));
+  Completed := TBytesStream.Create(Data);
+  Result := True;
+end;
+
+function ReadTiffGraphic(const ImageStream: TStream; MaxDecodedBytes: Int64): TGraphic;
+var Image: TWICImage; Stream: IStream; Factory: IWICImagingFactory;
+    Decoder: IWICBitmapDecoder; Frame: IWICBitmapFrameDecode; Info: IWICComponentInfo;
+    PixelInfo: IWICPixelFormatInfo; Format: TGUID; W, H, Bits: Cardinal; BytesPerPixel: UInt64;
+begin
+  Result:=nil;
+  if MaxDecodedBytes<=0 then Exit;
+  try
+    Image:=TWICImage.Create;
+    try
+      Factory:=TWICImage.ImagingFactory;
+      Stream:=TStreamAdapter.Create(ImageStream,soReference);
+      OleCheck(Factory.CreateDecoderFromStream(Stream,GUID_NULL,WICDecodeMetadataCacheOnDemand,Decoder));
+      OleCheck(Decoder.GetFrame(0,Frame));
+      OleCheck(Frame.GetSize(W,H));
+      OleCheck(Frame.GetPixelFormat(Format));
+      OleCheck(Factory.CreateComponentInfo(Format,Info));
+      if not Supports(Info,IWICPixelFormatInfo,PixelInfo) then Exit;
+      OleCheck(PixelInfo.GetBitsPerPixel(Bits));
+      BytesPerPixel:=(UInt64(Bits)+7) div 8;
+      if BytesPerPixel<4 then BytesPerPixel:=4;
+      if (W=0) or (H=0) or (UInt64(W)*H>UInt64(MaxDecodedBytes) div BytesPerPixel) then Exit;
+      // Embedded TIFFs are displayed as one picture using their first frame.
+      ImageStream.Position:=0;
+      Image.LoadFromStream(ImageStream);
+      Result:=Image;
+      Image:=nil;
+    finally Image.Free; end;
+  except
+    on E: EOleSysError do Exit;
+    on E: EInvalidGraphic do Exit;
+    on E: EInvalidGraphicOperation do Exit;
+  end;
+end;
+
 function CreateGraphicFromStream(const ImageStream: TStream; const MaxDecodedBytes: Int64): TGraphic;
 var
   SavedPosition: Int64;
   StreamFormat: TStreamFormat;
   Converted, GraphicStream: TStream;
-  FirstGifFrameOnly: Boolean;
+  Completed: TBytesStream;
+  FirstGifFrameOnly, UseWindowsDecoder: Boolean;
 begin
   Result := nil;
   if not Assigned(ImageStream) then Exit;
@@ -338,7 +441,14 @@ begin
   begin
     // A metafile retains its bounded vector command stream, not a pixel grid.
     if ImageStream.Size>16*1024*1024 then Exit;
-    try ImageStream.Position:=0; StreamFormat:=DetectStreamFormat(ImageStream);
+    try
+      ImageStream.Position:=0;
+      StreamFormat:=DetectStreamFormat(ImageStream);
+      if StreamFormat=sfTiff then
+      begin
+        ImageStream.Position:=0;
+        Exit(ReadTiffGraphic(ImageStream,MaxDecodedBytes));
+      end;
     finally ImageStream.Position:=SavedPosition; end;
     if StreamFormat=sfGif then
     begin
@@ -350,6 +460,7 @@ begin
     else if StreamFormat<>sfMetafile then Exit;
   end;
   Converted := nil;
+  Completed := nil;
   try
     try
       Converted := ConvertWebPStreamToPNG(ImageStream);
@@ -374,9 +485,21 @@ begin
     except
       FreeAndNil(Result);
     end;
-    if (Result=nil) and (StreamFormat=sfGif) then
+    UseWindowsDecoder := StreamFormat=sfGif;
+    if (Result=nil) and (StreamFormat=sfPngImage) then
     begin
-      // Some older GIF encoders write data that Windows can still decode.
+      // Retry with intact image chunks and a verified or reconstructed IEND.
+      UseWindowsDecoder := ValidatePNGChunks(GraphicStream, Completed);
+      if Assigned(Completed) then
+      begin
+        GraphicStream := Completed;
+        Result:=InternalCreateGraphic(sfPngImage);
+        try Result.LoadFromStream(GraphicStream); except FreeAndNil(Result); end;
+      end;
+    end;
+    if (Result=nil) and UseWindowsDecoder then
+    begin
+      // Windows can decode some fully validated PNGs and legacy GIFs rejected by VCL.
       Result:=TWICImage.Create;
       try
         GraphicStream.Position:=0;
@@ -386,6 +509,7 @@ begin
       end;
     end;
   finally
+    Completed.Free;
     Converted.Free;
     ImageStream.Position := SavedPosition;
   end;

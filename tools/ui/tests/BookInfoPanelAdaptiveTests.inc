@@ -5,7 +5,8 @@ var Infos: TArray<TInfoPanel>; Trees: TArray<TBookTree>; Panel: TInfoPanel;
   OldBounds: TRect; OldPage, DPI, Width, Index, Cases, WideCases, BeforeHeight, BeforePreferred: Integer;
   OldTheme, OldVisible, Dark: Boolean; Annotation: TMemo; Viewport: TScrollBox;
   ReadingProgress: TPaintBox;
-  Content: TWinControl; DescriptionBounds: TRect; Bitmap: TBitmap; Png: TPngImage;
+  Content: TWinControl; DescriptionBounds, TreeBounds, DetailsBounds, ViewportBounds: TRect;
+  Bitmap: TBitmap; Png: TPngImage;
   Source, Hash, XML: string; Images: TMemoryStream; Started: UInt64;
   OldManualHeight: Integer;
 
@@ -34,7 +35,7 @@ var Infos: TArray<TInfoPanel>; Trees: TArray<TBookTree>; Panel: TInfoPanel;
       for var N:=1 to 30 do Description:=Description+sLineBreak+'Новая глава сохраняет подробности истории и её героев.';
     Info.BeginUpdate;
     try
-      Info.Clear; Info.ShowAnnotation:=True;
+      Info.Clear; Info.ShowAnnotation:=True; Info.ShowCover:=True;
       Info.SetBookInfo('Путешествие к новым берегам', '<a href="101">Автор книги</a>',
         '<a href="201">Приключения</a>', '<a href="sf">Фантастика</a>');
       Info.SetReadingSupport('Можно читать во встроенной читалке');
@@ -111,6 +112,28 @@ begin
                 ' viewport=',Viewport.ClientWidth,' annotation_y=',Annotation.Top); Flush(Output);
               BeforeHeight:=Panel.Height; BeforePreferred:=Panel.PreferredHeight;
               DescriptionBounds:=Annotation.BoundsRect;
+              TreeBounds:=Trees[Index].BoundsRect;
+              DetailsBounds:=Panel.DetailsButton.BoundsRect;
+              ViewportBounds:=Viewport.BoundsRect;
+              Panel.SetCoverSource('Обложка Calibre ▾',False,procedure(PreferFile: Boolean) begin end);
+              Application.ProcessMessages;
+              Require((Panel.Height=BeforeHeight) and (Panel.PreferredHeight=BeforePreferred) and
+                (Annotation.BoundsRect=DescriptionBounds) and (Trees[Index].BoundsRect=TreeBounds) and
+                (Panel.DetailsButton.BoundsRect=DetailsBounds) and (Viewport.BoundsRect=ViewportBounds),
+                'The cover selector changed the main catalogue layout');
+              var SourceButton:=Panel.FindComponent('BookCoverSource') as TButton;
+              Require(SourceButton.Parent=Panel,'The cover selector is part of the text column');
+              for var ControlIndex:=0 to Panel.ControlCount-1 do
+                if Panel.Controls[ControlIndex] is TImage then
+                begin
+                  var Cover:=Panel.Controls[ControlIndex];
+                  if SourceButton.Visible then
+                    Require((SourceButton.Top>=Cover.BoundsRect.Bottom) and
+                      (SourceButton.BoundsRect.Right<=Cover.BoundsRect.Right) and
+                      (SourceButton.BoundsRect.Bottom<=Panel.ClientHeight),
+                      'The cover selector overlaps the cover or lies outside the card');
+                end;
+              Panel.SetCoverSource('');
               ReadingProgress:=Panel.FindComponent('BookReadingProgress') as TPaintBox;
               Require(Assigned(ReadingProgress) and not ReadingProgress.Visible,'No-progress book showed a stale badge');
               Panel.SetReadingProgress(42);

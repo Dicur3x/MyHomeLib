@@ -32,7 +32,7 @@ type
       SourceFile: string;
       OriginalSourceFile: string;
       SourceExtension: string;
-      BookTitle, BookAuthor, BookLanguage, FileTitle: string;
+      BookTitle, BookAuthor, BookLanguage, FileTitle, CatalogueData: string;
       TargetFile: string;
       CreatedOutputFile: string;
       TargetFolder: string;
@@ -81,7 +81,7 @@ type
     FRequiredComponents: TArray<string>;
     FConverterExitCode: Cardinal;
     FCurrentBookIndex: Integer;
-    FShowImageQualityChoice, FGrayscale, FSkipDamagedFB2Image, FFillCatalogueMetadata: Boolean;
+    FShowImageQualityChoice, FGrayscale, FStopOnDamage, FFillCatalogueMetadata: Boolean;
     FSourceFileTitle: string;
     FImageQuality: string;
 
@@ -136,7 +136,7 @@ type
     property NameCollision: TBookNameCollision read FNameCollision write FNameCollision;
     property OnNameCollision: TBookCollisionPrompt read FOnNameCollision write FOnNameCollision;
     property Grayscale: Boolean read FGrayscale write FGrayscale;
-    property SkipDamagedFB2Image: Boolean read FSkipDamagedFB2Image write FSkipDamagedFB2Image;
+    property StopOnDamage: Boolean read FStopOnDamage write FStopOnDamage;
     property FillCatalogueMetadata: Boolean read FFillCatalogueMetadata write FFillCatalogueMetadata;
     property SourceFileTitle: string read FSourceFileTitle write FSourceFileTitle;
     property ImageQuality: string read FImageQuality write FImageQuality;
@@ -363,8 +363,7 @@ begin
     FCurrentKeepSource:=BookSaveKeepsSource(SourceExtension,FExportMode,FKeepSourceFormat,FKeepFB2EPUB);
     if FCurrentKeepSource then FExplicitFormat:=False;
     ProcessSourceImages:=FCurrentKeepSource and
-      ((((FImageQuality<>'original') or FGrayscale) and ((SourceExtension='.fb2') or (SourceExtension='.epub'))) or
-       (FSkipDamagedFB2Image and (SourceExtension='.fb2')));
+      ((FImageQuality<>'original') or FGrayscale) and ((SourceExtension='.fb2') or (SourceExtension='.epub'));
     if (FExplicitFormat or ProcessSourceImages or
       (not FCurrentKeepSource and (FExportMode in ([emMobi,emAZW3]+BOOK_SAVE_ADVANCED_MODES)))) and not FExtractOnly then
     begin
@@ -380,8 +379,7 @@ begin
       FCurrentKeepSource:=BookSaveKeepsSource(SourceExtension,FExportMode,FKeepSourceFormat,FKeepFB2EPUB);
       FExplicitFormat:=FRequestedExplicitFormat and not FCurrentKeepSource;
       ProcessSourceImages:=FCurrentKeepSource and
-        ((((FImageQuality<>'original') or FGrayscale) and ((SourceExtension='.fb2') or (SourceExtension='.epub'))) or
-         (FSkipDamagedFB2Image and (SourceExtension='.fb2')));
+        ((FImageQuality<>'original') or FGrayscale) and ((SourceExtension='.fb2') or (SourceExtension='.epub'));
       if FCurrentKeepSource then
       begin
         if SourceExtension='.epub' then
@@ -426,6 +424,13 @@ begin
     FFileOprecord.SourceExtension := SourceExtension;
     FFileOprecord.BookTitle:=R.Title; FFileOprecord.BookAuthor:=TAuthorsHelper.GetList(R.Authors);
     FFileOprecord.BookLanguage:=R.Lang;
+    if FFillCatalogueMetadata then
+    begin
+      var Choice:=Default(TBookSaveChoice);
+      Choice.Mode:=FExportMode; Choice.KeepOriginal:=FCurrentKeepSource;
+      if BookSaveCanFillCatalogueMetadata(SourceExtension,Choice) then
+        FFileOprecord.CatalogueData:=BookSaveCatalogueData(R,Collection);
+    end;
     FFileOprecord.FileTitle:=ExtractFileName(R.FileName.Replace('/','\'));
     if FSourceFileTitle<>'' then FFileOprecord.FileTitle:=FSourceFileTitle;
     FConvertBasic := not FExtractOnly and
@@ -841,6 +846,9 @@ begin
             if Total>0 then StageComment:=Format('Чтение текста и иллюстраций Word · %d%% разметки',[Completed*100 div Total])
             else StageComment:='Чтение текста и иллюстраций Word…';
           end
+          else if Stage='preparing-rtf' then StageComment:='Чтение текста и иллюстраций RTF…'
+          else if Stage='preparing-office-images' then StageComment:='Подготовка иллюстраций…'
+          else if Stage='preparing-djvu-batch' then StageComment:='Подготовка страниц DjVu…'
           else if Stage='preparing-docx-notes' then StageComment:='Чтение примечаний Word…'
           else if Stage='preparing-fb2' then StageComment:='Чтение разделов и иллюстраций FB2…'
           else if Stage='preparing-epub' then StageComment:='Чтение разделов и иллюстраций EPUB…'
@@ -865,7 +873,7 @@ begin
         end,FOverwriteExisting,FFileOprecord.OriginalSourceFile,
         (FExportMode=emFB2Zip) or (FZipEachBook and SameText(ExtractFileExt(ConversionTarget),'.fb2')),
         BookSaveAdvancedProfile(FExportMode),FExportMode=emTxt,FGrayscale and (FExportMode<>emTxt),
-        False,FSkipDamagedFB2Image,
+        False,
         function(Damage: string): Boolean
         var Confirmed: Boolean;
         begin
@@ -876,7 +884,7 @@ begin
                 Confirmed:=ConfirmDamagedBookExport(FFileOprecord.BookTitle,Damage);
             end);
           Result:=Confirmed;
-        end,False,FillMetadata);
+        end,False,FillMetadata,FFileOprecord.CatalogueData,FStopOnDamage);
       FLastWarnings := Warnings.Text;
       Result := True;
       if not (FExportMode in ([emFB2,emEpub,emMobi,emAZW3]+BOOK_SAVE_ADVANCED_MODES)) then
@@ -984,6 +992,22 @@ begin
       end;
       SavedPosition:=Input.Position;
       try
+        if FCurrentKeepSource and BookCopyNeedsRecovery(FFileOprecord.SourceExtension,Input,
+          function: Boolean begin Result:=Canceled or Terminated; end) then
+        begin
+          if FStopOnDamage then
+            raise EReadError.Create('Исходная книга повреждена. Включите восстановление в окне сохранения.');
+          var OriginalStream:=FFileOprecord.Stream;
+          var OriginalMode:=FExportMode;
+          FFileOprecord.Stream:=Input;
+          if FFileOprecord.SourceExtension='.fb2' then
+          begin
+            if FNativeZipCopy then FExportMode:=emFB2Zip else FExportMode:=emFB2;
+          end
+          else if FNativeZipCopy then FExportMode:=emEpubZip else FExportMode:=emEpub;
+          try Exit(ConvertBasicFile);
+          finally FFileOprecord.Stream:=OriginalStream; FExportMode:=OriginalMode; end;
+        end;
         Input.Position:=0;
         Reader:=TCancelableExportStream.Create(Input,
           function: Boolean begin Result:=Canceled or Terminated; end);

@@ -431,6 +431,23 @@ begin FCOM:=TOOInitialize(Self,Profile); end;
 procedure TLocalImportProbe.Uninitialize;
 begin try inherited; finally if FCOM then CoUninitialize; end; end;
 
+type
+  TCalibreLiveFolderProbe = class(TLiveFolderApply)
+  private
+    FCOM: Boolean;
+  protected
+    procedure Initialize; override;
+    procedure Uninitialize; override;
+  public
+    Profile: string;
+  end;
+
+procedure TCalibreLiveFolderProbe.Initialize;
+begin FCOM:=TOOInitialize(Self,Profile); end;
+
+procedure TCalibreLiveFolderProbe.Uninitialize;
+begin try inherited; finally if FCOM then CoUninitialize; end; end;
+
 procedure TestLocalBookImport;
 const
   FB2 = '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -438,6 +455,14 @@ const
     '<genre>prose_contemporary</genre><author><last-name>Сорокин</last-name></author>' +
     '<book-title>Моя книга</book-title><lang>ru</lang><sequence name="Основная серия" number="2"/>' +
     '</title-info></description><body><section><p>Свой текст.</p></section></body></FictionBook>';
+  CalibreOPF = '<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata '+
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">'+
+    '<dc:title>Название из calibre</dc:title><dc:creator opf:file-as="Пушкин, Александр">Александр Пушкин</dc:creator>'+
+    '<dc:publisher>Издательство из calibre</dc:publisher><dc:date>2024-01-01</dc:date>'+
+    '<dc:identifier opf:scheme="ISBN">9781234567890</dc:identifier><dc:subject>Классика</dc:subject>'+
+    '<dc:description>&lt;p&gt;Описание книги&lt;/p&gt;</dc:description>'+
+    '<meta name="calibre:series" content="Серия из calibre"/><meta name="calibre:series_index" content="7.0"/>'+
+    '</metadata></package>';
 var
   Root, Files, Profile, Original, Index, LocalID, OriginalHash, History, NotesPath, Managed: string;
   EPUB, PDF, ZipName, HtmlZip, HtmlPath, Invalid: string;
@@ -456,6 +481,82 @@ var
   Notes: TReaderAnnotations;
   Note: TReaderAnnotation;
   AddedNote: string;
+
+  function ReadLiveFolder(const SourceRoot: string): TLiveFolderSnapshot;
+  var ScanCheck: TLiveFolderCheck;
+  begin
+    ScanCheck:=TLiveFolderCheck.Create(SourceRoot);
+    try
+      ScanCheck.WaitFor;
+      Require(ScanCheck.Snapshot.Complete,'calibre folder scan failed: '+ScanCheck.ErrorMessage);
+      Result:=ScanCheck.Snapshot;
+    finally ScanCheck.Free; end;
+  end;
+
+  procedure ApplyLiveFolder(const StorePath: string; const Watch: TLiveFolderWatch;
+    const Current: TLiveFolderSnapshot; ExpectedChanges: Integer);
+  var Worker: TCalibreLiveFolderProbe;
+  begin
+    Worker:=TCalibreLiveFolderProbe.Create(StorePath,Watch,Current,Current);
+    Worker.Profile:=Profile;
+    try
+      TOORun(Worker);
+      Require((Worker.ErrorMessage='') and (Worker.ChangedFiles=ExpectedChanges) and
+        (Worker.CommittedChanges=(ExpectedChanges>0)),
+        Format('Live folder changed %d of %d expected books: %s',
+          [Worker.ChangedFiles,ExpectedChanges,Worker.ErrorMessage]));
+    finally Worker.Free; end;
+  end;
+
+  procedure SeedCalibreDatabase(const FileName: string);
+  var DB: TSQLiteDatabase;
+  begin
+    DB:=TSQLiteDatabase.Create(FileName);
+    try
+      DB.ExecSQL('PRAGMA application_id=0x63616C69');
+      DB.ExecSQL('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, pubdate TEXT, series_index REAL, path TEXT)');
+      DB.ExecSQL('CREATE TABLE data (book INTEGER, format TEXT COLLATE NOCASE, name TEXT)');
+      DB.ExecSQL('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT, sort TEXT)');
+      DB.ExecSQL('CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER)');
+      DB.ExecSQL('CREATE TABLE publishers (id INTEGER PRIMARY KEY, name TEXT)');
+      DB.ExecSQL('CREATE TABLE books_publishers_link (book INTEGER, publisher INTEGER)');
+      DB.ExecSQL('CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT)');
+      DB.ExecSQL('CREATE TABLE books_series_link (book INTEGER, series INTEGER)');
+      DB.ExecSQL('CREATE TABLE languages (id INTEGER PRIMARY KEY, lang_code TEXT)');
+      DB.ExecSQL('CREATE TABLE books_languages_link (book INTEGER, lang_code INTEGER, item_order INTEGER)');
+      DB.ExecSQL('CREATE TABLE identifiers (book INTEGER, type TEXT, val TEXT)');
+      DB.ExecSQL('CREATE TABLE comments (book INTEGER, text TEXT)');
+      DB.ExecSQL('CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)');
+      DB.ExecSQL('CREATE TABLE books_tags_link (id INTEGER PRIMARY KEY, book INTEGER, tag INTEGER)');
+      DB.ExecSQL('INSERT INTO books VALUES(42,?,?,?,?)', ['Название из базы','2022-05-04',3,'Автор/Без OPF (42)']);
+      DB.ExecSQL('INSERT INTO data VALUES(42,''FB2'',?)',['Книга']);
+      DB.ExecSQL('INSERT INTO data VALUES(42,''EPUB'',?)',['Книга']);
+      DB.ExecSQL('INSERT INTO authors VALUES(1,?,?)',['Лев Толстой','Толстой, Лев']);
+      DB.ExecSQL('INSERT INTO books_authors_link VALUES(1,42,1)');
+      DB.ExecSQL('INSERT INTO publishers VALUES(1,?)',['Издатель из базы']);
+      DB.ExecSQL('INSERT INTO books_publishers_link VALUES(42,1)');
+      DB.ExecSQL('INSERT INTO series VALUES(1,?)',['Серия из базы']);
+      DB.ExecSQL('INSERT INTO books_series_link VALUES(42,1)');
+      DB.ExecSQL('INSERT INTO languages VALUES(1,''spa'')');
+      DB.ExecSQL('INSERT INTO books_languages_link VALUES(42,1,0)');
+      DB.ExecSQL('INSERT INTO identifiers VALUES(42,''isbn'',''9781234567890'')');
+      DB.ExecSQL('INSERT INTO comments VALUES(42,?)',['<p>Аннотация из базы</p>']);
+      DB.ExecSQL('INSERT INTO tags VALUES(1,?)',['История']);
+      DB.ExecSQL('INSERT INTO books_tags_link VALUES(1,42,1)');
+    finally DB.Free; end;
+  end;
+
+  function PreviewCoverWidth(Panel: TInfoPanel; Preview: TBookInfoPreview): Integer;
+  var Deadline: UInt64;
+  begin
+    Deadline:=GetTickCount64+10000;
+    while Preview.Busy and (GetTickCount64<Deadline) do
+    begin Application.ProcessMessages; CheckSynchronize(5); Sleep(5); end;
+    Require(not Preview.Busy,'Calibre cover preview did not finish');
+    Result:=0;
+    for var I:=0 to Panel.ControlCount-1 do
+      if Panel.Controls[I] is TImage then Exit(TImage(Panel.Controls[I]).Picture.Width);
+  end;
 
   procedure AddFile(const Path: string; ExpectSuccess: Boolean = True; Cancel: Boolean = False);
   var Worker: TLocalImportProbe;
@@ -837,6 +938,257 @@ begin
     Writeln('PASS 25-page comic from selected file and repeated folder scan: '+ExtractFileExt(Source));
   end;
   Writeln('PASS local batch, mixed folder import, member readback and local identity across INPX updates');
+
+  var CalibreRoot:=Root+'calibre\';
+  var CalibreBook:=CalibreRoot+'Автор\'+StringOfChar('а',100)+'\'+StringOfChar('б',100)+'\Название (1)\';
+  var StandaloneImage:=CalibreRoot+'Иллюстрации\cover.jpg';
+  Require(Length(CalibreBook+'Название.epub')>MAX_PATH,'The recursive fixture does not exercise a long path');
+  ForceDirectories(DeletionNativePath(CalibreBook));
+  ForceDirectories(DeletionNativePath(CalibreBook+'Пустая папка\'));
+  ForceDirectories(ExtractFilePath(StandaloneImage));
+  TFile.WriteAllText(CalibreRoot+'metadata.db','calibre database fixture',TEncoding.ASCII);
+  TFile.WriteAllText(DeletionNativePath(CalibreBook+'metadata.opf'),CalibreOPF,TEncoding.UTF8);
+  TFile.WriteAllBytes(DeletionNativePath(CalibreBook+'cover.jpg'),[$FF,$D8,$FF,$D9]);
+  TFile.Copy(DeletionNativePath(CalibreBook+'cover.jpg'),StandaloneImage);
+  TFile.Copy(EPUB,DeletionNativePath(CalibreBook+'Название.epub'));
+  TFile.WriteAllText(DeletionNativePath(CalibreBook+'Название.fb2'),FB2,TEncoding.UTF8);
+  var CalibreScan:=ReadLiveFolder(CalibreRoot);
+  Require(Length(CalibreScan.Files)=3,'calibre sidecars were counted as books');
+  var FoundEpub:=False;
+  var FoundFb2:=False;
+  var FoundImage:=False;
+  for var FileItem in CalibreScan.Files do
+  begin
+    Require(FileItem.Ready,'A supported file was not readable: '+FileItem.Path);
+    FoundEpub:=FoundEpub or (SameFileName(FileItem.Path,CalibreBook+'Название.epub') and (FileItem.MetadataRevision<>''));
+    FoundFb2:=FoundFb2 or (SameFileName(FileItem.Path,CalibreBook+'Название.fb2') and (FileItem.MetadataRevision<>''));
+    FoundImage:=FoundImage or (SameFileName(FileItem.Path,StandaloneImage) and (FileItem.MetadataRevision=''));
+  end;
+  Require(FoundEpub and FoundFb2 and FoundImage,'The scan excluded a book or a standalone image');
+  Writeln('PASS live folder finds calibre books and ignores only companion files');
+  // Keep the catalogue and its live-folder state outside the source library.
+  var WatchStorePath:=Root+'calibre-watch.sqlite';
+  var WatchStore:=TLiveFolderStore.Create(WatchStorePath);
+  var CalibreCatalogRoot:=Root+'calibre-catalog\';
+  ForceDirectories(CalibreCatalogRoot);
+  var CalibreCID:=SystemData.CreateCollection('Calibre import',CalibreCatalogRoot,Root+'calibre-catalog.hlc2',
+    CT_EXTERNAL_LOCAL_FB,Settings.SystemFileName[sfGenresFB2]);
+  try
+    WatchStore.Add(SystemData.GetCollectionInfo(CalibreCID),CalibreRoot);
+    var Watch:=WatchStore.Watches[0];
+    TFile.Delete(StandaloneImage);
+    ApplyLiveFolder(WatchStorePath,Watch,ReadLiveFolder(CalibreRoot),2);
+    Catalog:=SystemData.GetCollection(CalibreCID,True);
+    var Cards:=Catalog.CaptureLocalBooks;
+    Require(Length(Cards)=2,'The same calibre metadata was not attached to both book formats');
+    for var Item in Cards do
+    begin
+      Catalog.GetBookRecord(Item.Book.BookKey,Book,True);
+      Require(Book.IsLinkedSource and (Book.Title='Название из calibre') and (Book.Lang='ru') and
+        (Book.AuthorCount=1) and (Book.Authors[0].LastName='Пушкин') and (Book.Series='Серия из calibre') and
+        (Book.SeqNumber=7) and (Book.Publisher='Издательство из calibre') and (Book.PubYear=2024) and
+        (Book.ISBN='9781234567890') and (Book.KeyWords='Классика') and (Book.Annotation='Описание книги'),
+        'The catalogue lost calibre metadata or the language fallback');
+      var Opened:=Book.GetBookStream(True);
+      try Require(Assigned(Opened) and (Opened.Size>0),'Linked book could not supply a stream from a long path');
+      finally Opened.Free; end;
+      TestReader:=TReaderDocument.Create;
+      try
+        TestReader.Load(PrepareReaderFile(Book,True));
+        Require(TestReader.PlainText.Length>0,'The reader could not open a book from a long path');
+      finally TestReader.Free; end;
+      Catalog.SetReview(Book.BookKey,'Моя заметка');
+    end;
+    var OriginalEpubHash:=THashSHA2.GetHashStringFromFile(DeletionNativePath(CalibreBook+'Название.epub'));
+    TFile.WriteAllText(DeletionNativePath(CalibreBook+'metadata.opf'),CalibreOPF.Replace('Название из calibre','Новое название')
+      .Replace('Пушкин, Александр','Толстой, Лев').Replace('Александр Пушкин','Лев Толстой')
+      .Replace('content="7.0"','content="8.0"'),TEncoding.UTF8);
+    ApplyLiveFolder(WatchStorePath,Watch,ReadLiveFolder(CalibreRoot),2);
+    ApplyLiveFolder(WatchStorePath,Watch,ReadLiveFolder(CalibreRoot),0);
+    var MovedCalibreBook:=ExtractFilePath(ExcludeTrailingPathDelimiter(CalibreBook))+'Новое название (1)\';
+    TDirectory.Move(DeletionNativePath(ExcludeTrailingPathDelimiter(CalibreBook)),
+      DeletionNativePath(ExcludeTrailingPathDelimiter(MovedCalibreBook)));
+    CalibreBook:=MovedCalibreBook;
+    CalibreScan:=ReadLiveFolder(CalibreRoot);
+    ApplyLiveFolder(WatchStorePath,Watch,CalibreScan,2);
+    ApplyLiveFolder(WatchStorePath,Watch,CalibreScan,0);
+    Catalog:=SystemData.GetCollection(CalibreCID,True);
+    for var Item in Cards do
+    begin
+      Catalog.GetBookRecord(Item.Book.BookKey,Book,True);
+      Require((Book.Title='Новое название') and (Book.SeqNumber=8) and
+        (Book.AuthorCount=1) and (Book.Authors[0].LastName='Толстой') and (Catalog.GetReview(Book.BookKey)='Моя заметка'),
+        'Updating calibre metadata replaced a catalogue identity or its personal note');
+      Require(SameFileName(ExtractFilePath(Book.GetBookFileName),CalibreBook),
+        'The live folder failed to follow a renamed long directory');
+    end;
+    Require((TOOBookCount(SystemData,CalibreCID)=2) and
+      (THashSHA2.GetHashStringFromFile(DeletionNativePath(CalibreBook+'Название.epub'))=OriginalEpubHash),
+      'Rechecking a calibre folder duplicated records or changed the source book');
+  finally WatchStore.Free; end;
+  Writeln('PASS calibre OPF metadata imports and refreshes independently of source books and personal data');
+  Writeln('PASS nested paths exceed MAX_PATH through folder scan, catalogue, export streams, reader open and renames');
+
+  var SelectedInput:=Root+'selected-opf-input\';
+  var SelectedRoot:=Root+'selected-opf-catalog\';
+  ForceDirectories(SelectedInput);
+  ForceDirectories(SelectedRoot);
+  TFile.Copy(EPUB,SelectedInput+'One.epub');
+  TFile.Copy(EPUB,SelectedInput+'Another.epub');
+  TFile.WriteAllText(SelectedInput+'One.opf',CalibreOPF.Replace('Название из calibre','Сведения выбранной книги'),TEncoding.UTF8);
+  TFile.WriteAllText(SelectedInput+'metadata.opf',CalibreOPF.Replace('Название из calibre','Чужие сведения'),TEncoding.UTF8);
+  TFile.Copy(OrdinaryArchive,SelectedInput+'Single.fb2.zip');
+  TFile.WriteAllText(SelectedInput+'Single.opf',CalibreOPF.Replace('Название из calibre','Сведения для одного файла в ZIP'),TEncoding.UTF8);
+  TFile.Copy(Mixed,SelectedInput+'Mixed.zip');
+  TFile.WriteAllText(SelectedInput+'Mixed.opf',CalibreOPF.Replace('Название из calibre','Чужие сведения'),TEncoding.UTF8);
+  var SelectedCID:=SystemData.CreateCollection('Selected books with OPF',SelectedRoot,Root+'selected-opf.hlc2',
+    CT_EXTERNAL_LOCAL_FB,Settings.SystemFileName[sfGenresFB2]);
+  var SelectedWorker:=TLocalImportProbe.Create(SelectedCID,[SelectedInput+'One.epub',SelectedInput+'Another.epub',
+    CalibreBook+'Название.epub',SelectedInput+'Single.fb2.zip',SelectedInput+'Mixed.zip']);
+  SelectedWorker.Profile:=Profile;
+  try
+    TOORun(SelectedWorker);
+    Require(SelectedWorker.Success and SelectedWorker.CommittedChanges,'Selected-book OPF import did not commit');
+  finally SelectedWorker.Free; end;
+  Catalog:=SystemData.GetCollection(SelectedCID,True);
+  var SelectedTitles:=TStringList.Create;
+  try
+    for var Item in Catalog.CaptureLocalBooks do SelectedTitles.Add(Item.Book.Title);
+    Require((SelectedTitles.Count=6) and (SelectedTitles.IndexOf('Сведения выбранной книги')>=0) and
+      (SelectedTitles.IndexOf('Мой EPUB')>=0) and (SelectedTitles.IndexOf('Новое название')>=0) and
+      (SelectedTitles.IndexOf('Сведения для одного файла в ZIP')>=0) and (SelectedTitles.IndexOf('Чужие сведения')<0),
+      'Selected files used missing or unrelated OPF metadata: '+SelectedTitles.Text);
+  finally SelectedTitles.Free; end;
+  Writeln('PASS selected books use only matching OPF metadata, including a single book in an archive');
+
+  var DatabaseRoot:=Root+'calibre-database-only\';
+  var DatabaseBook:=DatabaseRoot+'Автор\Без OPF (42)\';
+  var DataFile:=DatabaseBook+'Книга.fb2';
+  var SecondFormat:=DatabaseBook+'Книга.epub';
+  var OtherFile:=DatabaseBook+'Другая.fb2';
+  ForceDirectories(DatabaseBook);
+  SeedCalibreDatabase(DatabaseRoot+'metadata.db');
+  var DatabaseHash:=THashSHA2.GetHashStringFromFile(DatabaseRoot+'metadata.db');
+  TFile.WriteAllText(DataFile,FB2,TEncoding.UTF8);
+  TFile.Copy(EPUB,SecondFormat);
+  TFile.WriteAllText(OtherFile,FB2.Replace('Моя книга','Другая книга'),TEncoding.UTF8);
+  var CoverName:=DatabaseBook+'cover.jpg';
+  var CoverBitmap:=TBitmap.Create;
+  var CoverJpeg:=TJPEGImage.Create;
+  var EmbeddedCover:=TBytesStream.Create;
+  try
+    CoverBitmap.SetSize(47,73);
+    CoverBitmap.Canvas.Brush.Color:=clTeal;
+    CoverBitmap.Canvas.FillRect(Rect(0,0,CoverBitmap.Width,CoverBitmap.Height));
+    CoverJpeg.Assign(CoverBitmap);
+    CoverJpeg.SaveToFile(CoverName);
+    CoverBitmap.SetSize(29,43);
+    CoverBitmap.Canvas.Brush.Color:=clMaroon;
+    CoverBitmap.Canvas.FillRect(Rect(0,0,CoverBitmap.Width,CoverBitmap.Height));
+    CoverJpeg.Assign(CoverBitmap);
+    CoverJpeg.SaveToStream(EmbeddedCover);
+    TFile.WriteAllText(DataFile,FB2.Replace('<lang>',
+      '<coverpage><image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#embedded.jpg"/></coverpage><lang>')
+      .Replace('</FictionBook>','<binary id="embedded.jpg" content-type="image/jpeg">'+
+      TNetEncoding.Base64.EncodeBytesToString(Copy(EmbeddedCover.Bytes,0,EmbeddedCover.Size))+'</binary></FictionBook>'),TEncoding.UTF8);
+  finally EmbeddedCover.Free; CoverJpeg.Free; CoverBitmap.Free; end;
+  ForceDirectories(DatabaseBook+'data\Карты');
+  TFile.WriteAllText(DatabaseBook+'data\Пояснения.txt','Приложение',TEncoding.UTF8);
+  TFile.Copy(CoverName,DatabaseBook+'data\Карты\Карта.jpg');
+  ForceDirectories(DatabaseRoot+'.caltrash\books\777');
+  TFile.Copy(DataFile,DatabaseRoot+'.caltrash\books\777\Удалённая.fb2');
+  var DatabaseScan:=ReadLiveFolder(DatabaseRoot);
+  Require(Length(DatabaseScan.Files)=3,'The Calibre scan included a sidecar, attachment or trashed book');
+  Require(Length(ReadLiveFolder(DatabaseRoot+'.caltrash').Files)=0,'A watch on the trash scanned deleted books');
+  var AttachmentFolder: string;
+  var Attachments:=CalibreBookAttachments(DataFile,AttachmentFolder);
+  Require((Length(Attachments)=2) and (IndexText('Карты\Карта.jpg',Attachments)>=0) and
+    (IndexText('Пояснения.txt',Attachments)>=0) and (Length(CalibreBookAttachments(SecondFormat,AttachmentFolder))=2) and
+    (Length(CalibreBookAttachments(OtherFile,AttachmentFolder))=0),'Calibre attachments did not stay with the registered formats');
+  var LoadedCover:=LoadCalibreBookCover(OtherFile);
+  try Require(not Assigned(LoadedCover),'An unrelated file received the Calibre cover'); finally LoadedCover.Free; end;
+  LoadedCover:=LoadCalibreBookCover(SecondFormat);
+  try
+    Require(Assigned(LoadedCover) and (LoadedCover.Width=47) and (LoadedCover.Height=73),
+      'The two formats did not share the Calibre cover');
+  finally LoadedCover.Free; end;
+  WatchStore:=TLiveFolderStore.Create(WatchStorePath);
+  try
+    WatchStore.Add(SystemData.GetCollectionInfo(CalibreCID),DatabaseRoot);
+    var Watch:=WatchStore.Watches[1];
+    ApplyLiveFolder(WatchStorePath,Watch,DatabaseScan,3);
+    Catalog:=SystemData.GetCollection(CalibreCID,True);
+    var Matched:=False;
+    var Unmatched:=False;
+    for var Item in Catalog.CaptureLocalBooks do
+    begin
+      Catalog.GetBookRecord(Item.Book.BookKey,Book,True);
+      if SameFileName(Book.GetBookFileName,DataFile) then
+      begin
+        Matched:=(Book.Title='Название из базы') and (Book.AuthorCount=1) and
+          (Book.Authors[0].LastName='Толстой') and (Book.Lang='es') and (Book.Series='Серия из базы') and
+          (Book.SeqNumber=3) and (Book.Publisher='Издатель из базы') and (Book.PubYear=2022) and
+          (Book.ISBN='9781234567890') and (Book.KeyWords='История') and (Book.Annotation='Аннотация из базы');
+        var Details:=TfrmBookDetails.Create(nil);
+        try
+          Details.ConfigureDescription(Book,False,True);
+          Details.FillBookInfo(Book,nil);
+          var AttachmentsTab:=Details.FindComponent('BookAttachments') as TTabSheet;
+          Require(Assigned(AttachmentsTab) and AttachmentsTab.TabVisible and
+            (AttachmentsTab.PageIndex=Details.pcBookInfo.PageCount-1),'The attachment tab is absent or not at the end');
+          var List:=AttachmentsTab.FindComponent('BookAttachmentFiles') as TListBox;
+          Require(Assigned(List) and (List.Items.Count=2),'The book details do not list its attachments');
+        finally Details.Free; end;
+        var PreviewPanel:=TInfoPanel.Create(nil);
+        var Preview:=TBookInfoPreview.CreateFor(nil,PreviewPanel);
+        try
+          var BookBefore:=THashSHA2.GetHashStringFromFile(DataFile);
+          var CoverBefore:=THashSHA2.GetHashStringFromFile(CoverName);
+          Preview.Load(Book,True,False,False);
+          Require(PreviewCoverWidth(PreviewPanel,Preview)=47,'The Calibre cover did not take precedence');
+          var SourceButton:=PreviewPanel.FindComponent('BookCoverSource') as TButton;
+          var SourceMenu:=PreviewPanel.FindComponent('BookCoverSourceMenu') as TPopupMenu;
+          Require(Assigned(SourceButton) and SourceButton.Visible and (SourceButton.Caption='Обложка Calibre ▾') and
+            Assigned(SourceMenu) and SourceMenu.Items[0].Checked,'The Calibre cover is unlabelled');
+          SourceMenu.Items[1].Click;
+          Require((PreviewCoverWidth(PreviewPanel,Preview)=29) and SourceMenu.Items[1].Checked,
+            'The cover menu did not switch to the book file');
+          FreeAndNil(Preview);
+          Preview:=TBookInfoPreview.CreateFor(nil,PreviewPanel);
+          Preview.Load(Book,True,False,False);
+          Require(PreviewCoverWidth(PreviewPanel,Preview)=29,'The chosen cover was forgotten when reopening the preview');
+          SourceMenu.Items[0].Click;
+          Require((PreviewCoverWidth(PreviewPanel,Preview)=47) and SourceMenu.Items[0].Checked and
+            (THashSHA2.GetHashStringFromFile(DataFile)=BookBefore) and
+            (THashSHA2.GetHashStringFromFile(CoverName)=CoverBefore),
+            'Switching back to Calibre failed or changed a source file');
+          var OriginalCover:=TFile.ReadAllBytes(CoverName);
+          try
+            TFile.WriteAllBytes(CoverName,[$FF,$D8,$FF,$D9]);
+            Preview.Load(Book,True,False,False);
+            Require(PreviewCoverWidth(PreviewPanel,Preview)=29,'A broken Calibre cover suppressed the embedded cover');
+          finally TFile.WriteAllBytes(CoverName,OriginalCover); end;
+        finally Preview.Free; PreviewPanel.Free; end;
+      end;
+      if SameFileName(Book.GetBookFileName,OtherFile) then Unmatched:=(Book.Title='Другая книга');
+    end;
+    Require(Matched and Unmatched,'The live folder failed to match the database record to its exact filename');
+  finally WatchStore.Free; end;
+  SelectedWorker:=TLocalImportProbe.Create(SelectedCID,[DataFile]);
+  SelectedWorker.Profile:=Profile;
+  try
+    TOORun(SelectedWorker);
+    Require(SelectedWorker.Success,'Selected-book import did not discover the calibre database');
+  finally SelectedWorker.Free; end;
+  Catalog:=SystemData.GetCollection(SelectedCID,True);
+  var MatchedSelected:=False;
+  for var Item in Catalog.CaptureLocalBooks do
+    MatchedSelected:=MatchedSelected or (Item.Book.Title='Название из базы');
+  Require(MatchedSelected and (THashSHA2.GetHashStringFromFile(DatabaseRoot+'metadata.db')=DatabaseHash),
+    'Selected-book fallback did not read the metadata database intact');
+  Writeln('PASS calibre database fallback matches the registered file and leaves metadata.db intact');
+  Writeln('PASS calibre card shows its cover and attachments while live scan skips data and trash');
+  Writeln('PASS calibre cover source label and per-book choice survive preview recreation without changing either file');
 
   // Optional exact reporter samples. Add each through the same worker that
   // handles the menu and Explorer, into a separate temporary collection.

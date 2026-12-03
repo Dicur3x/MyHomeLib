@@ -50,7 +50,7 @@ def load_advanced_output():
 
 
 def render_office_image(book, worker, data):
-    reply = worker.request(data, METAFILE_TIMEOUT)
+    reply = worker.request(data, METAFILE_TIMEOUT, getattr(book, 'cancel_check', None))
     if reply == b'ERROR':
         raise book.c.UnreadableImage('Не удалось декодировать встроенное офисное изображение.')
     if reply != b'OK' or not worker.target.is_file():
@@ -116,7 +116,8 @@ def rasterize_metafile(book, tool, data):
             book._office_image_worker = None
         except Empty:
             worker.close()
-            book.fail('Декодирование изображения превысило 15 секунд.')
+            del book._office_image_worker
+            raise book.c.UnreadableImage('Декодирование изображения превысило 15 секунд.') from None
 
     # Older installed DocSharp helpers support only one image per process.
     with office_metafile_workspace(book) as work:
@@ -128,7 +129,7 @@ def rasterize_metafile(book, tool, data):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     timeout=METAFILE_TIMEOUT, creationflags=WINDOWLESS)
         except subprocess.TimeoutExpired:
-            book.fail('Декодирование изображения превысило 15 секунд.')
+            raise book.c.UnreadableImage('Декодирование изображения превысило 15 секунд.') from None
         if result.returncode or not target.is_file():
             raise book.c.UnreadableImage('Не удалось декодировать встроенное офисное изображение.')
         return read_office_png(book, target)
@@ -206,19 +207,36 @@ def rasterize_image(book, data):
         spec=importlib.util.spec_from_file_location('homelib_image_decoder',Path(__file__).with_name('image_input.py'))
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         return module.decode_webp(book,data)
-    if data.startswith((b'BM',b'II*\0',b'MM\0*')):
+    icon = data.startswith(b'\0\0\x01\0')
+    if icon or data.startswith((b'BM',b'II*\0',b'MM\0*')):
         import zipfile
         tool=book.c.image_processor_path(book.tools_root)
+        if icon and (not tool.is_file() or len(data)<22 or
+                     not 1<=int.from_bytes(data[4:6],'little')<=min(256,(len(data)-6)//16)):
+            raise book.c.UnreadableImage('Не удалось прочитать встроенный значок Windows.')
         if not tool.is_file(): book.require('ImageProcessing', 'Для подготовки этих изображений нужен модуль HomeLibre Images.')
+        error_type = book.c.UnreadableImage if icon else book.c.ConversionError
         with tempfile.TemporaryDirectory(prefix='homelibre-picture-',dir=getattr(book,'work_root',None)) as directory:
             source=Path(directory)/'image.bin';target=Path(directory)/'pages.zip';source.write_bytes(data)
             try:
                 process=subprocess.run([str(tool),'--image-pages',str(source),str(target)],capture_output=True,timeout=30,
                                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            except subprocess.TimeoutExpired: book.fail('Чтение встроенного изображения превысило 30 секунд.')
-            if process.returncode or not target.is_file():book.fail('Не удалось прочитать встроенное изображение Windows.')
+            except subprocess.TimeoutExpired as error:
+                raise error_type('Чтение встроенного изображения превысило 30 секунд.') from error
+            if process.returncode or not target.is_file():
+                raise error_type('Не удалось прочитать встроенное изображение Windows.')
             with zipfile.ZipFile(target) as archive:
                 entries=archive.infolist()
+                if icon:
+                    # The entries are alternate sizes of the same icon.
+                    def dimensions(entry):
+                        with archive.open(entry) as png:
+                            width, height = book.c.raster_header_size(png.read(24))
+                        return width * height
+                    selected = max(entries, key=dimensions, default=None)
+                    if selected is None or not 24 < selected.file_size <= 16 * 1024 * 1024:
+                        raise book.c.UnreadableImage('Не удалось прочитать встроенный значок Windows.')
+                    return archive.read(selected)
                 if len(entries)!=1:book.fail('Встроенный TIFF содержит несколько страниц. Для их полного переноса откройте TIFF отдельной книгой.')
                 if entries[0].file_size>16*1024*1024:book.fail('Встроенное изображение превышает 16 МБ.')
                 return archive.read(entries[0])
@@ -229,7 +247,12 @@ def rasterize_image(book, data):
         raise book.c.UnreadableImage('Не удалось распознать встроенное изображение документа.')
     tool = runtime_file(book.tools_root / 'doc' / 'HomeLibreDoc.exe')
     if not tool.is_file(): book.require('DocSharp', 'Для этого офисного изображения нужен компонент DocSharp.')
-    return rasterize_metafile(book, tool, data)
+    png = rasterize_metafile(book, tool, data)
+    completed = getattr(book, '_office_metafiles_rendered', 0) + 1
+    book._office_metafiles_rendered = completed
+    if completed == 1 or completed % 8 == 0:
+        book.progress('preparing-office-images', completed, 0)
+    return png
 
 
 def picture_crop(book, data, rectangle):

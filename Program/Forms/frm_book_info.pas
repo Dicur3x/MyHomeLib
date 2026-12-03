@@ -106,6 +106,15 @@ type
     FRelinkButton: TButton;
     FRelinkAction: TProc;
     FInfoNotify, FFileNotify: TWndMethod;
+    FAttachmentsTab: TTabSheet;
+    FAttachmentList: TListBox;
+    FOpenAttachment, FShowAttachment: TButton;
+    FAttachmentFolder, FAttachmentReader: string;
+    procedure LoadCalibreAttachments(const Book: TBookRecord);
+    function SelectedAttachment: string;
+    procedure SelectAttachment(Sender: TObject);
+    procedure OpenAttachment(Sender: TObject);
+    procedure ShowAttachmentFolder(Sender: TObject);
     procedure DescriptionTabShown(Sender: TObject);
     procedure DescriptionTabHidden(Sender: TObject);
     procedure RelinkClick(Sender: TObject);
@@ -195,7 +204,9 @@ uses
   unit_MHLHelpers,
   unit_FB2Utils,
   unit_Localization, Winapi.CommCtrl, unit_MHLTheme, Winapi.ActiveX, System.Win.ComObj,
-  unit_PublisherSeriesSource, unit_PackageBookMetadata, unit_FB2PublisherMetadataReader, dm_user;
+  unit_PublisherSeriesSource, unit_PackageBookMetadata, unit_FB2PublisherMetadataReader, dm_user,
+  System.IOUtils, unit_CalibreLibrary, unit_ReaderFormats, unit_ReaderOffice, unit_ReaderCache,
+  unit_ProgramUpdateInstaller, unit_ZipMemberDeletion, unit_Errors;
 
 
 {$R *.dfm}
@@ -750,6 +761,117 @@ begin
   if Assigned(Action) then Action();
 end;
 
+procedure TfrmBookDetails.LoadCalibreAttachments(const Book: TBookRecord);
+var Files: TArray<string>; Buttons: TPanel; ScrollWidth: Integer;
+begin
+  if Book.IsLinkedSource then Files := CalibreBookAttachments(Book.GetBookFileName,FAttachmentFolder)
+  else Files := nil;
+  if Length(Files)=0 then
+  begin
+    if Assigned(FAttachmentsTab) then FAttachmentsTab.TabVisible := False;
+    Exit;
+  end;
+
+  if not Assigned(FAttachmentsTab) then
+  begin
+    FAttachmentsTab := TTabSheet.Create(Self);
+    FAttachmentsTab.Name := 'BookAttachments';
+    FAttachmentsTab.PageControl := pcBookInfo;
+    FAttachmentsTab.Caption := 'Приложения';
+
+    Buttons := TPanel.Create(FAttachmentsTab);
+    Buttons.Parent := FAttachmentsTab;
+    Buttons.AlignWithMargins := True;
+    Buttons.Align := alBottom;
+    Buttons.Height := MulDiv(27,CurrentPPI,96);
+    Buttons.BevelOuter := bvNone;
+    Buttons.ShowCaption := False;
+
+    FOpenAttachment := TButton.Create(Buttons);
+    FOpenAttachment.Parent := Buttons;
+    FOpenAttachment.Align := alLeft;
+    FOpenAttachment.Width := MulDiv(144,CurrentPPI,96);
+    FOpenAttachment.Caption := 'Открыть в читалке';
+    FOpenAttachment.OnClick := OpenAttachment;
+
+    FShowAttachment := TButton.Create(Buttons);
+    FShowAttachment.Parent := Buttons;
+    FShowAttachment.Left := FOpenAttachment.Width;
+    FShowAttachment.Align := alLeft;
+    FShowAttachment.AlignWithMargins := True;
+    FShowAttachment.Margins.SetBounds(MulDiv(6,CurrentPPI,96),0,0,0);
+    FShowAttachment.Width := MulDiv(144,CurrentPPI,96);
+    FShowAttachment.Caption := 'Показать в папке';
+    FShowAttachment.OnClick := ShowAttachmentFolder;
+
+    FAttachmentList := TListBox.Create(FAttachmentsTab);
+    FAttachmentList.Name := 'BookAttachmentFiles';
+    FAttachmentList.Parent := FAttachmentsTab;
+    FAttachmentList.AlignWithMargins := True;
+    FAttachmentList.Align := alClient;
+    FAttachmentList.OnClick := SelectAttachment;
+    FAttachmentList.OnDblClick := OpenAttachment;
+    ApplyMHLControlTheme(FAttachmentsTab);
+  end;
+
+  FAttachmentReader := TPath.Combine(Settings.AppPath,InstalledComponentFileName(Settings.AppPath,'HomeLibReader'));
+  FAttachmentList.Items.BeginUpdate;
+  try
+    FAttachmentList.Clear;
+    ScrollWidth := 0;
+    for var FileName in Files do
+    begin
+      FAttachmentList.Items.Add(FileName);
+      ScrollWidth := Max(ScrollWidth,FAttachmentList.Canvas.TextWidth(FileName)+MulDiv(16,CurrentPPI,96));
+    end;
+    FAttachmentList.ScrollWidth := ScrollWidth;
+  finally FAttachmentList.Items.EndUpdate; end;
+  FAttachmentList.ItemIndex := 0;
+  FAttachmentsTab.TabVisible := True;
+  SelectAttachment(nil);
+end;
+
+function TfrmBookDetails.SelectedAttachment: string;
+begin
+  Result := '';
+  if FAttachmentList.ItemIndex>=0 then
+    Result := FAttachmentFolder+FAttachmentList.Items[FAttachmentList.ItemIndex];
+end;
+
+procedure TfrmBookDetails.SelectAttachment(Sender: TObject);
+var Path, Extension: string;
+begin
+  Path := SelectedAttachment;
+  Extension := ExtractFileExt(Path).ToLowerInvariant;
+  FShowAttachment.Enabled := Path<>'';
+  FOpenAttachment.Enabled := (Path<>'') and FileExists(FAttachmentReader) and
+    (IsBuiltinReaderFormat(Extension) or IsOfficeReaderFormat(Extension) or IsReaderArchive(Path) or
+    MatchText(Extension,['.azw','.azw3','.mobi','.prc']));
+end;
+
+procedure TfrmBookDetails.OpenAttachment(Sender: TObject);
+var Path, Profile: string;
+begin
+  if not FOpenAttachment.Enabled then Exit;
+  Path := SelectedAttachment;
+  if (Path='') or not FileExists(DeletionNativePath(Path)) then
+  begin
+    MHLShowInfo('Файл приложения недоступен.');
+    Exit;
+  end;
+  Profile := TPath.Combine(Settings.DataDir,'ReaderProfile');
+  if SimpleShellExecute(Handle,FAttachmentReader,'"--profile='+Profile+'" "--open='+Path+'"')<=32 then
+    MHLShowInfo('Не удалось открыть приложение в читалке.');
+end;
+
+procedure TfrmBookDetails.ShowAttachmentFolder(Sender: TObject);
+var Path: string;
+begin
+  Path := SelectedAttachment;
+  if (Path<>'') and (SimpleShellExecute(Handle,ExtractFileDir(Path),'','explore')<=32) then
+    MHLShowInfo('Не удалось открыть папку приложения.');
+end;
+
 procedure TfrmBookDetails.FillBookInfo(bookInfo: TBookRecord; bookStream: TStream;
   const FileProblem: string);
 var
@@ -774,6 +896,7 @@ var
 begin
   lblTitle.Caption := bookInfo.Title;
   lblAuthors.Caption := bookInfo.Authors[0].GetFullName;
+  LoadCalibreAttachments(bookInfo);
   lvFileInfo.Items.Clear; lvFileInfo.Groups.Clear;
 
   with lvFileInfo.Groups.Add do

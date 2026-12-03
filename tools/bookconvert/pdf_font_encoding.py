@@ -370,6 +370,21 @@ def restore_peterburg(font, differences, cmap):
     return replace_cff_cmap(cmap.get_data(), replacements) if replacements else None
 
 
+def indexed_resource(reference):
+    from pypdf import PdfReader
+    from pypdf.generic import IndirectObject
+
+    if isinstance(reference, IndirectObject) and isinstance(reader := reference.pdf, PdfReader):
+        generation, number = reference.generation, reference.idnum
+        if ((generation, number) not in reader.resolved_objects
+                and number not in reader.xref.get(generation, {})
+                and not (generation == 0 and number in reader.xref_objStm)):
+            # An optional font scan should not make pypdf search the entire
+            # source again for every missing resource reference.
+            return None
+    return reference.get_object() if reference is not None else None
+
+
 def resource_fonts(roots, discarded_images=None):
     from pypdf.generic import DictionaryObject, IndirectObject, StreamObject
 
@@ -377,13 +392,11 @@ def resource_fonts(roots, discarded_images=None):
     visited, seen_fonts = set(), set()
     while resources:
         reference = resources.pop()
-        if reference is None:
-            continue
-        resource = reference.get_object()
+        resource = indexed_resource(reference)
         if not isinstance(resource, DictionaryObject) or id(resource) in visited:
             continue
         visited.add(id(resource))
-        xobjects = resource.get('/XObject', DictionaryObject()).get_object()
+        xobjects = indexed_resource(resource.get('/XObject'))
         if isinstance(xobjects, DictionaryObject):
             for item in xobjects.values():
                 key = None
@@ -391,7 +404,7 @@ def resource_fonts(roots, discarded_images=None):
                     key = item.generation, item.idnum
                     if key in discarded_images:
                         continue
-                form = item.get_object()
+                form = indexed_resource(item)
                 if not isinstance(form, StreamObject):
                     continue
                 if form.get('/Subtype') == '/Form':
@@ -401,11 +414,11 @@ def resource_fonts(roots, discarded_images=None):
                     # Keep the font scan from caching every scanned page.
                     discarded_images.add(key)
                     item.pdf.resolved_objects.pop(key, None)
-        fonts = resource.get('/Font', DictionaryObject()).get_object()
+        fonts = indexed_resource(resource.get('/Font'))
         if not isinstance(fonts, DictionaryObject):
             continue
         for reference in fonts.values():
-            font = reference.get_object()
+            font = indexed_resource(reference)
             if isinstance(font, DictionaryObject) and id(font) not in seen_fonts:
                 seen_fonts.add(id(font))
                 yield font
@@ -526,9 +539,10 @@ def font_repair_pages(reader, consider_distiller, discarded_images=None):
     fonts, resources = {}, {}
     for number, page in enumerate(reader.pages):
         root = page.get('/Resources')
-        if root is None:
+        resolved = indexed_resource(root)
+        if resolved is None:
             continue
-        key = id(root.get_object())
+        key = id(resolved)
         if key not in resources:
             kinds = set()
             for font in resource_fonts((root,), discarded_images):
@@ -679,15 +693,17 @@ def outline_destination(destination, page):
     return ArrayObject([page, *destination[1:]])
 
 
-def outline_updates(reader, check):
-    from pypdf.generic import DictionaryObject, IndirectObject, NameObject, TextStringObject
+def outline_updates(reader, check, native_outline):
+    from pypdf.errors import PyPdfError
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, NullObject, TextStringObject
 
     outline = reader.root_object.get('/Outlines')
     outline = outline.get_object() if outline is not None else None
     if not isinstance(outline, DictionaryObject):
         return []
     pending = [(outline.get('/First'), 1)]
-    pages = None
+    pages = names = None
+    position = 0
     seen, updates = set(), []
     while pending and len(seen) < 4096:
         reference, depth = pending.pop()
@@ -701,7 +717,14 @@ def outline_updates(reader, check):
             continue
         pending.extend(((item.get('/Next'), depth), (item.get('/First'), depth + 1)))
         name, structure = item.get('/Title'), item.get('/SE')
-        if not isinstance(name, TextStringObject) or not name.strip() or not isinstance(structure, IndirectObject):
+        if not isinstance(name, TextStringObject) or not (label := ' '.join(name.split())):
+            continue
+        # Titles can repeat. Match the same position in both outline trees.
+        if position >= len(native_outline) or native_outline[position][1:] != (label, depth):
+            return []
+        current_page = native_outline[position][0]
+        position += 1
+        if current_page:
             continue
         action = item.get('/A')
         field = '/Dest'
@@ -712,17 +735,43 @@ def outline_updates(reader, check):
                 continue
             field, data = '/D', action
         current = data.get(field)
-        # Check the destination shape before following the structure graph.
-        destination = outline_destination(current, structure)
-        if destination is None:
-            continue
+        if isinstance(current, (NameObject, TextStringObject)):
+            if names is None:
+                strict = reader.strict
+                try:
+                    # Otherwise pypdf can substitute the first page for an invalid target.
+                    reader.strict = True
+                    names = reader.named_destinations
+                except PyPdfError:
+                    names = {}
+                finally:
+                    reader.strict = strict
+            named = names.get(current)
+            if named is None and isinstance(current, NameObject):
+                named = names.get(current[1:])
+            if named is None or not isinstance(named.page, IndirectObject):
+                continue
+            page = named.page
+            destination = outline_destination(ArrayObject([NullObject(), *named.dest_array[1:]]), page)
+            if destination is None:
+                continue
+        else:
+            if not isinstance(structure, IndirectObject):
+                continue
+            # Check the destination shape before following the structure graph.
+            destination = outline_destination(current, structure)
+            if destination is None:
+                continue
         if pages is None:
             pages = {(page.indirect_reference.idnum, page.indirect_reference.generation): index
                      for index, page in enumerate(reader.pages, 1) if page.indirect_reference is not None}
-        page = structure_page(structure, pages, check)
-        if page is None:
+        if not isinstance(current, (NameObject, TextStringObject)):
+            page = structure_page(structure, pages, check)
+            if page is None:
+                continue
+            destination[0] = page
+        if (page.idnum, page.generation) not in pages:
             continue
-        destination[0] = page
         replacement = DictionaryObject(item)
         if action is not None:
             # The action can be shared. Replace it only in this outline item.
@@ -730,9 +779,9 @@ def outline_updates(reader, check):
             replacement['/A'][NameObject(field)] = destination
         else:
             replacement[NameObject(field)] = destination
-        target = (pages[page.idnum, page.generation], ' '.join(name.split()), depth)
+        target = (pages[page.idnum, page.generation], label, depth)
         updates.append((reference, replacement, target))
-    return updates
+    return updates if position == len(native_outline) else []
 
 
 def write_pdf_increment(reader, output, updates, check, outlines=()):
@@ -878,11 +927,12 @@ def prepare(source, destination, api, document, warnings=None, check=None):
             if reader.is_encrypted:
                 return False
             outline_warnings = set()
-            previous_outline = api.page_outline(document, pages, outline_warnings)
+            native_outline = api.page_outline(document, pages, outline_warnings, include_unresolved=True)
+            previous_outline = [item for item in native_outline if item[0]]
             outlines = []
             if outline_warnings:
                 try:
-                    outlines = outline_updates(reader, check)
+                    outlines = outline_updates(reader, check, native_outline)
                 except errors:
                     pass  # An invalid structure tree must not block font repair.
             producer = (reader.metadata or {}).get('/Producer')

@@ -17,6 +17,7 @@ type
   private
     FFileName: string;
     FCorrectedFile: TFileStream;
+    FMissingPages: TArray<Integer>;
     FWorker: TReaderPDFWorker;
     FPages: TDictionary<Integer,TPDFPreparedPage>;
     FLock: TObject;
@@ -44,14 +45,18 @@ constructor TReaderPDFAsync.Create(const LibraryFile, FileName: string);
 var SourceName: string; FontCorrected: TFileStream;
 begin
   if not PDFWorkerAvailable then raise EMHLComponentRequired.Create('PDFium','Для чтения PDF нужен модуль PDFium.');
-  FCorrectedFile:=OpenCorrectedPDF(FileName);
-  SourceName:=FileName;
-  if Assigned(FCorrectedFile) then SourceName:=FCorrectedFile.FileName;
-  FontCorrected:=OpenCorrectedPDF(SourceName,True);
-  if Assigned(FontCorrected) then
+  FCorrectedFile:=OpenRecoveredPDF(FileName,FMissingPages);
+  if not Assigned(FCorrectedFile) then
   begin
-    FCorrectedFile.Free;
-    FCorrectedFile:=FontCorrected;
+    FCorrectedFile:=OpenCorrectedPDF(FileName);
+    SourceName:=FileName;
+    if Assigned(FCorrectedFile) then SourceName:=FCorrectedFile.FileName;
+    FontCorrected:=OpenCorrectedPDF(SourceName,True);
+    if Assigned(FontCorrected) then
+    begin
+      FCorrectedFile.Free;
+      FCorrectedFile:=FontCorrected;
+    end;
   end;
   FFileName:=FileName;
   if Assigned(FCorrectedFile) then FFileName:=FCorrectedFile.FileName;
@@ -107,6 +112,8 @@ const Budget = 96*1024*1024;
 var Page, Visible, Old: TPDFPreparedPage; Pair: TPair<Integer,TPDFPreparedPage>;
   Protected, Oldest: Integer; Stamp: UInt64;
 begin
+  for var Missing in FMissingPages do
+    if Index=Missing then raise EReadError.CreateFmt('Страница %d отсутствует в исходном PDF.',[Index+1]);
   RenderEdge:=EnsureRange(RenderEdge,200,4000);
   TMonitor.Enter(FLock);
   try if FVisibleCount=2 then RenderEdge:=Min(RenderEdge,3200);

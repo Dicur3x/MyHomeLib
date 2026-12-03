@@ -101,7 +101,7 @@ class NoImages(unittest.TestCase):
             for suffix in ('.fb2', '.epub'):
                 with self.subTest(tail=tail, suffix=suffix):
                     target = self.root/(f'repaired-tail-{index}'+suffix)
-                    report = c.convert_book(source,target)
+                    report = c.convert_book(source,target,skip_damaged_fb2_image=True)
                     self.assertTrue(any('Полноту текста подтвердить нельзя' in w for w in report['warnings']))
                     self.assertTrue(any('отсутствуют данные обложки' in w for w in report['warnings']))
                     if suffix=='.fb2':

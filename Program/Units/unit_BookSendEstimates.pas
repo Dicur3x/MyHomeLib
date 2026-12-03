@@ -25,7 +25,7 @@ type
     FRevision: Integer;
     FBookBudget: Cardinal;
     FDeadline: UInt64;
-    FComplete, FGrayscale, FSkipDamagedFB2Image, FFillCatalogueMetadata: Boolean;
+    FComplete, FGrayscale, FStopOnDamage, FFillCatalogueMetadata: Boolean;
     function TimeLimitReached: Boolean;
     function ShouldStop: Boolean;
     procedure Stage(const Text: string);
@@ -35,7 +35,7 @@ type
   public
     constructor Create(const Books: TArray<TBookRecord>; const Plan: TBookSaveChoice;
       const AppPath, TempRoot: string; Grayscale: Boolean = False; BudgetMilliseconds: Cardinal = 0;
-      const InitialItems: TBookSaveEstimateItems = nil; SkipDamagedFB2Image: Boolean = False;
+      const InitialItems: TBookSaveEstimateItems = nil; StopOnDamage: Boolean = False;
       FillCatalogueMetadata: Boolean = False);
     destructor Destroy; override;
     function Poll(var Revision: Integer; out Items: TBookSaveEstimateItems;
@@ -45,14 +45,13 @@ type
 function BookSaveMissingComponents(const Items: TBookSaveEstimateItems): TArray<string>;
 
 function KnownBookSaveEstimates(const Books: TArray<TBookRecord>;
-  const Plan: TBookSaveChoice; Grayscale: Boolean = False;
-  SkipDamagedFB2Image: Boolean = False): TBookSaveEstimateItems;
+  const Plan: TBookSaveChoice; Grayscale: Boolean = False): TBookSaveEstimateItems;
 
 implementation
 
 uses Winapi.Windows, System.IOUtils, System.StrUtils, System.ZLib, unit_ReaderCache, unit_BookCache,
   unit_ComponentUpdates, unit_MHLExternalTools, unit_ReaderFormats, unit_Diagnostics, unit_Settings, dm_user,
-  unit_BookConversionRequirements, unit_BookOutput, System.Generics.Collections;
+  unit_BookConversionRequirements, unit_BookOutput, unit_Interfaces, System.Generics.Collections;
 
 type
   TSizeCounter = class(TStream)
@@ -86,7 +85,7 @@ begin
 end;
 
 function KnownBookSaveEstimates(const Books: TArray<TBookRecord>;
-  const Plan: TBookSaveChoice; Grayscale, SkipDamagedFB2Image: Boolean): TBookSaveEstimateItems;
+  const Plan: TBookSaveChoice; Grayscale: Boolean): TBookSaveEstimateItems;
 var ArchiveAvailability: TDictionary<string,Boolean>;
 begin
   SetLength(Result,Length(Books));
@@ -127,8 +126,7 @@ begin
         else if (BookFormat<>bfFbd) and FileExists(Source) then Bytes:=TFile.GetSize(Source);
         if Bytes>0 then
         begin
-          if (not Grayscale or Result[I].ImagesUnchanged) and
-            not (SkipDamagedFB2Image and (Result[I].SourceExtension='.fb2')) then
+          if not Grayscale or Result[I].ImagesUnchanged then
             Result[I].Options.OutputBytes[0,0]:=Bytes;
           if Result[I].ImagesUnchanged then for var Q:=1 to High(BOOK_IMAGE_PROFILES) do Result[I].Options.OutputBytes[0,Q]:=Bytes;
         end;
@@ -142,17 +140,17 @@ end;
 
 constructor TBookSendEstimateThread.Create(const Books: TArray<TBookRecord>;
   const Plan: TBookSaveChoice; const AppPath, TempRoot: string; Grayscale: Boolean; BudgetMilliseconds: Cardinal;
-  const InitialItems: TBookSaveEstimateItems; SkipDamagedFB2Image, FillCatalogueMetadata: Boolean);
+  const InitialItems: TBookSaveEstimateItems; StopOnDamage, FillCatalogueMetadata: Boolean);
 begin
   inherited Create(True); FreeOnTerminate:=False;
   FBookBudget:=BudgetMilliseconds;
   FBooks:=Copy(Books); FPlan:=Plan; FAppPath:=AppPath; FTempRoot:=TPath.GetFullPath(TempRoot);
   FTXTEncoding:=Settings.TXTEncoding; FGrayscale:=Grayscale;
-  FSkipDamagedFB2Image:=SkipDamagedFB2Image;
+  FStopOnDamage:=StopOnDamage;
   FFillCatalogueMetadata:=FillCatalogueMetadata;
   FLock:=TCriticalSection.Create;
   if Length(InitialItems)=Length(Books) then FItems:=Copy(InitialItems)
-  else FItems:=KnownBookSaveEstimates(Books,Plan,Grayscale,SkipDamagedFB2Image);
+  else FItems:=KnownBookSaveEstimates(Books,Plan,Grayscale);
   FRevision:=1; FStage:='Оценка размера…';
 end;
 
@@ -194,7 +192,7 @@ const Layouts: array[0..2] of string = ('keep','split','auto');
 var Prepared, Work, Candidate, Token, OutputProfile, Title, Author, Language: string;
   Pin: TStream; Warnings, PartialNotices: TStringList;
   Captured: Boolean; Item: TBookSaveEstimateItem;
-  IsCanceled: TFunc<Boolean>;
+  IsCanceled: TFunc<Boolean>; RecordPartial: TFunc<string,Boolean>;
   function PackedBytes(Input: TStream): Int64;
   var Counter: TSizeCounter; Compressor: TZCompressionStream; Buffer: TBytes; Count: Integer; Saved: Int64;
   begin
@@ -255,13 +253,20 @@ begin
         Item.TargetExtension:=BookSaveTargetExtension(Item.SourceExtension,FPlan.Mode,FPlan.KeepOriginal,FPlan.KeepFB2EPUB);
         Title:=ExtractFileName(Book.FileName.Replace('/','\'));
         var FillMetadata:=FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(Item.SourceExtension,FPlan);
+        var CatalogueData: string:='';
         if FillMetadata then
         begin
+          var Collection: IBookCollection;
+          if (Book.ExportCatalogueMetadata='') and (Book.BookKey.DatabaseID>0) and (Book.BookKey.BookID>0) then
+          begin
+            var SystemData:=DMUser.GetSystemDBConnection;
+            Collection:=SystemData.GetCollection(Book.BookKey.DatabaseID);
+          end;
+          CatalogueData:=BookSaveCatalogueData(Book,Collection);
           if Book.Title<>'' then Title:=Book.Title;
           Author:=TAuthorsHelper.GetList(Book.Authors); Language:=Book.Lang;
         end;
-        var RecoverImage:=FSkipDamagedFB2Image and (Item.SourceExtension='.fb2');
-        if (OutputProfile='') and not FGrayscale and not RecoverImage and SameText(Item.SourceExtension,Item.TargetExtension) then
+        if (OutputProfile='') and not FGrayscale and SameText(Item.SourceExtension,Item.TargetExtension) then
         begin
           Item.Options.OutputBytes[0,0]:=Pin.Size;
           Item.Options.ZipOutputBytes[0,0]:=PackedBytes(Pin);
@@ -271,6 +276,14 @@ begin
         ForceDirectories(Work); TFile.WriteAllText(TPath.Combine(Work,'owned-save-estimate.marker'),Token,TEncoding.UTF8);
         Candidate:=TPath.Combine(Work,'estimate'+Item.TargetExtension);
         Warnings:=TStringList.Create;
+        PartialNotices:=TStringList.Create;
+        // The confirmation applies only to a disposable estimate.
+        RecordPartial:=function(Details: string): Boolean
+        begin
+          for var Notice in Details.Split([sLineBreak],TStringSplitOptions.ExcludeEmpty) do
+            if PartialNotices.IndexOf(Notice)<0 then PartialNotices.Add(Notice);
+          Result:=True;
+        end;
         if (OutputProfile<>'') or (Item.TargetExtension='.mobi') or (Item.TargetExtension='.azw3') then
         begin
           // Measure the selected writer's actual output for each image mode.
@@ -279,7 +292,6 @@ begin
             IsCanceled,Item.TargetExtension,OutputProfile);
           if Length(Missing)>0 then
             raise EMHLComponentRequired.Create(Missing,'Для оценки выбранной книги нужны дополнительные компоненты.');
-          PartialNotices:=TStringList.Create;
           var LayoutCount:=1;
           Item.Options.ScanPages:=BookSaveIsScanSource(Item.SourceExtension);
           if Item.Options.ScanPages then LayoutCount:=3;
@@ -295,18 +307,11 @@ begin
               IsCanceled,Title,Author,Language,False,
               procedure(Percent, Completed, Total: Integer; const Text: string)
               begin Stage(Format('Оценка %s · %s · %d%%',[UpperCase(Item.TargetExtension.TrimLeft(['.'])),ProfileName,Percent])); end,
-              Quality,nil,False,'',False,OutputProfile,False,FGrayscale,False,RecoverImage,
-              function(Details: string): Boolean
-              begin
-                // This callback applies to the disposable measurement in Work.
-                for var Notice in Details.Split([sLineBreak],TStringSplitOptions.ExcludeEmpty) do
-                  if PartialNotices.IndexOf(Notice)<0 then PartialNotices.Add(Notice);
-                Result:=True;
-              end,False,FillMetadata);
+              Quality,nil,False,'',False,OutputProfile,False,FGrayscale,False,
+              RecordPartial,False,FillMetadata,CatalogueData,FStopOnDamage);
             Item.Options.OutputBytes[L,Q]:=TFile.GetSize(Candidate);
             TFile.Delete(Candidate);
           end;
-          Item.PartialExportDetails:=TrimRight(PartialNotices.Text);
           Captured:=True;
         end
         else if Item.TargetExtension='.txt' then
@@ -320,7 +325,8 @@ begin
               IsCanceled,'','','',False,
               procedure(Percent, Completed, Total: Integer; const Text: string)
               begin Stage(Format('Оценка TXT · %d%%',[Percent])); end,
-              'none',nil,False,'',False,'',True);
+              'none',nil,False,'',False,'',True,False,False,
+              RecordPartial,False,False,'',FStopOnDamage);
             TextSource:=TFileStream.Create(TextFB2,fmOpenRead or fmShareDenyWrite);
           end;
           try
@@ -346,8 +352,8 @@ begin
               // The chooser runs on this worker. Returning cancel terminates
               // the sample conversion, without creating the full output.
               Result:='';
-            end,False,'',FPlan.Mode=emFB2Zip,'',False,FGrayscale,BookSaveIsScanSource(Item.SourceExtension),RecoverImage,
-            nil,FBookBudget>0,FillMetadata);
+            end,False,'',FPlan.Mode=emFB2Zip,'',False,FGrayscale,BookSaveIsScanSource(Item.SourceExtension),
+            RecordPartial,FBookBudget>0,FillMetadata,CatalogueData,FStopOnDamage);
         except on E: EAbort do if not Captured then raise; end;
         if not Captured then
         begin
@@ -363,6 +369,7 @@ begin
             end;
           finally Input.Free; end;
         end;
+        Item.PartialExportDetails:=TrimRight(PartialNotices.Text);
       end;
     except
       on E: EAbort do if not ShouldStop then Item.ErrorText:='Оценка книги отменена.';

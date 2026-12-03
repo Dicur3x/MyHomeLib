@@ -26,6 +26,7 @@ internal static class DocVmlFigures
     private static readonly XNamespace R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static readonly XNamespace V = "urn:schemas-microsoft-com:vml";
     private static readonly XNamespace O = "urn:schemas-microsoft-com:office:office";
+    private static readonly XNamespace W10 = "urn:schemas-microsoft-com:office:word";
     private static readonly XNamespace Rel = "http://schemas.openxmlformats.org/package/2006/relationships";
     private static readonly XNamespace Types = "http://schemas.openxmlformats.org/package/2006/content-types";
     private static readonly Regex PointSize = new Regex(@"^[+-]?(?:\d{1,4}(?:\.\d{1,4})?|\.\d{1,4})pt$");
@@ -33,11 +34,21 @@ internal static class DocVmlFigures
     private static readonly Regex MarginLineOrder = new Regex(@"^mso-position-horizontal-relative:margin;z-index:[0-9]{1,8};$");
     private static readonly Regex PageConnectorStyle = new Regex(
         @"^position:absolute;margin-left:([^;]{1,24});margin-top:([^;]{1,24});width:([^;]{1,24});height:([^;]{1,24});" +
-        @"z-index:-1;mso-position-horizontal-relative:page;mso-position-vertical-relative:page;z-index:[0-9]{1,8};$");
+        @"z-index:-1;mso-position-horizontal-relative:page;mso-position-vertical-relative:page;z-index:([0-9]{1,8});$");
+    private static readonly Regex ForegroundPageLineStyle = new Regex(
+        @"^position:absolute;margin-left:([^;]{1,24});margin-top:([^;]{1,24});width:([^;]{1,24});height:([^;]{1,24});" +
+        @"mso-position-horizontal-relative:page;mso-position-vertical-relative:page;z-index:([0-9]{1,8});$");
+    private static readonly Regex PagePictureStyle = new Regex(
+        @"^position:absolute;margin-left:([^;]{1,24});margin-top:([^;]{1,24});width:([^;]{1,24});height:([^;]{1,24});" +
+        @"(mso-wrap-distance-left:5pt;mso-wrap-distance-right:5pt;)?z-index:-1;" +
+        @"mso-position-horizontal-relative:page;mso-position-vertical-relative:page;z-index:([0-9]{1,8});$");
+    private static readonly Regex InlinePictureStyle = new Regex(@"^width:([^;]{1,24});height:([^;]{1,24});$");
     private static readonly Regex PathToken = new Regex(@"[mlcxe]|-?\d{1,6}");
     private static readonly Regex Separators = new Regex(@"^[\s,]*$");
     private const int Scale = 3; // 216 dpi, in points
     private const int MaxFigureBytes = 8 * 1024 * 1024;
+    private const int MaxIllustratedPageBytes = 12 * 1024 * 1024;
+    private const int MaxPictureBackdropBytes = 20 * 1024 * 1024;
     private const int MaxFigures = 256;
     private const int MaxParagraphs = 24;
     private const float BodyLineHeight = 14; // Word's single-spaced 12 pt Arial
@@ -991,6 +1002,7 @@ internal static class DocVmlFigures
         internal XElement Picture;
         internal string ShapeId;
         internal float Left, Right, Y, Bottom, Thickness;
+        internal bool Dashed;
     }
 
     private static XElement RuleAnchorRun(XElement paragraph, bool requireText)
@@ -1032,6 +1044,25 @@ internal static class DocVmlFigures
         HashSet<string> ids, HashSet<string> drawingIds, Dictionary<string, byte[]> images,
         string prefix, ref int ordinal, Bitmap bitmap, Size? pageTwips = null, string description = "")
     {
+        var width = pageTwips.HasValue ? pageTwips.Value.Width * 635 : bitmap.Width * 9525;
+        var height = pageTwips.HasValue ? pageTwips.Value.Height * 635 : bitmap.Height * 9525;
+        return RegisterDrawnImage(archive, relationships, ids, drawingIds, images, prefix, ref ordinal,
+            EncodeRuleImage(bitmap), width, height, description);
+    }
+
+    private static XElement RegisterDrawnImage(ZipArchive archive, XDocument relationships,
+        HashSet<string> ids, HashSet<string> drawingIds, Dictionary<string, byte[]> images,
+        string prefix, ref int ordinal, byte[] png, int width, int height, string description)
+    {
+        var id = RegisterImagePart(archive, relationships, ids, images, prefix, ref ordinal, png);
+        var drawing = ordinal;
+        while (!drawingIds.Add(drawing.ToString(CultureInfo.InvariantCulture))) drawing++;
+        return ImageDrawing(id, drawing, width, height, description);
+    }
+
+    private static string RegisterImagePart(ZipArchive archive, XDocument relationships, HashSet<string> ids,
+        Dictionary<string, byte[]> images, string prefix, ref int ordinal, byte[] png)
+    {
         string id, name;
         do
         {
@@ -1040,15 +1071,11 @@ internal static class DocVmlFigures
         }
         while (ids.Contains(id) || archive.GetEntry(name) != null);
         ids.Add(id);
-        images.Add(name, EncodeRuleImage(bitmap));
+        images.Add(name, png);
         relationships.Root.Add(new XElement(Rel + "Relationship", new XAttribute("Id", id),
             new XAttribute("Type", R.NamespaceName + "/image"),
             new XAttribute("Target", "media/" + id + ".png")));
-        var drawing = ordinal;
-        while (!drawingIds.Add(drawing.ToString(CultureInfo.InvariantCulture))) drawing++;
-        var width = pageTwips.HasValue ? pageTwips.Value.Width * 635 : bitmap.Width * 9525;
-        var height = pageTwips.HasValue ? pageTwips.Value.Height * 635 : bitmap.Height * 9525;
-        return ImageDrawing(id, drawing, width, height, description);
+        return id;
     }
 
     private static void InsertRuleImage(ZipArchive archive, XElement paragraph, XDocument relationships,
@@ -1662,29 +1689,44 @@ internal static class DocVmlFigures
         }
     }
 
-    private static Bitmap ReadScenePicture(ZipArchive archive, XDocument relationships, string id)
+    private static Bitmap ReadScenePicture(ZipArchive archive, XDocument relationships, string id, bool allowJpeg = false)
     {
+        bool opaqueJpeg;
+        return ReadScenePicture(archive, relationships, id, allowJpeg, out opaqueJpeg);
+    }
+
+    private static Bitmap ReadScenePicture(ZipArchive archive, XDocument relationships, string id, bool allowJpeg,
+        out bool opaqueJpeg)
+    {
+        opaqueJpeg = false;
         var relation=relationships.Root.Elements(Rel+"Relationship").FirstOrDefault(node=>
             (string)node.Attribute("Id")==id && (string)node.Attribute("Type")==R.NamespaceName+"/image" &&
             node.Attribute("TargetMode")==null);
         var path=relation==null ? "" : ((string)relation.Attribute("Target") ?? "").TrimStart('/');
         if (path.StartsWith("media/",StringComparison.Ordinal)) path="word/"+path;
-        if (!Regex.IsMatch(path,@"^word/media/[A-Za-z0-9_.-]+\.png$",RegexOptions.IgnoreCase)) return null;
+        var extension = allowJpeg ? @"(?:png|jpe?g)" : "png";
+        if (!Regex.IsMatch(path, @"^word/media/[A-Za-z0-9_.-]+\." + extension + "$", RegexOptions.IgnoreCase))
+            return null;
         var entry=archive.GetEntry(path);
         if (entry==null || entry.Length<33 || entry.Length>2*1024*1024) return null;
         using (var copy=new MemoryStream())
         {
             using (var stream=entry.Open()) stream.CopyTo(copy);
             var header=copy.GetBuffer();
-            if (!header.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) ||
-                header[16]!=0 || header[17]!=0 || header[18]>8 || header[20]!=0 || header[21]!=0 || header[22]>8) return null;
+            var jpeg = allowJpeg && header[0] == 255 && header[1] == 216 && header[2] == 255;
+            if (!jpeg && (!header.Take(8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) ||
+                header[16]!=0 || header[17]!=0 || header[18]>8 || header[20]!=0 || header[21]!=0 || header[22]>8)) return null;
             copy.Position=0;
             try
             {
                 using (var original=Image.FromStream(copy,false,true))
                 {
-                    if (original.Width>2048 || original.Height>2048) return null;
-                    return new Bitmap(original);
+                    if (original.Width>2048 || original.Height>2048 ||
+                        jpeg && original.RawFormat.Guid != ImageFormat.Jpeg.Guid) return null;
+                    var bitmap = new Bitmap(original);
+                    var length = (int)copy.Length;
+                    opaqueJpeg = jpeg && header[length - 2] == 255 && header[length - 1] == 217;
+                    return bitmap;
                 }
             }
             catch (ArgumentException) { return null; }
@@ -2142,12 +2184,19 @@ internal static class DocVmlFigures
         }
     }
 
-    private static LineStroke ReadPageConnector(XElement pict, Dictionary<int, FileShapeAddress> anchors)
+    private static LineStroke ReadPageConnector(XElement pict, Dictionary<int, FileShapeAddress> anchors, bool belowText = true)
     {
         var shape = pict.Element(V + "shape");
-        if (shape == null || shape.Nodes().Any() || (string)shape.Attribute("type") != "#_x0000_t32" ||
+        if (shape == null || (string)shape.Attribute("type") != "#_x0000_t32" ||
             shape.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != "id" &&
                 a.Name != "type" && a.Name != "style" && a.Name != "strokeweight")) return null;
+        var attributes = (string)shape.Attribute("style") ?? "";
+        var foreground = !belowText && ForegroundPageLineStyle.IsMatch(attributes);
+        var lineStroke = shape.Element(V + "stroke");
+        var dashed = foreground && lineStroke != null && !lineStroke.Nodes().Any() &&
+            (string)lineStroke.Attribute("dashstyle") == "dash" &&
+            lineStroke.Attributes().All(a => a.IsNamespaceDeclaration || a.Name == "dashstyle");
+        if (shape.Nodes().Any(n => !dashed || n != lineStroke)) return null;
         var definitions = pict.Elements(V + "shapetype").Take(2).ToArray();
         if (pict.Elements().Count() != 2 || definitions.Length != 1) return null;
         var definition = definitions[0];
@@ -2164,7 +2213,7 @@ internal static class DocVmlFigures
             stroke.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != "joinstyle") ||
             path.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != O + "connecttype" &&
                 a.Name != O + "connectlocs" && a.Name != O + "extrusionok")) return null;
-        var style = PageConnectorStyle.Match((string)shape.Attribute("style") ?? "");
+        var style = foreground ? ForegroundPageLineStyle.Match(attributes) : PageConnectorStyle.Match(attributes);
         int emu;
         if (!style.Success || !Int32.TryParse((string)shape.Attribute("strokeweight"), NumberStyles.None,
             CultureInfo.InvariantCulture, out emu)) return null;
@@ -2177,9 +2226,9 @@ internal static class DocVmlFigures
         var line = new LineStroke {
             Picture = pict, ShapeId = (string)shape.Attribute("id") ?? "",
             Left = left.Value, Right = left.Value + width.Value, Y = top.Value, Bottom = top.Value + height.Value,
-            Thickness = emu / 12700f
+            Thickness = emu / 12700f, Dashed = dashed
         };
-        return ReadLineAnchor(line, anchors, FileShapeAddress.AnchorType.page, FileShapeAddress.AnchorType.page) == null
+        return ReadLineAnchor(line, anchors, FileShapeAddress.AnchorType.page, FileShapeAddress.AnchorType.page, belowText) == null
             ? null : line;
     }
 
@@ -2256,6 +2305,724 @@ internal static class DocVmlFigures
         foreach (var line in lines) line.Picture.Remove();
     }
 
+    private sealed class PageBackdrop
+    {
+        internal XElement Picture;
+        internal int Layer;
+        internal RectangleF Bounds;
+        internal Color Fill;
+        internal LineStroke Foreground;
+    }
+
+    private static PageBackdrop ReadPageBackdrop(XElement shape,
+        Dictionary<int, FileShapeAddress> anchors)
+    {
+        int id, layer, rgb;
+        FileShapeAddress anchor;
+        var fill = (string)shape.Attribute("fillcolor") ?? "";
+        var style = PageConnectorStyle.Match((string)shape.Attribute("style") ?? "");
+        if (shape.Name != V + "rect" || (string)shape.Attribute("type") != "#_x0000_t1" ||
+            shape.HasElements || !String.IsNullOrWhiteSpace(shape.Value) ||
+            shape.Attributes().Any(a => !a.IsNamespaceDeclaration &&
+                !new[] { "id", "type", "style", "fillcolor", "stroked" }.Contains(a.Name.ToString())) ||
+            (string)shape.Attribute("stroked") != "f" || !Regex.IsMatch(fill, "^#[0-9A-Fa-f]{6}$") ||
+            !Int32.TryParse(fill.Substring(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out rgb) ||
+            !style.Success || !Int32.TryParse(style.Groups[5].Value, out layer) ||
+            !TryShapeId(shape, out id) || !anchors.TryGetValue(id, out anchor))
+            return null;
+        var x = Points(style.Groups[1].Value);
+        var y = Points(style.Groups[2].Value);
+        var width = Points(style.Groups[3].Value);
+        var height = Points(style.Groups[4].Value);
+        if (!x.HasValue || !y.HasValue || !(width > 0) || !(height > 0)) return null;
+        var bounds = new RectangleF(x.Value, y.Value, width.Value, height.Value);
+        if (!MatchesPageAnchor(anchor, bounds)) return null;
+        return new PageBackdrop { Picture = shape.Parent, Layer = layer, Bounds = bounds,
+            Fill = Color.FromArgb(unchecked((int)0xff000000) | rgb) };
+    }
+
+    private static bool IsInvisibleVmlBorder(XElement border)
+    {
+        if (border.Name.Namespace != W10 || !new[] { "bordertop", "borderleft", "borderbottom", "borderright" }
+            .Contains(border.Name.LocalName) || border.HasElements || !String.IsNullOrWhiteSpace(border.Value))
+            return false;
+        var attributes = border.Attributes().Where(a => !a.IsNamespaceDeclaration).ToArray();
+        return attributes.Length == 2 && attributes.All(a => a.Name.Namespace == W10 || a.Name.Namespace == XNamespace.None) &&
+            attributes.Any(a => a.Name.LocalName == "type" && a.Value == "none") &&
+            attributes.Any(a => a.Name.LocalName == "width" && a.Value == "0");
+    }
+
+    private sealed class PagePicture
+    {
+        internal XElement Shape, Image, Frame;
+        internal RectangleF Bounds;
+        internal int Layer, Order;
+        internal string WrapDistances;
+    }
+
+    private static XElement PlainPictureData(XElement shape)
+    {
+        var image = shape.Element(V + "imagedata");
+        if (shape.Name != V + "shape" || (string)shape.Attribute("type") != "#_x0000_t75" ||
+            shape.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != "id" &&
+                a.Name != "type" && a.Name != "style") ||
+            image == null || image.HasElements || String.IsNullOrEmpty((string)image.Attribute(R + "id")) ||
+            image.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != R + "id" && a.Name != O + "title") ||
+            shape.Elements().Any(n => n != image && !IsInvisibleVmlBorder(n)))
+            return null;
+        return image;
+    }
+
+    private static bool MatchesPageAnchor(FileShapeAddress anchor, RectangleF bounds)
+    {
+        return anchor.bx == FileShapeAddress.AnchorType.page && anchor.by == FileShapeAddress.AnchorType.page &&
+            anchor.wr == 3 && !anchor.fRcaSimple && !anchor.fBelowText &&
+            Math.Abs(anchor.xaLeft - bounds.Left * 20) <= .1f &&
+            Math.Abs(anchor.yaTop - bounds.Top * 20) <= .1f &&
+            Math.Abs(anchor.xaRight - bounds.Right * 20) <= .1f &&
+            Math.Abs(anchor.yaBottom - bounds.Bottom * 20) <= .1f;
+    }
+
+    private static bool IsPageDecoration(XElement pict, Dictionary<int, FileShapeAddress> anchors)
+    {
+        var rect = pict.Element(V + "rect");
+        return rect != null
+            ? pict.Elements().All(n => n == rect || n.Name == V + "shapetype") && ReadPageBackdrop(rect, anchors) != null
+            : ReadPageConnector(pict, anchors, false) != null || ReadPageConnector(pict, anchors) != null;
+    }
+
+    private static PageBackdrop ReadForegroundPageLine(XElement pict, Dictionary<int, FileShapeAddress> anchors)
+    {
+        var shape = pict.Element(V + "shape");
+        if (shape == null) return null;
+        var style = ForegroundPageLineStyle.Match((string)shape.Attribute("style") ?? "");
+        int layer;
+        if (!style.Success || !Int32.TryParse(style.Groups[5].Value, out layer)) return null;
+        var line = ReadPageConnector(pict, anchors, false);
+        if (line == null || line.Y != line.Bottom || line.Thickness < .05f || line.Thickness > 2.5f)
+            return null;
+        return new PageBackdrop { Picture = pict, Layer = layer, Foreground = line,
+            Bounds = RectangleF.FromLTRB(line.Left, line.Y - line.Thickness / 2,
+                line.Right, line.Y + line.Thickness / 2) };
+    }
+
+    private static PagePicture ReadPagePicture(XElement pict, int order, Dictionary<int, FileShapeAddress> anchors)
+    {
+        var shape = pict.Element(V + "shape");
+        if (shape == null || pict.Elements().Any(n => n != shape && n.Name != V + "shapetype")) return null;
+        var image = PlainPictureData(shape);
+        if (image == null) return null;
+        var paragraph = pict.Parent.Parent;
+        if (paragraph.Name != W + "p" || paragraph.Descendants().Any(n => n.Name == W + "vanish" ||
+            n.Name == W + "webHidden")) return null;
+        var style = (string)shape.Attribute("style") ?? "";
+        var inline = InlinePictureStyle.Match(style);
+        var absolute = PagePictureStyle.Match(style);
+        var picture = new PagePicture { Shape = shape, Image = image, Order = order, Layer = Int32.MaxValue };
+        if (inline.Success)
+        {
+            var properties = paragraph.Element(W + "pPr");
+            var frame = properties == null ? null : properties.Element(W + "framePr");
+            int x, y;
+            if (frame == null || (string)frame.Attribute(W + "hAnchor") != "page" ||
+                (string)frame.Attribute(W + "vAnchor") != "page" || (string)frame.Attribute(W + "wrap") != "none" ||
+                frame.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != W + "hAnchor" &&
+                    a.Name != W + "vAnchor" && a.Name != W + "wrap" && a.Name != W + "x" && a.Name != W + "y") ||
+                properties.Elements().Any(n => n != frame && n.Name != W + "pStyle" && n.Name != W + "rPr") ||
+                paragraph.Elements().Any(n => n != properties && n.Name != W + "r") ||
+                paragraph.Elements(W + "r").Elements().Any(n => n != pict && n.Name != W + "rPr" &&
+                    (n.Name != W + "t" || n.HasElements || !String.IsNullOrWhiteSpace(n.Value)) &&
+                    (n.Name != W + "pict" || !IsPageDecoration(n, anchors))) ||
+                !Int32.TryParse((string)frame.Attribute(W + "x"), out x) ||
+                !Int32.TryParse((string)frame.Attribute(W + "y"), out y))
+                return null;
+            var width = Points(inline.Groups[1].Value);
+            var height = Points(inline.Groups[2].Value);
+            if (!(width > 0) || !(height > 0)) return null;
+            picture.Frame = frame;
+            picture.Bounds = new RectangleF(x / 20f, y / 20f, width.Value, height.Value);
+        }
+        else
+        {
+            int id, layer;
+            FileShapeAddress anchor;
+            if (!absolute.Success || !Int32.TryParse(absolute.Groups[6].Value, out layer) ||
+                !TryShapeId(shape, out id) || !anchors.TryGetValue(id, out anchor)) return null;
+            var x = Points(absolute.Groups[1].Value);
+            var y = Points(absolute.Groups[2].Value);
+            var width = Points(absolute.Groups[3].Value);
+            var height = Points(absolute.Groups[4].Value);
+            if (!x.HasValue || !y.HasValue || !(width > 0) || !(height > 0)) return null;
+            picture.Bounds = new RectangleF(x.Value, y.Value, width.Value, height.Value);
+            if (!MatchesPageAnchor(anchor, picture.Bounds)) return null;
+            picture.Layer = layer;
+            picture.WrapDistances = absolute.Groups[5].Value;
+        }
+        return picture;
+    }
+
+    private static string VmlPoints(float points)
+    {
+        return points.ToString("0.####", CultureInfo.InvariantCulture) + "pt";
+    }
+
+    private static void ReplacePagePicture(PagePicture target, RectangleF bounds, string id)
+    {
+        var dimensions = "width:" + VmlPoints(bounds.Width) + ";height:" + VmlPoints(bounds.Height) + ";";
+        if (target.Frame != null)
+        {
+            target.Frame.SetAttributeValue(W + "x", (int)Math.Round(bounds.Left * 20));
+            target.Frame.SetAttributeValue(W + "y", (int)Math.Round(bounds.Top * 20));
+        }
+        else
+            dimensions = "position:absolute;margin-left:" + VmlPoints(bounds.Left) +
+                ";margin-top:" + VmlPoints(bounds.Top) + ";" + dimensions + target.WrapDistances +
+                "z-index:-1;mso-position-horizontal-relative:page;mso-position-vertical-relative:page;z-index:" +
+                target.Layer.ToString(CultureInfo.InvariantCulture) + ";";
+        target.Shape.SetAttributeValue("style", dimensions);
+        target.Image.SetAttributeValue(R + "id", id);
+    }
+
+    private static byte[] DrawPictureWithBackdrops(Bitmap photo, RectangleF photoBounds, RectangleF bounds,
+        IEnumerable<PageBackdrop> backdrops, out RectangleF canvas)
+    {
+        // Keep the embedded pixels on their original grid. Only the backdrop
+        // needs rasterization and the canvas expands by whole source pixels.
+        var sx = photo.Width / (double)photoBounds.Width;
+        var sy = photo.Height / (double)photoBounds.Height;
+        var left = (int)Math.Floor((bounds.Left - photoBounds.Left) * sx);
+        var top = (int)Math.Floor((bounds.Top - photoBounds.Top) * sy);
+        var right = photo.Width + (int)Math.Ceiling(Math.Max(0, bounds.Right - photoBounds.Right) * sx);
+        var bottom = photo.Height + (int)Math.Ceiling(Math.Max(0, bounds.Bottom - photoBounds.Bottom) * sy);
+        var width = right - left;
+        var height = bottom - top;
+        canvas = new RectangleF(photoBounds.Left + (float)(left / sx), photoBounds.Top + (float)(top / sy),
+            (float)(width / sx), (float)(height / sy));
+        if (width > 4096 || height > 4096 || width * height > 8 * 1024 * 1024) return null;
+        using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+        {
+            using (var surface = Graphics.FromImage(bitmap))
+            using (var placement = new Matrix((float)sx, 0, 0, (float)sy,
+                (float)(-photoBounds.Left * sx - left), (float)(-photoBounds.Top * sy - top)))
+            {
+                surface.Transform = placement;
+                foreach (var backdrop in backdrops.Where(item => item.Foreground == null).OrderBy(item => item.Layer))
+                    using (var brush = new SolidBrush(backdrop.Fill))
+                        surface.FillRectangle(brush, backdrop.Bounds);
+                surface.ResetTransform();
+                surface.DrawImageUnscaled(photo, -left, -top);
+                surface.Transform = placement;
+                surface.SmoothingMode = SmoothingMode.AntiAlias;
+                foreach (var decoration in backdrops.Where(item => item.Foreground != null).OrderBy(item => item.Layer))
+                {
+                    var line = decoration.Foreground;
+                    using (var pen = new Pen(Color.Black, line.Thickness))
+                    {
+                        // The binary Office dash preset is MSOLINEDASHING 1111000.
+                        if (line.Dashed) pen.DashPattern = new[] { 4f, 3f };
+                        surface.DrawLine(pen, line.Left, line.Y, line.Right, line.Y);
+                    }
+                }
+            }
+            return EncodeRuleImage(bitmap);
+        }
+    }
+
+    private static bool IsPictureLineCandidate(PagePicture picture, PageBackdrop decoration)
+    {
+        var line = decoration.Foreground;
+        var bounds = picture.Bounds;
+        return picture.Frame != null && line.Y >= bounds.Top && line.Y <= bounds.Bottom + 12 &&
+            Math.Min(bounds.Right, line.Right) - Math.Max(bounds.Left, line.Left) >= .85f * decoration.Bounds.Width;
+    }
+
+    private static List<List<int>> ReadMainStoryParagraphStarts(WordDocument original)
+    {
+        var result = new List<List<int>>();
+        if (original.SectionPlex == null || original.PieceTable == null) return result;
+        var sections = new HashSet<int>(original.SectionPlex.CharacterPositions);
+        var part = new List<int>();
+        var start = 0;
+        var length = Math.Min(original.FIB.ccpText, original.Text.Count);
+        for (var index = 0; index < length; index++)
+        {
+            var value = original.Text[index];
+            var section = sections.Contains(index + 1);
+            if (value != TextMark.ParagraphEnd && value != TextMark.CellOrRowMark &&
+                (value != TextMark.PageBreakOrSectionMark || !section) && index + 1 != length)
+                continue;
+            int offset;
+            part.Add(original.PieceTable.FileCharacterPositions.TryGetValue(start, out offset) ? offset : -1);
+            start = index + 1;
+            if (section || index + 1 == length)
+            {
+                result.Add(part);
+                part = new List<int>();
+            }
+        }
+        return result;
+    }
+
+    private static int? BinaryFrameProperty(ParagraphPropertyExceptions paragraph, int opcode)
+    {
+        var properties = paragraph.grpprl.Where(item => (int)item.OpCode == opcode).Take(2).ToArray();
+        if (properties.Length != 1 || properties[0].Arguments.Length != 2) return null;
+        return BitConverter.ToInt16(properties[0].Arguments, 0);
+    }
+
+    private static HashSet<XElement> ExactFrameHeights(WordDocument original, List<List<int>> paragraphStarts,
+        int sectionIndex, XElement[] blocks)
+    {
+        var result = new HashSet<XElement>();
+        if (sectionIndex >= paragraphStarts.Count || blocks.Any(block => block.Name != W + "p" &&
+            block.Name != W + "sectPr")) return result;
+        var paragraphs = blocks.Where(block => block.Name == W + "p").ToArray();
+        var starts = paragraphStarts[sectionIndex];
+        if (paragraphs.Length != starts.Count) return result;
+        for (var index = 0; index < paragraphs.Length; index++)
+        {
+            var properties = paragraphs[index].Element(W + "pPr");
+            var frame = properties == null ? null : properties.Element(W + "framePr");
+            if (frame == null) continue;
+            if ((string)frame.Attribute(W + "hRule") == "exact")
+            {
+                result.Add(frame);
+                continue;
+            }
+            ParagraphPropertyExceptions binary;
+            if (starts[index] < 0 || !original.AllPapx.TryGetValue(starts[index], out binary)) continue;
+            // The converted frame can omit hRule. Verify its position and size
+            // against the same source paragraph and reject minimum heights.
+            var height = BinaryFrameProperty(binary, 0x442b);
+            if (height > 0 && height == WordTwips(frame, "h", 0) &&
+                BinaryFrameProperty(binary, 0x8418) == WordTwips(frame, "x", Int32.MinValue) &&
+                BinaryFrameProperty(binary, 0x8419) == WordTwips(frame, "y", Int32.MinValue) &&
+                BinaryFrameProperty(binary, 0x841a) == WordTwips(frame, "w", Int32.MinValue))
+                result.Add(frame);
+        }
+        return result;
+    }
+
+    private static bool PictureLineGapIsClear(RectangleF picture, RectangleF line,
+        IEnumerable<XElement> paragraphs, HashSet<XElement> exactFrames)
+    {
+        // A figure's rule may sit just below the image. Keep the two together
+        // only if no paragraph can occupy the space between them.
+        var top = picture.Bottom - 1;
+        var bottom = line.Bottom + 1.25f;
+        foreach (var paragraph in paragraphs)
+        {
+            if (!paragraph.Descendants(W + "t").Any(t => !String.IsNullOrWhiteSpace(t.Value))) continue;
+            var properties = paragraph.Element(W + "pPr");
+            var frame = properties == null ? null : properties.Element(W + "framePr");
+            int x, y;
+            if (frame == null || (string)frame.Attribute(W + "hAnchor") != "page" ||
+                (string)frame.Attribute(W + "vAnchor") != "page" ||
+                !Int32.TryParse((string)frame.Attribute(W + "x"), out x) ||
+                !Int32.TryParse((string)frame.Attribute(W + "y"), out y))
+                return false;
+            var left = x / 20f;
+            var upper = y / 20f;
+            var width = WordTwips(frame, "w", 0) / 20f;
+            var height = WordTwips(frame, "h", 0) / 20f;
+            if (left >= line.Right || width > 0 && left + width <= line.Left || upper >= bottom ||
+                height > 0 && exactFrames.Contains(frame) && upper + height <= top) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private sealed class PageStoryItem
+    {
+        internal XElement Paragraph;
+        internal int Order;
+        internal RectangleF Bounds;
+        internal bool Picture, FixedFrame;
+    }
+
+    private static List<PageStoryItem> ReadPageStory(XElement[] paragraphs, IEnumerable<PagePicture> photos,
+        RectangleF canvas, HashSet<XElement> exactFrames, Dictionary<int, FileShapeAddress> anchors)
+    {
+        var pictures = photos.ToLookup(photo => photo.Shape.Parent.Parent.Parent);
+        var items = new List<PageStoryItem>();
+        for (var index = 0; index < paragraphs.Length; index++)
+        {
+            var paragraph = paragraphs[index];
+            if (paragraph.Name == W + "sectPr") continue;
+            if (paragraph.Name != W + "p" || paragraph.Descendants(W + "drawing").Any()) return null;
+            if (paragraph.Descendants(W + "pict").Any(p => !pictures[paragraph].Any(photo => photo.Shape.Parent == p) &&
+                ReadForegroundPageLine(p, anchors) == null)) return null;
+            foreach (var photo in pictures[paragraph])
+                items.Add(new PageStoryItem { Paragraph = paragraph, Order = index, Bounds = photo.Bounds, Picture = true });
+            if (!paragraph.Descendants(W + "t").Any(t => !String.IsNullOrWhiteSpace(t.Value))) continue;
+            var frame = paragraph.Elements(W + "pPr").Elements(W + "framePr").FirstOrDefault();
+            int x, y;
+            if (frame == null || (string)frame.Attribute(W + "hAnchor") != "page" ||
+                (string)frame.Attribute(W + "vAnchor") != "page" ||
+                !Int32.TryParse((string)frame.Attribute(W + "x"), out x) ||
+                !Int32.TryParse((string)frame.Attribute(W + "y"), out y)) return null;
+            var left = x / 20f;
+            var top = y / 20f;
+            var width = WordTwips(frame, "w", 0) / 20f;
+            var height = exactFrames.Contains(frame) ? WordTwips(frame, "h", 0) / 20f : 0;
+            var right = width > 0 ? left + width : canvas.Right;
+            var bottom = height > 0 ? top + height : canvas.Bottom;
+            if (right <= left || bottom <= top) return null;
+            items.Add(new PageStoryItem { Paragraph = paragraph, Order = index,
+                Bounds = RectangleF.FromLTRB(left, top, right, bottom), FixedFrame = width > 0 && height > 0 });
+        }
+        return items;
+    }
+
+    private static PageStoryItem FindPageSeparatorAnchor(List<PageStoryItem> items, PageBackdrop[] lines,
+        RectangleF band)
+    {
+        // Keep separators in the same reading-order gap as the printed rule.
+        // A missing frame height cannot establish a clear gap.
+        var following = items.FirstOrDefault(item => item.Bounds.Top >= band.Bottom);
+        if (following != null && following.Bounds.Top - band.Bottom <= 72 &&
+            !items.Any(item => item.Bounds.IntersectsWith(band) ||
+                item.Order >= following.Order && item.Bounds.Top < band.Bottom))
+            return following;
+
+        // Some figure dividers are almost level with the beginning of the
+        // caption. Keep the artwork, the divider and the caption in order.
+        var photo = items.Where(item => item.Picture && item.Bounds.Bottom <= band.Top &&
+            band.Top - item.Bounds.Bottom <= 12 && lines.All(line =>
+                Math.Min(item.Bounds.Right, line.Bounds.Right) - Math.Max(item.Bounds.Left, line.Bounds.Left) >=
+                .85f * line.Bounds.Width)).Take(2).ToArray();
+        if (photo.Length == 1)
+        {
+            var caption = items.FirstOrDefault(item => item.Order > photo[0].Order);
+            if (caption != null && !caption.Picture && caption.Bounds.Top >= band.Top - 1.5f &&
+                caption.Bounds.Top <= band.Bottom + 3 &&
+                !items.Any(item => item.Order < caption.Order && item.Bounds.IntersectsWith(band)))
+                return caption;
+        }
+
+        // A short divider may precede the next illustration after its heading.
+        if (following != null && following.Picture && following.Bounds.Top - band.Bottom <= 36 &&
+            following.Bounds.Left <= band.Left && following.Bounds.Right >= band.Right &&
+            items.Where(item => item.Order < following.Order).Select(item => item.Paragraph).Distinct().Count() == 1 &&
+            !items.First().Picture && items.First().Bounds.Top + 20 <= band.Top)
+            return following;
+        return null;
+    }
+
+    private static PageStoryItem FindColumnSeparatorAnchor(List<PageStoryItem> items, PageBackdrop[] lines,
+        RectangleF band)
+    {
+        // A short, stacked rule crossing the gutter below two authored text
+        // frames ends their group. Put it after the columns when their text
+        // reflows and may extend past the frame's printed bounds.
+        if (lines.Length < 2 || items.Any(item => item.Picture)) return null;
+        var columns = items.Where(item => item.FixedFrame).GroupBy(item => item.Bounds)
+            .Where(group => group.Count() > 1).OrderBy(group => group.Key.Left).Take(3).ToArray();
+        if (columns.Length != 2) return null;
+        var left = columns[0].Key;
+        var right = columns[1].Key;
+        var gutter = right.Left - left.Right;
+        var center = band.Left + band.Width / 2;
+        var gap = band.Top - Math.Max(left.Bottom, right.Bottom);
+        if (gutter < 6 || gutter > 120 || Math.Abs(left.Top - right.Top) > 3 ||
+            Math.Abs(left.Bottom - right.Bottom) > 12 || gap < 0 || gap > 54 ||
+            center < left.Right || center > right.Left ||
+            band.Left < left.Right - .3f * left.Width || band.Right > right.Left + .3f * right.Width)
+            return null;
+        var commonWidth = lines.Min(line => line.Bounds.Right) - lines.Max(line => line.Bounds.Left);
+        if (commonWidth < .8f * lines.Min(line => line.Bounds.Width)) return null;
+
+        var leftStart = columns[0].Min(item => item.Order);
+        var leftEnd = columns[0].Max(item => item.Order);
+        var rightStart = columns[1].Min(item => item.Order);
+        var rightEnd = columns[1].Max(item => item.Order);
+        if (leftEnd >= rightStart && rightEnd >= leftStart) return null;
+        var first = Math.Min(leftStart, rightStart);
+        var last = Math.Max(leftEnd, rightEnd);
+        if (items.Any(item => item.Order >= first && item.Order <= last && item.Bounds != left && item.Bounds != right))
+            return null;
+        var following = items.FirstOrDefault(item => item.Order > last);
+        return following != null && following.Bounds.Top >= band.Bottom ? following : null;
+    }
+
+    private static void KeepPageSeparators(ZipArchive archive, XElement[] paragraphs, PagePicture[] photos,
+        RectangleF canvas, Dictionary<int, FileShapeAddress> anchors, HashSet<XElement> exactFrames,
+        XDocument relationships, HashSet<string> ids, HashSet<string> drawingIds,
+        Dictionary<string, byte[]> images, ref int ordinal)
+    {
+        var lines = paragraphs.SelectMany(p => p.Elements(W + "r").Elements(W + "pict"))
+            .Select(p => ReadForegroundPageLine(p, anchors))
+            .Where(item => item != null && canvas.Contains(item.Bounds)).OrderBy(item => item.Bounds.Top).ToArray();
+        if (lines.Length == 0) return;
+        var story = ReadPageStory(paragraphs, photos, canvas, exactFrames, anchors);
+        if (story == null || story.Count == 0) return;
+        for (var start = 0; start < lines.Length && ordinal < MaxFigures;)
+        {
+            var end = start + 1;
+            var band = lines[start].Bounds;
+            while (end < lines.Length && lines[end].Bounds.Top - band.Top <= 3)
+                band = RectangleF.Union(band, lines[end++].Bounds);
+            var rules = lines.Skip(start).Take(end - start).ToArray();
+            start = end;
+            var target = FindPageSeparatorAnchor(story, rules, band);
+            var columnRule = false;
+            if (target == null)
+            {
+                target = FindColumnSeparatorAnchor(story, rules, band);
+                columnRule = target != null;
+            }
+            if (target == null) continue;
+
+            var width = (int)Math.Ceiling(canvas.Width * 20);
+            var height = (int)Math.Ceiling((band.Height + 2) * 20);
+            if (width < 1 || width > 28800 || height < 1 || height > 1440 ||
+                images.Values.Sum(image => (long)image.Length) > MaxPictureBackdropBytes) continue;
+            using (var bitmap = new Bitmap((width + 14) / 15, (height + 14) / 15, PixelFormat.Format32bppArgb))
+            {
+                foreach (var rule in rules.OrderBy(item => item.Layer))
+                {
+                    var stroke = rule.Foreground;
+                    var y = stroke.Y - band.Top + 1;
+                    if (stroke.Dashed)
+                    {
+                        for (var x = stroke.Left; x < stroke.Right; x += stroke.Thickness * 7)
+                            PaintAxisRule(bitmap, x, Math.Min(stroke.Right, x + stroke.Thickness * 4), y, stroke.Thickness);
+                    }
+                    else PaintAxisRule(bitmap, stroke.Left, stroke.Right, y, stroke.Thickness);
+                }
+                var marker = String.Format(CultureInfo.InvariantCulture, "homelibre-word-line-{0}:{1}:0", width, height);
+                var drawing = RegisterRuleImage(archive, relationships, ids, drawingIds, images,
+                    columnRule ? "rIdHomeLibreParagraphRulePageSeparatorColumns" : "rIdHomeLibreParagraphRulePageSeparator",
+                    ref ordinal, bitmap, new Size(width, height), marker);
+                target.Paragraph.AddBeforeSelf(new XElement(W + "p",
+                    new XElement(W + "pPr", new XElement(W + "keepNext"),
+                        new XElement(W + "spacing", new XAttribute(W + "before", 0), new XAttribute(W + "after", 0),
+                            new XAttribute(W + "line", height), new XAttribute(W + "lineRule", "atLeast")),
+                        new XElement(W + "jc", new XAttribute(W + "val", "left"))),
+                    new XElement(W + "r", drawing)));
+            }
+            foreach (var rule in rules) rule.Picture.Remove();
+        }
+    }
+
+    private static bool KeepPictureDecorations(ZipArchive archive, XElement body, WordDocument original,
+        Dictionary<int, FileShapeAddress> anchors, XDocument relationships, HashSet<string> ids,
+        HashSet<string> drawingIds, Dictionary<string, byte[]> images, long sourceBytes)
+    {
+        var blocks = body.Elements().ToArray();
+        int start = 0, ordinal = 0, separatorOrdinal = 0, nextSection = 0;
+        List<List<int>> paragraphStarts = null;
+        var changed = false;
+        var remaining = Math.Min(MaxPictureBackdropBytes, HomeLibDoc.MaximumBytes - sourceBytes -
+            1024 * 1024 - images.Values.Sum(data => (long)data.Length));
+        for (int end = 0; end < blocks.Length; end++)
+        {
+            var boundary = blocks[end];
+            var properties = boundary.Element(W + "pPr");
+            var section = boundary.Name == W + "sectPr" ? boundary :
+                properties == null ? null : properties.Element(W + "sectPr");
+            if (section == null) continue;
+            var sectionIndex = nextSection++;
+            var first = start;
+            start = end + 1;
+            if (end - first > 96 || (string)section.Elements(W + "type").Attributes(W + "val").FirstOrDefault() != "nextPage")
+                continue;
+            var size = section.Element(W + "pgSz");
+            var canvas = new RectangleF(0, 0, WordTwips(size, "w", 0) / 20f, WordTwips(size, "h", 0) / 20f);
+            var sectionBlocks = blocks.Skip(first).Take(end - first + 1).ToArray();
+            var pictures = sectionBlocks.Where(p => p.Name == W + "p")
+                .SelectMany(p => p.Elements(W + "r").Elements(W + "pict")).Take(65).ToArray();
+            if (pictures.Length > 64 || !pictures.Any(p => p.Element(V + "rect") != null ||
+                (string)p.Elements(V + "shape").Attributes("type").FirstOrDefault() == "#_x0000_t32")) continue;
+            var photos = pictures.Select((p, index) => new { Picture = p, Index = index })
+                .Where(item => item.Picture.Elements(V + "shape").Any(s => (string)s.Attribute("type") == "#_x0000_t75"))
+                .Select(item => ReadPagePicture(item.Picture, item.Index, anchors)).ToArray();
+            if (photos.Any(photo => photo == null)) continue;
+            var matched = new Dictionary<PagePicture, List<PageBackdrop>>();
+            HashSet<XElement> exactFrames = null;
+            for (var index = 0; index < pictures.Length; index++)
+            {
+                var pict = pictures[index];
+                var shape = pict.Element(V + "rect");
+                var backdrop = shape == null ? ReadForegroundPageLine(pict, anchors) :
+                    pict.Elements().All(n => n == shape || n.Name == V + "shapetype") ? ReadPageBackdrop(shape, anchors) : null;
+                if (backdrop == null || !canvas.Contains(backdrop.Bounds)) continue;
+                var candidates = photos.Where(photo => backdrop.Foreground == null
+                    ? photo.Bounds.IntersectsWith(backdrop.Bounds)
+                    : IsPictureLineCandidate(photo, backdrop)).ToArray();
+                if (candidates.Length != 1) continue;
+                var photoTarget = candidates[0];
+                if (!canvas.Contains(photoTarget.Bounds)) continue;
+                var overlap = RectangleF.Intersect(photoTarget.Bounds, backdrop.Bounds);
+                if (backdrop.Foreground == null)
+                {
+                    if (photoTarget.Order <= index || photoTarget.Layer <= backdrop.Layer ||
+                        overlap.Width * overlap.Height < .85f * backdrop.Bounds.Width * backdrop.Bounds.Height) continue;
+                }
+                else
+                {
+                    if (photos.Any(photo => photo != photoTarget && photo.Bounds.IntersectsWith(backdrop.Bounds))) continue;
+                    if (backdrop.Foreground.Y > photoTarget.Bounds.Bottom)
+                    {
+                        if (paragraphStarts == null) paragraphStarts = ReadMainStoryParagraphStarts(original);
+                        if (exactFrames == null) exactFrames = ExactFrameHeights(original, paragraphStarts, sectionIndex, sectionBlocks);
+                        if (!PictureLineGapIsClear(photoTarget.Bounds, backdrop.Bounds, sectionBlocks, exactFrames)) continue;
+                    }
+                }
+                List<PageBackdrop> layers;
+                if (!matched.TryGetValue(photoTarget, out layers))
+                    matched.Add(photoTarget, layers = new List<PageBackdrop>());
+                layers.Add(backdrop);
+            }
+            foreach (var association in matched)
+            {
+                var target = association.Key;
+                var decorations = association.Value;
+                if (decorations.Select(item => item.Layer).Distinct().Count() != decorations.Count) continue;
+                bool opaqueJpeg;
+                using (var photo = ReadScenePicture(archive, relationships, (string)target.Image.Attribute(R + "id"),
+                    true, out opaqueJpeg))
+                {
+                    if (photo == null) continue;
+                    var visible = decorations.Where(item => item.Foreground != null || !opaqueJpeg ||
+                        !target.Bounds.Contains(item.Bounds)).ToArray();
+                    var combined = false;
+                    if (visible.Length > 0 && ordinal < MaxFigures && remaining > 0)
+                    {
+                        var crop = visible.Aggregate(target.Bounds, (bounds, item) => RectangleF.Union(bounds, item.Bounds));
+                        RectangleF placed;
+                        var png = DrawPictureWithBackdrops(photo, target.Bounds, crop, visible, out placed);
+                        if (png != null && png.Length <= remaining)
+                        {
+                            var id = RegisterImagePart(archive, relationships, ids, images, "rIdHomeLibrePictureBackdrop", ref ordinal, png);
+                            ReplacePagePicture(target, placed, id);
+                            remaining -= png.Length;
+                            combined = true;
+                        }
+                    }
+                    // A complete, opaque JPEG hides any rectangles entirely
+                    // under it. Keep the original JPEG bytes in that case.
+                    foreach (var item in combined ? decorations : decorations.Except(visible))
+                    {
+                        item.Picture.Remove();
+                        changed = true;
+                    }
+                }
+            }
+            if (pictures.Any(p => p.Parent != null && ReadForegroundPageLine(p, anchors) != null))
+            {
+                if (paragraphStarts == null) paragraphStarts = ReadMainStoryParagraphStarts(original);
+                if (exactFrames == null) exactFrames = ExactFrameHeights(original, paragraphStarts, sectionIndex, sectionBlocks);
+                KeepPageSeparators(archive, sectionBlocks, photos, canvas, anchors, exactFrames, relationships, ids,
+                    drawingIds, images, ref separatorOrdinal);
+            }
+        }
+        return changed;
+    }
+
+    private static void AddIllustratedPages(ZipArchive archive, XElement body, XElement normal,
+        Dictionary<int, FileShapeAddress> anchors, XDocument relationships,
+        HashSet<string> ids, HashSet<string> drawingIds, Dictionary<string, byte[]> images)
+    {
+        var normalProperties = normal == null ? null : normal.Element(W + "pPr");
+        if (normalProperties != null && normalProperties.Elements().Any(n => n.Name != W + "widowControl" &&
+            (n.Name != W + "pStyle" || (string)n.Attribute(W + "val") != "Normal")))
+            return;
+
+        var blocks = body.Elements().ToArray();
+        int start = 0, ordinal = 0;
+        long stored = images.Values.Sum(data => (long)data.Length);
+        for (int end = 0; end < blocks.Length && ordinal < MaxFigures && stored < MaxIllustratedPageBytes; end++)
+        {
+            var boundary = blocks[end];
+            var closingProperties = boundary.Element(W + "pPr");
+            var section = boundary.Name == W + "sectPr" ? boundary :
+                closingProperties == null ? null : closingProperties.Element(W + "sectPr");
+            if (section == null) continue;
+            var first = start;
+            start = end + 1;
+            if (end != first + 1 || blocks[first].Name != W + "p" ||
+                section.Elements().Any(n => n.Name == W + "headerReference" || n.Name == W + "footerReference") ||
+                (string)section.Elements(W + "type").Attributes(W + "val").FirstOrDefault() != "nextPage" ||
+                boundary != section && (boundary.Elements().Any(n => n != closingProperties &&
+                    (n.Name != W + "r" || n.Elements().Any(child => child.Name != W + "rPr" &&
+                        (child.Name != W + "t" || child.HasElements)))) ||
+                    !String.IsNullOrWhiteSpace(boundary.Value)))
+                continue;
+            var paragraph = blocks[first];
+            var properties = paragraph.Element(W + "pPr");
+            var frame = properties == null ? null : properties.Element(W + "framePr");
+            if (frame == null || properties.Elements().Any(n => n != frame && n.Name != W + "rPr" &&
+                    (n.Name != W + "pStyle" || (string)n.Attribute(W + "val") != "Normal")) ||
+                (string)frame.Attribute(W + "hAnchor") != "page" ||
+                (string)frame.Attribute(W + "vAnchor") != "page" || (string)frame.Attribute(W + "wrap") != "none" ||
+                frame.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name != W + "hAnchor" &&
+                    a.Name != W + "vAnchor" && a.Name != W + "wrap" && a.Name != W + "x" && a.Name != W + "y") ||
+                paragraph.Elements().Any(n => n != properties && n.Name != W + "r") ||
+                paragraph.Elements(W + "r").Elements().Any(n => n.Name != W + "rPr" && n.Name != W + "pict" &&
+                    (n.Name != W + "t" || n.HasElements || !String.IsNullOrWhiteSpace(n.Value))) ||
+                paragraph.Descendants().Any(n => n.Name == W + "vanish" || n.Name == W + "webHidden"))
+                continue;
+            int x, y;
+            if (!Int32.TryParse((string)frame.Attribute(W + "x"), out x) ||
+                !Int32.TryParse((string)frame.Attribute(W + "y"), out y))
+                continue;
+            var pageSize = section.Element(W + "pgSz");
+            var page = new Size(WordTwips(pageSize, "w", 0), WordTwips(pageSize, "h", 0));
+            if (page.Width < 2000 || page.Width > 20000 || page.Height < 2000 || page.Height > 20000)
+                continue;
+            var canvas = new RectangleF(0, 0, page.Width / 20f, page.Height / 20f);
+            var shapes = paragraph.Elements(W + "r").Elements(W + "pict")
+                .SelectMany(pict => pict.Elements().Where(n => n.Name != V + "shapetype")).Take(34).ToArray();
+            if (shapes.Length < 2 || shapes.Length > 33) continue;
+            var photo = shapes.Last();
+            var imagedata = PlainPictureData(photo);
+            var dimensions = InlinePictureStyle.Match((string)photo.Attribute("style") ?? "");
+            if (imagedata == null || !dimensions.Success)
+                continue;
+            var width = Points(dimensions.Groups[1].Value);
+            var height = Points(dimensions.Groups[2].Value);
+            if (!width.HasValue || !height.HasValue || width <= 0 || height <= 0) continue;
+            var position = new RectangleF(x / 20f, y / 20f, width.Value, height.Value);
+            if (!canvas.Contains(position)) continue;
+            var backdrops = shapes.Take(shapes.Length - 1).Select(shape => ReadPageBackdrop(shape, anchors)).ToArray();
+            if (backdrops.Any(backdrop => backdrop == null || !canvas.Contains(backdrop.Bounds)) ||
+                backdrops.Select(backdrop => backdrop.Layer).Distinct().Count() != backdrops.Length)
+                continue;
+            using (var picture = ReadScenePicture(archive, relationships, (string)imagedata.Attribute(R + "id"), true))
+            {
+                if (picture == null) continue;
+                var scale = Math.Max(2f, Math.Max(picture.Width / position.Width, picture.Height / position.Height));
+                var rasterWidth = Math.Ceiling(canvas.Width * scale);
+                var rasterHeight = Math.Ceiling(canvas.Height * scale);
+                if (rasterWidth > 4096 || rasterHeight > 4096 || rasterWidth * rasterHeight > 8 * 1024 * 1024)
+                    continue;
+                using (var bitmap = new Bitmap((int)rasterWidth, (int)rasterHeight, PixelFormat.Format24bppRgb))
+                {
+                    using (var surface = Graphics.FromImage(bitmap))
+                    {
+                        surface.Clear(Color.White);
+                        surface.ScaleTransform(scale, scale);
+                        foreach (var backdrop in backdrops.OrderBy(item => item.Layer))
+                            using (var brush = new SolidBrush(backdrop.Fill))
+                                surface.FillRectangle(brush, backdrop.Bounds);
+                        // The inline illustration in the positioned frame is
+                        // painted above the page decorations.
+                        surface.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        surface.DrawImage(picture, position);
+                    }
+                    var png = EncodeRuleImage(bitmap);
+                    if (stored + png.Length > MaxIllustratedPageBytes) continue;
+                    var drawing = RegisterDrawnImage(archive, relationships, ids, drawingIds, images,
+                        "rIdHomeLibreIllustratedPage", ref ordinal, png, page.Width * 635, page.Height * 635,
+                        (string)imagedata.Attribute(O + "title") ?? "");
+                    paragraph.ReplaceWith(new XElement(W + "p", new XElement(W + "r", drawing)));
+                    stored += png.Length;
+                }
+            }
+        }
+    }
+
     internal static void Reflow(string path, WordDocument document)
     {
         // Keep the replacement on the same volume. The output may already have
@@ -2266,7 +3033,7 @@ internal static class DocVmlFigures
         var ownsPrepared = false;
         try
         {
-            if (new FileInfo(path).Length <= HomeLibDoc.MaximumBytes - 12 * 1024 * 1024 &&
+            if (new FileInfo(path).Length <= HomeLibDoc.MaximumBytes - MaxIllustratedPageBytes &&
                 WriteReflowed(path, prepared, document, out ownsPrepared)) File.Replace(prepared, path, null);
         }
         catch (Exception error)
@@ -2374,6 +3141,7 @@ internal static class DocVmlFigures
             var defaultRun=styles==null ? null : styles.Root.Elements(W+"docDefaults")
                 .Elements(W+"rPrDefault").Elements(W+"rPr").FirstOrDefault();
             if (paragraphRules) AddParagraphRules(archive, body, original, normal, defaultRun, relationships, ids, drawingIds, images);
+            var handledPictureBackdrops = false;
             if (marginRules || compoundFigures)
             {
                 var anchors = ReadMarginAnchors(original);
@@ -2384,9 +3152,15 @@ internal static class DocVmlFigures
                     AddOffsetHorizontalRules(archive, body, anchors, relationships, ids, drawingIds, images);
                     AddFloatingLineGroups(archive, body, anchors, relationships, ids, drawingIds, images);
                 }
-                if (compoundFigures) AddCompoundFigures(archive,body,normal,defaultRun,anchors,relationships,ids,drawingIds,images);
+                if (compoundFigures)
+                {
+                    AddCompoundFigures(archive,body,normal,defaultRun,anchors,relationships,ids,drawingIds,images);
+                    AddIllustratedPages(archive, body, normal, anchors, relationships, ids, drawingIds, images);
+                    handledPictureBackdrops = KeepPictureDecorations(archive, body, original, anchors, relationships, ids,
+                        drawingIds, images, input.Length);
+                }
             }
-            if (images.Count == 0 && !removedDuplicatePictures && !repairedGroupGeometry) return false;
+            if (images.Count == 0 && !removedDuplicatePictures && !repairedGroupGeometry && !handledPictureBackdrops) return false;
             if (images.Count > 0 && !types.Root.Elements(Types + "Default").Any(x => (string)x.Attribute("Extension") == "png"))
                 types.Root.Add(new XElement(Types + "Default", new XAttribute("Extension", "png"), new XAttribute("ContentType", "image/png")));
             using (var file = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))

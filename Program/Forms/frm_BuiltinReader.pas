@@ -65,6 +65,7 @@ type
     Document: TReaderDocument;
     Pages: TReaderPDF;
     Error, RequiredComponent: string;
+    RecoveredEpub: Boolean;
     constructor Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding);
     destructor Destroy; override;
   end;
@@ -658,7 +659,7 @@ implementation
 {$R '..\Resources\reader-icon.res'}
 
 uses unit_ReaderDOC, unit_ReaderTextPhrase, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
-  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache;
+  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache, unit_ReaderLegacy;
 
 const
   DefaultReaderNavigationKeys: TReaderNavigationKeys =
@@ -1077,7 +1078,7 @@ destructor TReaderLoadThread.Destroy;
 begin inherited; Pages.Free; Document.Free; end;
 
 procedure TReaderLoadThread.Execute;
-var HR: HRESULT;
+var HR: HRESULT; Canceled: TFunc<Boolean>;
 begin
   HR:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED);
   try
@@ -1090,7 +1091,21 @@ begin
       else
       begin
         Document:=TReaderDocument.Create;
-        Document.Load(FFileName,function: Boolean begin Result:=Terminated; end,FTextEncoding);
+        Canceled:=function: Boolean begin Result:=Terminated; end;
+        try Document.Load(FFileName,Canceled,FTextEncoding);
+        except
+          on E: EReaderInvalidEpub do
+          begin
+            if not SameText(ExtractFileExt(FFileName),'.epub') or
+              CanonicalBookCacheName(ExtractFileName(FFileName)).StartsWith(BOOK_CACHE_FILE_PREFIX+'epub-recovered-',True) then raise;
+            FreeAndNil(Document);
+            var Recovered:=RecoverEpubReaderFile(FFileName,Canceled);
+            if Terminated then Exit;
+            Document:=TReaderDocument.Create;
+            Document.Load(Recovered,Canceled,FTextEncoding);
+            RecoveredEpub:=True;
+          end;
+        end;
       end;
     except
       on E: EMHLComponentRequired do begin Error:=E.Message; RequiredComponent:=E.ComponentID; end;
@@ -2091,6 +2106,7 @@ begin
   FLoader.Document.ReleasePlainText;
   LoadPresentation(FLoader.Document);
   FDocument.Free; FDocument:=FLoader.Document; FLoader.Document:=nil;
+  if FLoader.RecoveredEpub then FSourceWarning:='Исправлена разметка EPUB. Показано доступное содержимое.';
   var IsEpub:=SameText(ExtractFileExt(FFileName),'.epub');
   for var Warning in FDocument.Warnings do
     if Warning.StartsWith(ReaderWordPageOverlayWarning) or

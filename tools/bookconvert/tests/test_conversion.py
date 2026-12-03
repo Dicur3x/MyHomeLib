@@ -27,6 +27,61 @@ def shape(node, include_tail=False): return (node.tag, sorted(node.attrib.items(
 
 class ConversionTests(unittest.TestCase):
 
+    def test_fb2_repeated_bookmarks_preserve_text_and_disable_only_ambiguous_links(self):
+        source = self.root / 'repeated-bookmarks.fb2'
+        output = self.root / 'repeated-bookmarks.epub'
+        paragraphs = ('<p id="reused">Первый абзац.</p><p id="reused">Второй абзац.</p>'
+                      '<p><a l:href="#reused">Неоднозначная цель</a> и '
+                      '<a l:href="#one">Первая глава</a>.</p>')
+        source.write_text(FB2.replace('{image}', base64.b64encode(PNG).decode()).replace(
+            '<p>Конец.</p>', paragraphs), 'utf-8')
+        before = digest(source)
+        report = c.convert_book(source, output)
+        with zipfile.ZipFile(output) as archive:
+            body = c.xml(archive.read('OEBPS/body-1.xhtml'))
+            section = next(node for node in body.iter() if node.get('id') == 'two')
+            self.assertEqual([c.plain(node) for node in c.children(section, 'p')][:2],
+                             ['Первый абзац.', 'Второй абзац.'])
+            self.assertEqual(sum(node.get('id') == 'reused' for node in body.iter()), 1)
+            ambiguous, = (node for node in section.iter() if node.get('data-homelib-source-href') == '#reused')
+            self.assertEqual(c.plain(ambiguous), 'Неоднозначная цель')
+            self.assertIsNone(ambiguous.get('href'))
+            surviving, = section.iter('{' + c.XH + '}a')
+            self.assertEqual(surviving.get('href'), 'body-1.xhtml#one')
+        self.assertTrue(any(note.startswith('В исходной FB2 несколько целей у ссылок')
+                            for note in c.damaged_content_warnings(report['warnings'])))
+        self.assertEqual(digest(source), before)
+
+    def test_fb2_keeps_plain_text_wrappers_inside_paragraphs(self):
+        source = self.root / 'wrapped-text.fb2'
+        output = self.root / 'wrapped-text.epub'
+        paragraph = ('<p id="wrapped">До <text>первой вставки</text> и '
+                     '<strong>выделения</strong> <text>вторая вставка</text>.</p>')
+        sample = FB2.replace('{image}', base64.b64encode(PNG).decode()).replace('<p>Конец.</p>', paragraph)
+        source.write_text(sample, 'utf-8')
+        before = digest(source)
+        c.convert_book(source, output)
+        with zipfile.ZipFile(output) as archive:
+            body = c.xml(archive.read('OEBPS/body-1.xhtml'))
+            exported = next(node for node in body.iter() if node.get('id') == 'wrapped')
+            self.assertEqual(''.join(exported.itertext()), 'До первой вставки и выделения вторая вставка.')
+            strong, = exported
+            self.assertEqual(c.tag(strong), 'strong')
+            self.assertEqual(strong.tail, ' вторая вставка.')
+        self.assertEqual(digest(source), before)
+        source.write_text(sample.replace('<text>', '<text class="unknown">', 1), 'utf-8')
+        with self.assertRaisesRegex(c.ConversionError, 'Неизвестный элемент FB2: text'):
+            c.convert_book(source, self.root / 'unsupported-wrapper.epub')
+
+        source.write_text(sample.replace('<strong>выделения</strong>', '<выделено>выделения</выделено>'), 'utf-8')
+        emphasized_output = self.root / 'legacy-emphasis.epub'
+        c.convert_book(source, emphasized_output)
+        with zipfile.ZipFile(emphasized_output) as archive:
+            body = c.xml(archive.read('OEBPS/body-1.xhtml'))
+            exported = next(node for node in body.iter() if node.get('id') == 'wrapped')
+            emphasized, = exported.iter('{' + c.XH + '}em')
+            self.assertEqual(c.plain(emphasized), 'выделения')
+
     def test_split_fb2_chapter_survives_conversion_as_one_heading(self):
         source = self.root / 'split.fb2'
         output = self.root / 'split.epub'
@@ -328,8 +383,14 @@ class ConversionTests(unittest.TestCase):
         with zipfile.ZipFile(source) as archive:
             entries = {name: archive.read(name) for name in archive.namelist()}
         entries['OPS/package.opf'] = entries['OPS/package.opf'].replace(
-            b'</manifest>', b'<item id="gone" href="absent.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            b'</manifest>', b'<item id="gone" href="absent.xhtml" media-type="application/xhtml+xml"/>'
+            b'<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/></manifest>'
         ).replace(b'<itemref idref="n"/>', b'<itemref idref="gone"/><itemref idref="n"/>')
+        entries['OPS/nav.xhtml'] = (
+            f'<html xmlns="{c.XH}" xmlns:epub="{c.EP}"><head><title>Contents</title></head>'
+            '<body><nav epub:type="toc"><ol><li><a href="chapter.xhtml">First chapter</a></li>'
+            '<li><a href="absent.xhtml">Missing chapter</a></li>'
+            '<li><a href="notes.xhtml">Last chapter</a></li></ol></nav></body></html>').encode()
         with zipfile.ZipFile(source, 'w') as archive:
             for name, data in entries.items():
                 archive.writestr(name, data)
@@ -354,6 +415,20 @@ class ConversionTests(unittest.TestCase):
         with zipfile.ZipFile(target) as archive:
             self.assertEqual({name: archive.read(name) for name in entries}, entries)
             self.assertEqual(c.plain(c.first(c.xhtml(archive.read('OPS/absent.xhtml')), 'body')), marker)
+        for profile in ('epub2', 'epub3', 'md'):
+            with self.subTest(profile=profile):
+                suffix = '.md' if profile == 'md' else '.epub'
+                advanced = self.root / (profile + suffix)
+                with self.assertRaises(c.ConversionError):
+                    c.convert_book(source, advanced, output_profile=profile)
+                self.assertFalse(advanced.exists())
+                result = c.convert_book(source, advanced, output_profile=profile, allow_partial_epub=True)
+                self.assertTrue(any('OPS/absent.xhtml' in value for value in c.source_damage_warnings(result['warnings'])))
+                if profile == 'md':
+                    self.assertIn('отсутствует раздел', advanced.read_text('utf-8'))
+                else:
+                    with zipfile.ZipFile(advanced) as archive:
+                        self.assertIn('отсутствует раздел', archive.read('OPS/absent.xhtml').decode('utf-8'))
         self.assertEqual(digest(source), before)
 
         gone = self.root / 'nothing-to-read.epub'
@@ -538,6 +613,160 @@ class ConversionTests(unittest.TestCase):
             self.assertLess(text.index(paragraphs[10]), text.index('Конец раздела EPUB'))
             self.assertLess(text.index('Конец раздела EPUB'), text.index('отсутствует раздел «OPS/notes.xhtml»'))
         self.assertEqual(digest(source), original)
+
+    def test_truncated_epub_without_container_uses_the_only_verified_package(self):
+        source = self.generic(first='<p>Текст первой главы.</p>', second='<p>Текст второй главы.</p>')
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        for ambiguous in (False, True):
+            with self.subTest(ambiguous=ambiguous):
+                with zipfile.ZipFile(source, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                    archive.writestr('mimetype', entries['mimetype'], compress_type=zipfile.ZIP_STORED)
+                    for name in ('OPS/package.opf', 'OPS/notes.xhtml', 'OPS/chapter.xhtml', 'OPS/image.png', 'OPS/book.css'):
+                        archive.writestr(name, entries[name])
+                    if ambiguous:
+                        archive.writestr('OPS/another.opf', entries['OPS/package.opf'])
+                with zipfile.ZipFile(source) as archive:
+                    directory_offset = archive.start_dir
+                source.write_bytes(source.read_bytes()[:directory_offset])
+                original = digest(source)
+                output = self.root / f'container-{ambiguous}.fb2'
+                if ambiguous:
+                    with self.assertRaisesRegex(c.ConversionError, 'нельзя однозначно определить основной пакет'):
+                        c.convert_book(source, output, allow_partial_epub=True)
+                    self.assertFalse(output.exists())
+                else:
+                    with self.assertRaisesRegex(c.ConversionError, 'нужно подтверждение'):
+                        c.convert_book(source, output)
+                    self.assertFalse(output.exists())
+                    report = c.convert_book(source, output, allow_partial_epub=True)
+                    self.assertTrue(any('Описание контейнера восстановлено' in warning for warning in report['warnings']))
+                    self.validate_fb2(output)
+                    text = c.plain(c.first(c.xml(output.read_bytes()), 'body'))
+                    self.assertLess(text.index('Текст первой главы.'), text.index('Текст второй главы.'))
+                self.assertEqual(digest(source), original)
+
+    def test_epub_recovers_shifted_records_only_after_checking_their_original_crc(self):
+        source = self.generic(first='<p>Текст первой главы.</p>\r\n'
+                                    '<p><img src="image.png" alt="Рисунок"/></p>\r\n',
+                              second='<p>Текст второй главы.</p>')
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        package = 'OPS/package.opf'
+        entries[package] = entries[package].replace(b'<manifest>', b'\r\n<manifest>')
+        with zipfile.ZipFile(source, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=0) as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data, compress_type=zipfile.ZIP_STORED if name == 'mimetype' else None)
+        raw = source.read_bytes()
+        removals = []
+        with zipfile.ZipFile(source) as archive:
+            for name, token in ((package,b'\r\n'), ('OPS/chapter.xhtml',b'\r\n'), ('OPS/image.png',b'\x89PNG')):
+                entry = archive.getinfo(name)
+                name_length, extra_length = struct.unpack_from('<HH',raw,entry.header_offset+26)
+                start = entry.header_offset + 30 + name_length + extra_length
+                packed = raw[start:start+entry.compress_size]
+                removals.extend(start+match.start() for match in c.re.finditer(c.re.escape(token),packed))
+        self.assertEqual(len(removals),4)
+        for at in sorted(removals,reverse=True):
+            raw = raw[:at] + raw[at+1:]
+        source.write_bytes(raw)
+        original = digest(source)
+        output = self.root/'shifted.fb2'
+        with self.assertRaisesRegex(c.ConversionError,'нужно подтверждение'):
+            c.convert_book(source,output)
+        self.assertFalse(output.exists())
+        report = c.convert_book(source,output,allow_partial_epub=True)
+        self.assertEqual(digest(source),original)
+        self.assertTrue(any('подтверждено файлов: 6 из 7' in warning and
+                            'переводов строк: 2' in warning for warning in report['warnings']))
+        self.assertTrue(any('Рисунок' in warning or 'image.png' in warning for warning in report['warnings']))
+        book = c.xml(output.read_bytes())
+        self.assertFalse(c.children(book,'binary'))
+        text = c.plain(c.first(book,'body'))
+        self.assertLess(text.index('Текст первой главы.'),text.index('Текст второй главы.'))
+        self.assertIn('Рисунок',text)
+
+    def test_epub_in_a_containing_folder_reopens_without_changing_its_images(self):
+        source = self.generic(first='<p>Текст книги <img src="image.png"/> после рисунка.</p>')
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist() if name != 'mimetype'}
+        with zipfile.ZipFile(source,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+            for name,data in entries.items():
+                archive.writestr('folder/book/'+name,data)
+            archive.writestr('unrelated.txt',b'Ignore unrelated files')
+        original = digest(source)
+        readable = self.root/'readable.epub'
+        report = c.convert_book(source,readable,reading=True)
+        self.assertIn('Восстановлен контейнер EPUB, упакованный вместе с внешней папкой.',report['warnings'])
+        with zipfile.ZipFile(readable) as archive:
+            self.assertEqual(archive.getinfo('mimetype').compress_type,zipfile.ZIP_STORED)
+            self.assertEqual(archive.read('mimetype'),b'application/epub+zip')
+            self.assertEqual(archive.read('OPS/image.png'),PNG)
+            self.assertNotIn('unrelated.txt',archive.namelist())
+        output = self.root/'wrapped.fb2'
+        c.convert_book(source,output)
+        self.assertIn('после рисунка.',c.plain(c.first(c.xml(output.read_bytes()),'body')))
+        self.assertEqual(digest(source),original)
+        with zipfile.ZipFile(source,'a') as archive:
+            archive.writestr('other/META-INF/container.xml',entries['META-INF/container.xml'])
+        with self.assertRaises(c.ConversionError):
+            c.convert_book(source,self.root/'ambiguous.fb2')
+
+    def test_epub_keeps_rows_and_cells_when_a_spine_file_continues_a_table(self):
+        source = self.generic(first='<p>Текст перед таблицей.</p>'
+                                    '<td>Продолжение ячейки</td><tr><th id="subheading">Заголовок</th>'
+                                    '<td>Сохранённая ячейка</td></tr>Текст после таблицы.'
+                                    '<p><a href="#subheading">Ссылка на заголовок</a></p>',
+                              second='<p>Следующая глава.</p>')
+        output = self.root/'continued-table.fb2'
+        report = c.convert_book(source,output)
+        book = c.xml(output.read_bytes())
+        self.assertIn('Продолжения таблиц EPUB восстановлены по сохранившимся строкам и ячейкам.',
+                      report['warnings'])
+        table, = book.iter('{' + c.FB + '}table')
+        self.assertEqual([[c.plain(cell) for cell in row] for row in table],
+                         [['Продолжение ячейки'], ['Заголовок', 'Сохранённая ячейка']])
+        target = table[1][0].get('id')
+        link, = book.iter('{' + c.FB + '}a')
+        self.assertTrue(target)
+        self.assertEqual(link.get('{' + c.XL + '}href'), '#' + target)
+        text = c.plain(c.first(book,'body'))
+        self.assertLess(text.index('Текст перед таблицей.'), text.index('Продолжение ячейки'))
+        self.assertLess(text.index('Сохранённая ячейка'), text.index('Текст после таблицы.'))
+
+    def test_truncated_epub_without_mimetype_requires_its_verified_container_and_package(self):
+        source = self.generic(first='<p>Текст первого раздела.</p>', second='<p>Текст второго раздела.</p>')
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist() if name != 'mimetype'}
+        for missing in ('', 'META-INF/container.xml', 'OPS/package.opf'):
+            with self.subTest(missing=missing):
+                with zipfile.ZipFile(source, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                    archive.mkdir('META-INF')
+                    for name, data in entries.items():
+                        if name != missing:
+                            archive.writestr(name, data)
+                with zipfile.ZipFile(source) as archive:
+                    directory_offset = archive.start_dir
+                source.write_bytes(source.read_bytes()[:directory_offset])
+                original = digest(source)
+                output = self.root / 'recovered-mimetype.epub'
+                with self.assertRaisesRegex(c.ConversionError, 'нужно подтверждение'):
+                    c.convert_book(source, output)
+                self.assertFalse(output.exists())
+                if missing:
+                    with self.assertRaisesRegex(c.ConversionError, 'Не удалось подтвердить формат'):
+                        c.convert_book(source, output, allow_partial_epub=True)
+                    self.assertFalse(output.exists())
+                else:
+                    report = c.convert_book(source, output, allow_partial_epub=True)
+                    self.assertTrue(any('Тип книги подтверждён' in warning for warning in report['warnings']))
+                    with zipfile.ZipFile(output) as archive:
+                        self.assertEqual(archive.infolist()[0].filename, 'mimetype')
+                        self.assertEqual(archive.read('mimetype'), b'application/epub+zip')
+                        opf = c.xml(archive.read('OPS/package.opf'))
+                        self.assertEqual([item.get('idref') for item in c.first(opf, 'spine')], ['c', 'n'])
+                    output.unlink()
+                self.assertEqual(digest(source), original)
 
     def test_epub_with_truncated_metadata_preserves_spine_and_navigation(self):
         source = self.root / 'metadata-tail.epub'
@@ -848,7 +1077,8 @@ class ConversionTests(unittest.TestCase):
             <p><a l:href="#end">Вторая глава</a></p>{paragraphs}</section>
             <section id="end"><title><p>Вторая глава</p></title><p><a l:href="#start">В начало</a></p>{paragraphs}</section>
             </body></FictionBook>''', encoding='utf-8')
-        with mock.patch.object(c, 'MAX_FILE', source.stat().st_size - 1):
+        # A book can need EPUB body splitting before the input reaches the member limit.
+        with mock.patch.object(c, 'MAX_FILE', source.stat().st_size * 3 // 2):
             c.fb2_to_epub(source, epub, set(), maximum=c.MAX_TOTAL)
         with zipfile.ZipFile(epub) as archive:
             first = c.xml(archive.read('OEBPS/body-1.xhtml'))
@@ -892,6 +1122,39 @@ class ConversionTests(unittest.TestCase):
                           progress=lambda stage, completed, total: progress.append((stage, completed, total)))
         self.assertIn(('reading-fb2-source', 4 * 1024 * 1024, source.stat().st_size), progress)
         self.assertTrue(any(stage == 'preparing-fb2-images' and total > 0 for stage, _, total in progress))
+
+        # The public converter also spools FB2 at half the ordinary size limit.
+        progress.clear()
+        with mock.patch.object(c, 'MAX_FILE', source.stat().st_size + 1):
+            c.convert_book(source, self.root / 'ordinary-progress.epub',
+                           progress=lambda *value: progress.append(value))
+        self.assertIn(('reading-fb2-source', 4 * 1024 * 1024, source.stat().st_size), progress)
+
+    def test_large_fb2_keeps_available_images_and_marks_missing_ones(self):
+        source = self.root / 'incomplete.fb2'
+        raw = self.source.read_text('utf-8')
+        raw = raw.replace('<coverpage><image l:href="#cover"/>', '<coverpage><image l:href="#missing-cover"/>')
+        raw = raw.replace('<p><image l:href="#cover"/></p>', '<p>До <image l:href="#absent" alt="Рисунок"/> после.</p>'
+                          '<p><image l:href="#cover"/></p>')
+        source.write_text(raw + ' ' * (256 * 1024), encoding='utf-8')
+        before = digest(source)
+        refused = self.root / 'strict.epub'
+        with mock.patch.object(c, 'MAX_FILE', source.stat().st_size - 1):
+            with self.assertRaisesRegex(c.ConversionError, 'отсутствуют изображения'):
+                c.convert_book(source, refused)
+            self.assertFalse(refused.exists())
+            for name, options in [('reading', {'reading': True}), ('export', {'skip_damaged_fb2_image': True})]:
+                with self.subTest(mode=name):
+                    output = self.root / (name + '.epub')
+                    result = c.convert_book(source, output, **options)
+                    self.assertTrue(any('missing-cover' in notice and 'absent' in notice
+                                        for notice in c.damaged_content_warnings(result['warnings'])))
+                    with zipfile.ZipFile(output) as archive:
+                        body = c.xml(archive.read('OEBPS/body-1.xhtml'))
+                        self.assertIn('До [Изображение отсутствует] Рисунок после.', c.plain(body))
+                        self.assertEqual(len([node for node in body.iter() if c.tag(node) == 'img']), 1)
+                        self.assertNotIn('OEBPS/cover.xhtml', archive.namelist())
+        self.assertEqual(digest(source), before)
 
     def test_ibooks_html_keeps_ordinary_chapters_but_refuses_widgets(self):
         epub = self.generic(first='<p>Первый абзац<p>Второй абзац', notes_in_spine=False)
@@ -1438,6 +1701,35 @@ class ConversionTests(unittest.TestCase):
                 z.writestr('OPS/'+name, f'<html xmlns="{c.XH}" xmlns:epub="{c.EP}"><head><title>Тест</title>{head}</head><body>{content}</body></html>')
             z.writestr('OPS/image.png',PNG); z.writestr('OPS/book.css',css)
         return path
+    def test_epub_recovers_mixed_metadata_punctuation_with_permission(self):
+        source = self.generic(extra_metadata='<dc:description>Авторы: O’Neil</dc:description>')
+        package_name = 'OPS/package.opf'
+        with zipfile.ZipFile(source) as archive:
+            contents = {name: archive.read(name) for name in archive.namelist()}
+        contents[package_name] = contents[package_name].replace('’'.encode(), b'\x92')
+        with zipfile.ZipFile(source, 'w') as archive:
+            for name, data in contents.items():
+                archive.writestr(name, data)
+        before = digest(source)
+        output = self.root / 'repaired-metadata.fb2'
+        with self.assertRaisesRegex(c.ConversionError, 'XML'):
+            c.convert_book(source, output)
+        self.assertFalse(output.exists())
+        report = c.convert_book(source, output, allow_partial_epub=True)
+        self.assertIn(c.EPUB_METADATA_ENCODING_REPAIR, c.damaged_content_warnings(report['warnings']))
+        book = c.xml(output.read_bytes())
+        self.assertIn('Авторы: O’Neil', c.plain(c.first(book, 'description')))
+        self.assertIn('Обычный жирный текст', c.plain(c.first(book, 'body')))
+        self.assertEqual(digest(source), before)
+        # A bad byte in a resource path is ambiguous and must not be rewritten.
+        contents[package_name] = contents[package_name].replace(b'href="chapter.xhtml"', b'href="chapter\x92.xhtml"')
+        bad_source = self.root / 'bad-resource-path.epub'
+        with zipfile.ZipFile(bad_source, 'w') as archive:
+            for name, data in contents.items():
+                archive.writestr(name, data)
+        with self.assertRaisesRegex(c.ConversionError, 'XML'):
+            c.convert_book(bad_source, self.root / 'bad-resource-path.fb2', allow_partial_epub=True)
+
     def test_epub_repairs_empty_namespace_prefix_in_package_and_chapters(self):
         literal = f'xmlns:="{c.XH}"'
         source = self.generic(first=(
@@ -2365,6 +2657,94 @@ class ConversionTests(unittest.TestCase):
         self.assertIn('Before [Изображение 1 недоступно.] Portrait after.', body)
         self.assertIn('Изображение 1 недоступно. Portrait', c.damaged_content_warnings(report['warnings']))
 
+    def test_png_end_recovery_keeps_the_original_pixels_and_media_type(self):
+        short = PNG[:-1]
+        source = self.root / 'short-png.fb2'
+        source.write_text(FB2.replace('{image}', base64.b64encode(short).decode()), encoding='utf-8')
+        output = self.root / 'short-png.epub'
+        report = c.convert_book(source, output)
+        self.assertTrue(any(note.startswith('Восстановлен завершающий блок PNG') for note in report['warnings']))
+        with zipfile.ZipFile(output) as archive:
+            images = [path for path in archive.namelist() if path.endswith('.png')]
+            self.assertTrue(images)
+            self.assertTrue(all(archive.read(path) == PNG for path in images))
+            payload = {name: archive.read(name) for name in archive.namelist()}
+        damaged_epub = self.root / 'damaged-png.epub'
+        with zipfile.ZipFile(damaged_epub, 'w') as archive:
+            for name, data in payload.items():
+                archive.writestr(name, short if name in images else data)
+        restored = self.root / 'complete-png.fb2'
+        c.convert_book(damaged_epub, restored, allow_partial_epub=True)
+        picture = c.first(c.xml(restored.read_bytes()), 'binary')
+        self.assertEqual(picture.get('content-type'), 'image/png')
+        self.assertEqual(base64.b64decode(c.plain(picture)), PNG)
+
+        pixel_chunk = short.index(b'IDAT') + 4
+        damaged = short[:pixel_chunk] + bytes([short[pixel_chunk] ^ 1]) + short[pixel_chunk + 1:]
+        self.assertIs(c.recover_png(damaged, set()), damaged)
+        with self.assertRaises(c.UnreadableImage):
+            c.check_embedded_raster(damaged)
+
+    def test_png_can_remove_bad_private_chunks_without_changing_image_data(self):
+        intact = png_chunk(b'skAf', b'valid private metadata')
+        damaged = png_chunk(b'skRf', b'broken private metadata')[:-4] + b'\0' * 4
+        image = PNG[:-12] + intact + damaged + PNG[-12:]
+        source = self.root / 'private-png.fb2'
+        source.write_text(FB2.replace('{image}', base64.b64encode(image).decode()), 'utf-8')
+        output = self.root / 'private-png.epub'
+        report = c.convert_book(source, output)
+        self.assertTrue(any(note.startswith('Удалены повреждённые частные метаданные PNG')
+                            for note in report['warnings']))
+        with zipfile.ZipFile(output) as archive:
+            names = [name for name in archive.namelist() if name.endswith('.png')]
+            self.assertTrue(names)
+            self.assertTrue(all(archive.read(name) == PNG[:-12] + intact + PNG[-12:] for name in names))
+
+        broken_standard = png_chunk(b'gAMA', b'\0\0\xb1\x8f')[:-4] + b'\0' * 4
+        with self.assertRaises(c.UnreadableImage):
+            c.check_embedded_raster(PNG[:33] + broken_standard + PNG[33:], set())
+
+    def test_fb2_repairs_only_terminal_base64_padding(self):
+        complete = base64.b64encode(PNG).decode('ascii')
+        self.assertTrue(complete.endswith('='))
+        for index, representation in enumerate((complete+'=', complete.rstrip('='), complete[:12]+'='+complete[12:])):
+            with self.subTest(index=index):
+                source = self.root / f'base64-{index}.fb2'
+                source.write_text(FB2.replace('{image}',representation), 'utf-8')
+                output = self.root / f'base64-{index}.epub'
+                if index == 2:
+                    with self.assertRaisesRegex(c.ConversionError, 'Повреждено изображение FB2'):
+                        c.convert_book(source,output)
+                    self.assertFalse(output.exists())
+                    continue
+                report = c.convert_book(source,output)
+                self.assertIn('Исправлено число завершающих знаков в Base64 изображений FB2.',report['warnings'])
+                with zipfile.ZipFile(output) as archive:
+                    images = [archive.read(name) for name in archive.namelist() if name.endswith('.png')]
+                    self.assertEqual(images,[PNG,PNG])
+
+    def test_fb2_marks_unreadable_pngs_instead_of_copying_empty_images(self):
+        broken = base64.b64encode(PNG[:8]).decode('ascii')
+        complete = base64.b64encode(PNG).decode('ascii')
+        source = self.root / 'empty-png.fb2'
+        source.write_text(FB2.replace('>{image}</binary><binary id="unused"',
+                                      f'>{broken}</binary><binary id="unused"', 1)
+                          .replace('{image}', complete), encoding='utf-8')
+        output = self.root / 'empty-png.epub'
+        original = digest(source)
+        report = c.convert_book(source, output)
+        warnings = c.damaged_content_warnings(report['warnings'])
+        self.assertIn('Повреждённая обложка FB2 пропущена.', warnings)
+        self.assertTrue(any('PNG' in warning and 'cover' in warning for warning in warnings))
+        with zipfile.ZipFile(output) as archive:
+            images = [archive.read(name) for name in archive.namelist() if name.endswith('.png')]
+            self.assertEqual(images, [PNG])
+            self.assertNotIn('OEBPS/cover.xhtml', archive.namelist())
+            xhtml = c.xml(archive.read('OEBPS/body-1.xhtml'))
+            self.assertIn('[Повреждённое изображение PNG пропущено]', c.plain(xhtml))
+            self.assertIn('Конец.', c.plain(xhtml))
+        self.assertEqual(digest(source), original)
+
     def test_epub_empty_or_malformed_image_addresses_identify_the_chapter(self):
         source = self.generic('<p>Before <img src=""/> between <img src="http://[not-an-address/p.png"/>'
                               ' after <img src="image.png"/> end.</p>')
@@ -2665,7 +3045,7 @@ class ConversionTests(unittest.TestCase):
                    + png_chunk(b'IDAT', zlib.compress(b'\0\x44\x55\x66\xff')) + png_chunk(b'IEND', b''))
         base64_text = base64.b64encode(picture).decode('ascii').replace('=', '%3D')
         wrapped = base64_text[:24] + '&#10;' + base64_text[24:]
-        source = self.generic(f'<p>First<img src="DATA:image/png;BASE64,{wrapped}" alt="One"/></p>',
+        source = self.generic(f'<p>First<img src="DATA:image/.png;BASE64,{wrapped}" alt="One"/></p>',
                               f'<p>Second<img src="data:image/png,{quote_from_bytes(picture, safe="")}" alt="Two"/></p>'
                               '<p>Third<img src="data:image/png;base64,invalid-characters"/>End.</p>')
         original = digest(source)
@@ -3254,6 +3634,41 @@ class ConversionTests(unittest.TestCase):
                 self.assertEqual(binary.get('content-type'), 'image/png')
                 self.assertEqual(base64.b64decode(c.plain(binary)), PNG)
 
+    def test_epub_restores_only_the_missing_opening_cover_reference(self):
+        source = self.generic(first='<p>Глава книги.</p>', notes_in_spine=False)
+        with zipfile.ZipFile(source) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        opf_name = 'OPS/package.opf'
+        opf = c.xml(entries[opf_name])
+        spine = c.first(opf, 'spine')
+        cover = c.element(c.OP, 'itemref', idref='legacy_Cover')
+        spine.insert(0, cover)
+        spine.insert(0, c.element(c.OP, 'itemref', idref='published-cover', linear='no'))
+        c.first(opf, 'manifest').append(c.element(c.OP, 'item', id='published-cover',
+            href='cover.xhtml', **{'media-type': 'application/xhtml+xml'}))
+        guide = c.element(c.OP, 'guide')
+        guide.append(c.element(c.OP, 'reference', type='cover', href='cover.xhtml'))
+        opf.append(guide)
+        entries['OPS/cover.xhtml'] = b'<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Cover caption.</p></body></html>'
+        for missing_id in ('legacy_Cover', 'legacy_preface'):
+            with self.subTest(missing_id=missing_id):
+                cover.set('idref', missing_id)
+                entries[opf_name] = c.serialized(opf)
+                with zipfile.ZipFile(source, 'w') as archive:
+                    for name, data in entries.items():
+                        archive.writestr(name, data)
+                before = digest(source)
+                output = self.root / (missing_id + '.fb2')
+                if missing_id == 'legacy_Cover':
+                    report = c.convert_book(source, output, allow_partial_epub=True)
+                    body = c.first(c.xml(output.read_bytes()), 'body')
+                    self.assertLess(c.plain(body).index('Cover caption.'), c.plain(body).index('Глава книги.'))
+                    self.assertTrue(any('Восстановлена ссылка на обложку' in warning for warning in report['warnings']))
+                else:
+                    with self.assertRaisesRegex(c.ConversionError, 'отсутствующую главу'):
+                        c.convert_book(source, output, allow_partial_epub=True)
+                self.assertEqual(digest(source), before)
+
     def test_epub_xhtml_cover_outside_spine_keeps_cover_page_and_original_image(self):
         source = self.generic(first='<h1>Chapter</h1><p><a href="notes.xhtml#caption">Обложка</a></p>',
                               second='<p><img src="image.png" alt="Картинка обложки"/></p>'
@@ -3346,6 +3761,76 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(flattened.count('Remaining document.'), 1)
         self.assertTrue(any('одним идентификатором' in warning for warning in result['warnings']))
         self.assertEqual(digest(source), before)
+
+    def test_epub_distinct_stylesheets_can_share_an_unused_manifest_id(self):
+        for referenced in (False, True):
+            with self.subTest(referenced=referenced):
+                source = self.generic('<p>Chapter text</p>', '<p>End text</p>')
+                with zipfile.ZipFile(source) as archive:
+                    resources = {name: archive.read(name) for name in archive.namelist()}
+                manifest = (b'<item id="styles" href="screen.css" media-type="text/css"/>'
+                            b'<item id="styles" href="print.css" media-type="text/css"/>')
+                package = resources['OPS/package.opf'].replace(b'</manifest>', manifest + b'</manifest>')
+                if referenced:
+                    package = package.replace(b'<spine>', b'<spine toc="styles">')
+                resources['OPS/package.opf'] = package
+                resources['OPS/screen.css'] = b'body { color: black; }'
+                resources['OPS/print.css'] = b'p { margin: 0; }'
+                with zipfile.ZipFile(source, 'w') as archive:
+                    for name, payload in resources.items():
+                        archive.writestr(name, payload)
+                output = self.root / ('styles-' + str(referenced) + '.fb2')
+                if referenced:
+                    with self.assertRaisesRegex(c.ConversionError, 'разные ресурсы'):
+                        c.convert_book(source, output)
+                else:
+                    result = c.convert_book(source, output)
+                    self.validate_fb2(output)
+                    self.assertIn('Chapter text', c.plain(c.first(ET.parse(output).getroot(), 'body')))
+                    self.assertTrue(any('одним идентификатором' in warning for warning in result['warnings']))
+
+    def test_epub_expanded_size_uses_the_streamed_fb2_budget(self):
+        source = self.generic('<p>Before <img src="diagram.png" alt="Diagram"/></p>', '<p>After</p>')
+        with zipfile.ZipFile(source) as archive:
+            resources = {name: archive.read(name) for name in archive.namelist()}
+        manifest = (b'<item id="diagram" href="diagram.png" media-type="image/png"/>'
+                    b'<item id="style" href="large.css" media-type="text/css"/>')
+        resources['OPS/package.opf'] = resources['OPS/package.opf'].replace(b'</manifest>', manifest + b'</manifest>')
+        resources['OPS/diagram.png'] = PNG
+        resources['OPS/large.css'] = b'/*' + b' ' * 48_000 + b'*/'
+        with zipfile.ZipFile(source, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, payload in resources.items():
+                archive.writestr(name, payload)
+        self.assertLess(source.stat().st_size, 16_000)
+        for quality in ('original', 'none'):
+            with self.subTest(quality=quality), mock.patch.object(c, 'MAX_TOTAL', 16_000):
+                output = self.root / (quality + '.fb2')
+                c.convert_book(source, output, allow_partial_epub=True, image_quality=quality)
+                self.validate_fb2(output)
+                book = c.xml(output.read_bytes())
+                images = [base64.b64decode(c.plain(node)) for node in c.children(book, 'binary')]
+                self.assertEqual(PNG in images, quality == 'original')
+                self.assertIn('After', c.plain(c.first(book, 'body')))
+
+    def test_epub_image_and_font_can_share_an_unused_manifest_id(self):
+        source = self.generic('<p>Before <img src="diagram.png" alt="Diagram"/></p>', '<p>After</p>')
+        with zipfile.ZipFile(source) as archive:
+            resources = {name: archive.read(name) for name in archive.namelist()}
+        manifest = (b'<item id="shared" href="diagram.png" media-type="image/png"/>'
+                    b'<item id="shared" href="font.ttf" media-type="application/octet-stream"/>')
+        resources['OPS/package.opf'] = resources['OPS/package.opf'].replace(b'</manifest>', manifest + b'</manifest>')
+        resources['OPS/diagram.png'] = PNG
+        resources['OPS/font.ttf'] = b'dummy font'
+        with zipfile.ZipFile(source, 'w') as archive:
+            for name, payload in resources.items():
+                archive.writestr(name, payload)
+        output = self.root / 'image-and-font.fb2'
+        result = c.convert_book(source, output)
+        self.validate_fb2(output)
+        book = c.xml(output.read_bytes())
+        images = [base64.b64decode(c.plain(node)) for node in c.children(book, 'binary')]
+        self.assertIn(PNG, images)
+        self.assertTrue(any('одним идентификатором' in warning for warning in result['warnings']))
 
     def test_same_catalog_entry_is_coalesced_but_ambiguity_fails(self):
         for ambiguous in [False,True]:

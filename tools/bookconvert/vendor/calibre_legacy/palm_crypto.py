@@ -66,7 +66,7 @@ def decode(data):
             if struct.unpack_from('>I',decoded)[0]==verification:
                 key=decoded[8:24];break
         if key is None:
-            raise ValueError('Для этой книги нужен индивидуальный ключ владельца. Стандартное кодирование не подходит; конвертация без ключа невозможна.')
+            raise ValueError('Эта копия защищена. Попробуйте открыть её в приложении или на устройстве Kindle, для которого она была загружена. Для чтения и конвертации в HomeLibre нужна копия без этой защиты.')
         output[offsets[0]+pointer:offsets[0]+pointer+size]=b'\0'*size
         output[offsets[0]+168:offsets[0]+184]=b'\xff'*4+b'\0'*12
     output[offsets[0]+12:offsets[0]+14]=b'\0\0'

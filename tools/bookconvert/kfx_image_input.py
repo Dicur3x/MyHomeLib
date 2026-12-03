@@ -160,7 +160,7 @@ def remap_srcset(value, resolve):
 
 
 def prepare(api, source, destination, render, check=None, decode_webp=None, decode_gif=None, only_gif=False,
-            maximum_total=None, warnings=None):
+            maximum_total=None, warnings=None, prepare_metadata=None):
     """Convert supported SVG/WebP and a static GIF frame to private PNGs."""
     label = 'GIF' if only_gif else 'KFX'
     opened = api.EpubArchive(source) if maximum_total is None else api.EpubArchive(source, maximum_total)
@@ -188,6 +188,10 @@ def prepare(api, source, destination, render, check=None, decode_webp=None, deco
         resources = {name: item.get('media-type') for item, name in members if name in names}
         ids = {item.get('id') for manifest in manifests.values() for item in manifest}
         updates, added, replacements = {}, {}, {}
+        if prepare_metadata and prepare_metadata(api, api.first(package, 'metadata')):
+            if 'META-INF/signatures.xml' in archive.names:
+                raise api.ConversionError('KFX: подготовка метаданных нарушила бы подпись EPUB.')
+            updates[package_path] = api.serialized(package)
         png_targets, inline_gifs = {}, {}
         added_bytes = 0
 

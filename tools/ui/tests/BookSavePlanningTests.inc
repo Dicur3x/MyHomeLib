@@ -7,7 +7,7 @@ begin
   Options.ZipEachBook:=True; Options.FileNameTemplate:='[%s - ][%n - ]%t';
   Options.NameCollision:=bncReplace;
   Options.FolderTemplate:='%f\[%s]'; Options.ImageQuality:='maximum|auto|except=1,9-10'; Options.Grayscale:=True;
-  Options.SkipDamagedFB2Image:=True;
+  Options.StopOnDamage:=True;
   Options.FillCatalogueMetadata:=True;
   ComponentID:='BookConverter'; SourceFile:=ParamStr(3);
   if SourceFile.StartsWith('--target=') then
@@ -116,7 +116,7 @@ begin
     Driver.Probe.Initial.FileNameTemplate:='[%s - ][%n - ]%t';
     Driver.Probe.Initial.FolderTemplate:='%f\[%s]';
     Driver.Probe.Initial.ImageQuality:='maximum|auto|except=1,9-10'; Driver.Probe.Initial.Grayscale:=True;
-    Driver.Probe.Initial.SkipDamagedFB2Image:=True;
+    Driver.Probe.Initial.StopOnDamage:=True;
     Driver.Probe.VerifyInitial:=True; Driver.Probe.Deadline:=GetTickCount64+20000;
     Driver.Timer:=TTimer.Create(nil); Driver.Timer.Interval:=50; Driver.Timer.OnTimer:=Driver.Tick;
     Host.OpenInitialFile(Source); Host.Show; Started:=GetTickCount64;
@@ -183,7 +183,7 @@ begin
   Require(Plan.Options.KeepFB2EPUB and Plan.Options.ZipEachBook and (Plan.Options.NameCollision=bncReplace) and
     (Plan.Options.Mode=emEpub) and (Plan.Options.FolderTemplate='%f\[%s]') and
     (Plan.Options.ImageQuality='maximum|auto|except=1,9-10') and Plan.Options.Grayscale and
-    Plan.Options.SkipDamagedFB2Image and Plan.Options.FillCatalogueMetadata,
+    Plan.Options.StopOnDamage and Plan.Options.FillCatalogueMetadata,
     'Save restart lost source policy, ZIP, folders, image or metadata controls');
   Require(not TakeBookSaveContinuation(Name,Plan),'Save restart can be consumed twice');
   ClearBookSaveContinuation(Name,'wrong-token');
@@ -398,6 +398,8 @@ var Probe: TUnifiedSendProbe; Book: TBookRecord; Options: TBookSendOptions;
         var Formats:=Dialog.FindComponent('SendFormat') as TComboBox;
         Formats.ItemIndex:=0; Formats.OnChange(Formats);
         Require(not Control.Visible,'Metadata control shown for a source copy');
+        var Recovery:=Dialog.FindComponent('SaveRestoreDamaged') as TCheckBox;
+        Require(Assigned(Recovery) and Recovery.Visible and Recovery.Checked,'Recovery must default to on');
         var More:=Dialog.FindComponent('SaveMoreFormats') as TCheckBox;
         More.Checked:=True;
         for var Caption in TArray<string>.Create('Преобразовать в FB2','Преобразовать в FB2 в ZIP',
@@ -413,6 +415,7 @@ var Probe: TUnifiedSendProbe; Book: TBookRecord; Options: TBookSendOptions;
           Formats.OnChange(Formats);
           Require(Control.Visible=(HasCatalogue and not Caption.Contains('в TXT ')),
             'Metadata control visibility for '+Caption);
+          Require(Recovery.Visible and Recovery.Checked,'Recovery setting is unavailable for '+Caption);
         end;
         Formats.ItemIndex:=Formats.Items.IndexOf('Преобразовать в EPUB');
         Require(Formats.ItemIndex>=0,'EPUB conversion is unavailable');
@@ -443,6 +446,22 @@ begin
   SourceHash:=UpdateSHA256(Source);
   Book:=FileBook(Source); Book.Title:='Title in the catalogue'; Book.Lang:='ru';
   TAuthorsHelper.Add(Book.Authors,CatalogueAuthor,'','');
+  TAuthorsHelper.Add(Book.Authors,'Second author in the catalogue','','');
+  Book.Annotation:='Annotation in the catalogue';
+  Book.KeyWords:='First keyword; second keyword';
+  Book.Translators:='First translator; Second translator';
+  Book.Publisher:='Publisher in the catalogue';
+  Book.City:='City in the catalogue';
+  Book.PubYear:=2024; Book.ISBN:='9781234567897';
+  Book.Series:='Book series in the catalogue'; Book.SeriesID:=1; Book.SeqNumber:=7;
+  TSeriesHelper.Add(Book.PublisherSeries,2,'Publisher series in the catalogue',9,True);
+  var ReaderBook:=Book;
+  ReaderBook.Annotation:=StringOfChar('Б',70000);
+  ReaderBook.ExportCatalogueMetadata:=BookSaveCatalogueData(ReaderBook);
+  var ReaderRequest:=CreateReaderSession(Settings.DataDir,ReaderBook,'metadata-fixture',
+    ResolveReaderSettingsFile(Settings.DataDir));
+  Require(ReaderRequest.Book.ExportCatalogueMetadata=ReaderBook.ExportCatalogueMetadata,
+    'Isolated reader session lost catalogue metadata or its long annotation');
   Probe:=TUnifiedSendProbe.Create; SavedLayout:=Settings.SaveAsLayout; Settings.SaveAsLayout:=0;
   try
     Probe.Timer:=TTimer.Create(nil); Probe.Timer.Enabled:=False;
@@ -464,9 +483,109 @@ begin
         Require((PackageText.Contains('>'+CatalogueAuthor+'<')=Checked) and
           (PackageText.Contains('<dc:language>ru</dc:language>')=Checked),
           'Exported author or language did not respect the metadata checkbox');
+        for var Value in TArray<string>.Create('Second author in the catalogue',
+          'Annotation in the catalogue','First keyword; second keyword','First translator',
+          'Second translator','Publisher in the catalogue','City in the catalogue',
+          '>2024<','9781234567897','Book series in the catalogue','Publisher series in the catalogue') do
+          Require(PackageText.Contains(Value)=Checked,'Exported field ignored the checkbox: '+Value);
+        Require(PackageText.Contains('>sf<'),'Original genre was lost');
       finally Zip.Free; end;
     end;
     Require(UpdateSHA256(Source)=SourceHash,'Export modified the source book');
+    Source:=Settings.AppPath+'truncated-cover.fb2';
+    TFile.WriteAllText(Source,'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '+
+      'xmlns:l="http://www.w3.org/1999/xlink"><description><title-info><genre>sf</genre>'+
+      '<author><nickname>Fixture</nickname></author><book-title>Recovery</book-title>'+
+      '<coverpage><image l:href="#cover"/></coverpage><lang>ru</lang></title-info></description>'+
+      '<body><section><p>Text remains available.</p></section></body>'+
+      '<binary id="cover" content-type="image/jpeg">AA',TEncoding.UTF8);
+    SourceHash:=UpdateSHA256(Source);
+    Book:=FileBook(Source);
+    Options:=Default(TBookSendOptions); Options.KeepSourceFormat:=True;
+    Options.ImageQuality:='original'; Options.FileNameTemplate:='%t';
+    Probe.Messages:=TStringList.Create;
+    Probe.SavedModal:=Application.OnModalBegin; Application.OnModalBegin:=Probe.ModalBegin;
+    try
+    for var Pass:=0 to 3 do
+    begin
+      Options.Folder:=Settings.AppPath+'source-recovery-'+IntToStr(Pass);
+      ForceDirectories(Options.Folder);
+      Options.StopOnDamage:=Pass=0;
+      if Pass=3 then Options.Mode:=emFB2Zip;
+      if Pass=1 then Probe.PartialDecision:=mrCancel else Probe.PartialDecision:=mrOk;
+      Probe.PartialNotices:=nil;
+      Probe.Deadline:=GetTickCount64+15000; Probe.Timer.Enabled:=True;
+      try Results:=SaveFileBook(Book,Options,Required);
+      finally Probe.Timer.Enabled:=False; end;
+      Require((Required='') and (Length(Results)=1),'Could not save an original FB2: '+Required);
+      if Pass<2 then
+      begin
+        Require((Results[0].State<>besSucceeded) and (Length(TDirectory.GetFiles(Options.Folder))=0),
+          'Disabled or declined recovery published a book');
+        Require(Length(Probe.PartialNotices)=Pass,'Unexpected recovery confirmation');
+      end
+      else
+      begin
+        Require(Results[0].State=besSucceeded,Results[0].ErrorText);
+        var Restored: string;
+        if Pass=3 then
+        begin
+          Zip:=TZipFile.Create;
+          try
+            Zip.Open(Results[0].OutputFile,zmRead);
+            Require((Zip.FileCount=1) and Zip.FileNames[0].EndsWith('.fb2'),'Recovered copy is not packaged as FB2');
+            Zip.Read(0,Data);
+            Restored:=TEncoding.UTF8.GetString(Data);
+          finally Zip.Free; end;
+        end
+        else Restored:=TFile.ReadAllText(Results[0].OutputFile,TEncoding.UTF8);
+        Require((Length(Probe.PartialNotices)=1) and Restored.Contains('Text remains available.') and
+          Restored.Contains('Повреждённая обложка пропущена'),
+          'Original-format export lost the text or the marker for the damaged cover');
+      end;
+    end;
+    Require(UpdateSHA256(Source)=SourceHash,'Recovery changed the source FB2');
+    Writeln('PASS unified recovery confirms original-format FB2 cover recovery and preserves the source');
+
+    Source:=Settings.AppPath+'missing-chapter.epub';
+    Zip:=TZipFile.Create;
+    try
+      Zip.Open(Source,zmWrite);
+      Zip.Add(TEncoding.ASCII.GetBytes('application/epub+zip'),'mimetype',zcStored);
+      Zip.Add(TEncoding.UTF8.GetBytes('<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'+
+        '<rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+        'META-INF/container.xml');
+      Zip.Add(TEncoding.UTF8.GetBytes('<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'+
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">fixture</dc:identifier>'+
+        '<dc:title>Recovery in EPUB</dc:title><dc:language>en</dc:language></metadata><manifest>'+
+        '<item id="good" href="good.xhtml" media-type="application/xhtml+xml"/>'+
+        '<item id="lost" href="lost.xhtml" media-type="application/xhtml+xml"/></manifest>'+
+        '<spine><itemref idref="good"/><itemref idref="lost"/></spine></package>'),'package.opf');
+      Zip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Fixture</title></head>'+
+        '<body><p>The good chapter remains.</p></body></html>'),'good.xhtml');
+    finally Zip.Free; end;
+    SourceHash:=UpdateSHA256(Source);
+    Book:=FileBook(Source);
+    Options.Mode:=emEpub; Options.Folder:=Settings.AppPath+'epub-source-recovery';
+    ForceDirectories(Options.Folder);
+    Probe.PartialNotices:=nil;
+    Probe.Deadline:=GetTickCount64+15000; Probe.Timer.Enabled:=True;
+    try Results:=SaveFileBook(Book,Options,Required);
+    finally Probe.Timer.Enabled:=False; end;
+    Require((Required='') and (Length(Results)=1) and (Results[0].State=besSucceeded),
+      'Original-format EPUB recovery did not save a book');
+    Zip:=TZipFile.Create;
+    try
+      Zip.Open(Results[0].OutputFile,zmRead);
+      Zip.Read('good.xhtml',Data);
+      Require(TEncoding.UTF8.GetString(Data).Contains('The good chapter remains.'),'Recovered EPUB lost a readable chapter');
+      Zip.Read('lost.xhtml',Data);
+      Require(TEncoding.UTF8.GetString(Data).Contains('отсутствует раздел') and (Length(Probe.PartialNotices)=1),
+        'Recovered EPUB did not mark and report the missing chapter');
+    finally Zip.Free; end;
+    Require(UpdateSHA256(Source)=SourceHash,'Recovery changed the source EPUB');
+    Writeln('PASS unified recovery confirms original-format EPUB recovery and marks the missing chapter');
+    finally Application.OnModalBegin:=Probe.SavedModal; Probe.Messages.Free; end;
   finally Settings.SaveAsLayout:=SavedLayout; Probe.Timer.Free; Probe.Free; end;
   Writeln('PASS catalogue metadata checkbox controls exported fields and stays hidden for standalone files and copies');
 end;

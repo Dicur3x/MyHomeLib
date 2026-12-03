@@ -22,7 +22,7 @@ type
     HasBorders: Boolean;
   end;
   TReaderCSSValue = record
-    Code, FontSize, ListImage, ListImageBase: string;
+    Code, FontSize, ListImage, ListImageBase, Display: string;
     Cell: TReaderCellStyle;
   end;
   // A bounded local stylesheet subset for the reflow reader. Unsupported
@@ -35,7 +35,7 @@ type
     FCompleteSvgRules, FCoverPageRulesSafe, FHasAdjacentRules: Boolean;
     function Matches(const Selector, Tag, Classes, ID: string): Boolean;
     function Compile(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses, PreviousID: string;
-      out FontSize, ListImage, ListImageBase: string; out Cell: TReaderCellStyle): string;
+      out FontSize, ListImage, ListImageBase, Display: string; out Cell: TReaderCellStyle): string;
     function Resolve(const Tag, Classes, ID, InlineStyle: string;
       const PreviousTag: string = ''; const PreviousClasses: string = ''; const PreviousID: string = ''): TReaderCSSValue;
   public
@@ -48,6 +48,7 @@ type
     function FontPercent(const Tag, Classes, ID, InlineStyle: string; InheritedPercent: Integer;
       const PreviousTag: string = ''; const PreviousClasses: string = ''; const PreviousID: string = ''): Integer;
     function ListImage(const Tag, Classes, ID, InlineStyle: string; out Base: string): string;
+    function Display(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses, PreviousID: string): string;
     function CellStyle(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses, PreviousID: string): TReaderCellStyle;
     function PreservesSvgViewport(const Tag, Classes, ID, InlineStyle: string): Boolean;
     function PreservesSvgCoverRatio(const Tag, Classes, ID: string): Boolean;
@@ -288,7 +289,7 @@ begin
 end;
 
 function TReaderCSS.Compile(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses, PreviousID: string;
-  out FontSize, ListImage, ListImageBase: string; out Cell: TReaderCellStyle): string;
+  out FontSize, ListImage, ListImageBase, Display: string; out Cell: TReaderCellStyle): string;
 var Values: TDictionary<string,string>; Priorities: TDictionary<string,Int64>;
   Rule: TReaderCSSRule; I: Integer; Value, Image, ImageBase: string;
   ImagePriority: Int64;
@@ -488,7 +489,7 @@ begin
         Merge(Rule.Declarations,Rule.Base,Rule.Specificity,I,Rule.ListImages);
     end;
     if Length(InlineStyle)<=65536 then Merge(InlineStyle,'',1000000,0,True);
-    ListImage:=Image; ListImageBase:=ImageBase;
+    ListImage:=Image; ListImageBase:=ImageBase; Display:=Get('display');
     if IsCell then
     begin
       Cell.Background:=Get(':background');
@@ -541,7 +542,7 @@ begin
   if FHasAdjacentRules then Key:=Key+#1+PreviousTag+#1+PreviousClasses+#1+PreviousID;
   if FCache.TryGetValue(Key,Result) then Exit;
   Result.Code:=Compile(Tag,Classes,ID,InlineStyle,PreviousTag,PreviousClasses,PreviousID,
-    Result.FontSize,Result.ListImage,Result.ListImageBase,Result.Cell);
+    Result.FontSize,Result.ListImage,Result.ListImageBase,Result.Display,Result.Cell);
   if FCache.Count>=8192 then FCache.Clear;
   FCache.Add(Key,Result);
 end;
@@ -555,6 +556,12 @@ begin
   Style:=Resolve(Tag,Classes,ID,InlineStyle);
   Base:=Style.ListImageBase;
   Result:=Style.ListImage;
+end;
+
+function TReaderCSS.Display(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses,
+  PreviousID: string): string;
+begin
+  Result:=Resolve(Tag,Classes,ID,InlineStyle,PreviousTag,PreviousClasses,PreviousID).Display;
 end;
 
 function TReaderCSS.CellStyle(const Tag, Classes, ID, InlineStyle, PreviousTag, PreviousClasses, PreviousID: string): TReaderCellStyle;

@@ -3,12 +3,14 @@ from pathlib import Path
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 import posixpath
 import subprocess
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -41,13 +43,16 @@ def docx(path):
         z.writestr('docProps/core.xml', '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Документ</dc:title><dc:creator>Автор</dc:creator></cp:coreProperties>')
 
 
-def odt(path):
+def odt(path, object_preview=False):
+    embedded = '<draw:object-ole xlink:href="./Object 1"/>' if object_preview else ''
     with zipfile.ZipFile(path, 'w') as z:
         z.writestr('content.xml', f'''<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink">
         <office:automatic-styles><style:style style:name="B"><style:text-properties fo:font-weight="bold" fo:font-style="italic"/></style:style></office:automatic-styles>
         <office:body><office:text><text:h text:outline-level="1">Глава один</text:h><text:p>{TEXT}<text:span text:style-name="B">Жирный курсив</text:span><text:note text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Точная сноска</text:p></text:note-body></text:note></text:p>
-        <text:p><draw:frame><draw:image xlink:href="Pictures/p.png"/></draw:frame></text:p><text:h text:outline-level="2">Подглава</text:h><text:h text:outline-level="1">Глава два</text:h></office:text></office:body></office:document-content>''')
+        <text:p><draw:frame>{embedded}<draw:image xlink:href="Pictures/p.png"/></draw:frame></text:p><text:h text:outline-level="2">Подглава</text:h><text:h text:outline-level="1">Глава два</text:h></office:text></office:body></office:document-content>''')
         z.writestr('Pictures/p.png', PNG)
+        if object_preview:
+            z.writestr('Object 1', b'Original office object')
 
 
 def fb3(path):
@@ -274,6 +279,41 @@ class TextInputs(unittest.TestCase):
             self.assertAlmostEqual(widths[percent], widths[100] * percent / 100, delta=5)
             self.assertAlmostEqual(heights[percent], heights[100], delta=2)
 
+    def test_word_shape_aligns_right_tabs_and_keeps_expanded_text(self):
+        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
+        helper = tools / 'doc' / 'HomeLibDoc.exe'
+        if os.name != 'nt' or not helper.is_file():
+            self.skipTest('The Windows Word drawing renderer is not built')
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            self.skipTest('Pillow is required to compare glyph bounds')
+        drawing = f'''<figure xmlns:w="{W}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:s="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+            <s:wsp><s:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5080000" cy="1270000"/></a:xfrm>
+            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></s:spPr>
+            <s:txbx><w:txbxContent><w:p><w:pPr><w:tabs><w:tab w:val="ALIGN" w:pos="4000"/></w:tabs>
+            </w:pPr><w:r><w:t>Start</w:t><w:tab/></w:r><w:r><w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="15"/>
+            <w:spacing w:val="SPACING"/></w:rPr><w:t>MMMMMM</w:t></w:r></w:p></w:txbxContent></s:txbx>
+            <s:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></s:bodyPr></s:wsp></figure>'''
+        bounds = {}
+        for alignment, spacing in [('left', 0), ('right', 0), ('right', 60)]:
+            xml = self.root / f'{alignment}-{spacing}.xml'
+            png = xml.with_suffix('.png')
+            xml.write_text(drawing.replace('ALIGN', alignment).replace('SPACING', str(spacing)), 'utf-8')
+            result = subprocess.run([helper, '--drawingml-to-png', xml, png], capture_output=True,
+                                    timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with Image.open(png) as bitmap:
+                # Exclude the text to the left of the tab.
+                image = bitmap.convert('RGB').crop((500, 0, bitmap.width, bitmap.height))
+                bounds[alignment, spacing] = ImageChops.difference(
+                    image, Image.new('RGB', image.size, 'white')).getbbox()
+        left, right, expanded = (bounds['left', 0], bounds['right', 0], bounds['right', 60])
+        self.assertAlmostEqual(left[0], right[2], delta=8)
+        self.assertAlmostEqual(right[2], expanded[2], delta=3)
+        self.assertAlmostEqual(right[0] - expanded[0], 60, delta=3)
+
     def test_docx_textbox_renders_its_bullet_and_keeps_repeated_paragraphs(self):
         tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
         if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
@@ -315,6 +355,11 @@ class TextInputs(unittest.TestCase):
         self.assertEqual([node.get('alt').count('Повтор') for node in book.iter(f'{{{c.FB}}}image')], [2, 2])
 
     def test_docx_recreates_framed_pages_in_their_original_order(self):
+        from io import BytesIO
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('Pillow is required to compare rendered pages')
         tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
         if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
             self.skipTest('Windows Word drawing renderer required')
@@ -344,10 +389,16 @@ class TextInputs(unittest.TestCase):
         result = c.convert_book(source, epub, tools_root=tools)
         self.assertEqual(len(c.damaged_content_warnings(result['warnings'])), 1)
         expected = ['Рамка слева\nРамка ниже', 'Следующая страница']
+
+        def appearance(png):
+            with Image.open(BytesIO(png)) as image:
+                page = Image.alpha_composite(Image.new('RGBA',image.size,'white'),image.convert('RGBA'))
+                return image.size,hashlib.sha256(page.tobytes()).digest()
+
         with zipfile.ZipFile(epub) as archive:
             package = c.xml(archive.read('OEBPS/package.opf'))
             self.assertEqual(c.plain(package.find(f'.//{{{c.OP}}}meta[@property="rendition:layout"]')), 'pre-paginated')
-            source_hashes = []
+            source_appearance = []
             for name, label in zip(('book.xhtml', 'book-2.xhtml'), expected):
                 book = c.xml(archive.read('OEBPS/' + name))
                 image, = book.iter(f'{{{c.XH}}}img')
@@ -356,12 +407,39 @@ class TextInputs(unittest.TestCase):
                 width, height = struct.unpack_from('>II', image_data, 16)
                 self.assertEqual(book.find(f'.//{{{c.XH}}}meta[@name="viewport"]').get('content'),
                                  f'width={width}, height={height}')
-                source_hashes.append(hashlib.sha256(image_data).digest())
+                source_appearance.append(appearance(image_data))
         c.convert_book(source, fb2, tools_root=tools)
         book = c.xml(fb2.read_bytes()); c.validate_fb2_output(book)
         self.assertEqual([image.get('alt') for image in book.iter(f'{{{c.FB}}}image')], expected)
-        self.assertEqual([hashlib.sha256(base64.b64decode(node.text)).digest() for node in book.iter(f'{{{c.FB}}}binary')],
-                         source_hashes)
+        self.assertEqual([appearance(base64.b64decode(node.text)) for node in book.iter(f'{{{c.FB}}}binary')],
+                         source_appearance)
+
+        styled_pages = pages.replace('<w:p><w:r><w:t>',
+                                     '<w:p><w:pPr><w:pStyle w:val="SharedName"/></w:pPr><w:r><w:t>')
+        legacy_character = ('<w:style w:type="character" w:styleId="SharedName">'
+                            '<w:rPr><w:sz w:val="80"/></w:rPr></w:style>')
+        styled_appearances = []
+        styles = (('', 'clear', 'FFFFFF', 'auto'),
+                  (legacy_character, 'auto', 'ffffff', 'auto'),
+                  (legacy_character, 'auto', 'white', '256'))
+        for index, (character, pattern, fill, color) in enumerate(styles):
+            styled = source_with(styled_pages,f'framed-styles-{index}.docx')
+            with zipfile.ZipFile(styled,'a') as archive:
+                archive.writestr('word/styles.xml',f'<w:styles xmlns:w="{W}">{character}'
+                                 '<w:style w:type="paragraph" w:styleId="SharedName">'
+                                 f'<w:pPr><w:shd w:val="{pattern}" w:color="{color}" w:fill="{fill}"/></w:pPr>'
+                                 '<w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>')
+            styled_epub = styled.with_suffix('.epub')
+            c.convert_book(styled,styled_epub,tools_root=tools)
+            actual = []
+            with zipfile.ZipFile(styled_epub) as archive:
+                for name,label in zip(('book.xhtml','book-2.xhtml'),expected):
+                    document = c.xml(archive.read('OEBPS/'+name))
+                    image, = document.iter(f'{{{c.XH}}}img')
+                    self.assertEqual(image.get('alt'),label)
+                    actual.append(appearance(archive.read('OEBPS/'+image.get('src'))))
+            styled_appearances.append(actual)
+        self.assertTrue(all(item == styled_appearances[0] for item in styled_appearances))
 
         mixed = source_with('<w:p><w:r><w:t>Обычный абзац</w:t></w:r></w:p>' + pages, 'mixed.docx')
         mixed_epub = mixed.with_suffix('.epub'); c.convert_book(mixed, mixed_epub, tools_root=tools)
@@ -406,6 +484,16 @@ class TextInputs(unittest.TestCase):
         source.write_bytes(('<html lang="ru"><head><meta charset="windows-1251"><title>HTML книга</title><script>NOT BOOK</script></head><body><h1>Глава один</h1><p>Ё &amp; текст <b><i>Жирный курсив</i></b><img src="image.png"><h2>Подглава</h2><p id="end">Конец<br>Новая строка</p><h1>Глава два</h1><a href="#end">Ссылка</a></body></html>').encode('cp1251'))
         self.outputs(source, ['Ё & текст', 'Жирный курсив', 'Новая строка'], True, True, True)
         with zipfile.ZipFile(self.root/'book.html.epub') as z: self.assertNotIn('NOT BOOK', z.read('OEBPS/book.xhtml').decode())
+
+    def test_html_import_handles_legacy_charset_aliases_and_unknown_declarations(self):
+        cases = [('cp-1251', 'cp1251'), ('unknown-charset', 'cp1251'),
+                 ('unknown-charset', 'utf-8'), ('cp-1251', 'utf-8-sig')]
+        for index, (declared, encoding) in enumerate(cases):
+            with self.subTest(declared=declared, encoding=encoding):
+                source = self.root / f'encoding-{index}.html'
+                source.write_bytes((f'<html><head><meta charset="{declared}"><title>Книга</title></head>'
+                                    '<body><p>Кириллица сохранилась.</p></body></html>').encode(encoding))
+                self.outputs(source, ['Кириллица сохранилась.'])
 
     def test_legacy_mobi_cover_is_preserved_without_changing_the_reading_order(self):
         images = self.root / 'Images'
@@ -607,6 +695,32 @@ class TextInputs(unittest.TestCase):
         self.outputs(source, ['Первый абзац', 'Последний абзац'])
         with zipfile.ZipFile(self.root / 'omitted-head-end.htm.epub') as archive:
             self.assertNotIn('Скрыто', archive.read('OEBPS/book.xhtml').decode('utf-8'))
+
+    def test_html_book_templates_keep_static_content_without_loading_scripts(self):
+        source = self.root / 'saved-article.html'
+        source.write_text('''<html><body><h1>Заголовок</h1>
+          <div class="page article_container">
+            <template id="article_template">
+              <p>Основной текст <em>публикации</em>.</p>
+              <a href="#details">Подробности</a><p id="details">Цель ссылки</p>
+              <script>КодВместоТекста</script>
+              <template id="draft">ЧерновикВнутриШаблона</template>
+            </template>
+          </div>
+          <section><template shadowrootmode="closed"><p>Статическое содержимое компонента.</p></template>
+            <template shadowrootmode="open">ПовторныйШаблон</template></section>
+          <div><div id="chapter-container"></div>
+            <template id="chapter-template"><p>Текст сохранённой главы.</p></template></div>
+          <div class="unrelated"><template id="book_template">СкрытыйШаблон</template></div>
+          <p>Заключение</p></body></html>''', encoding='utf-8')
+        self.outputs(source, ['Основной текст публикации.', 'Подробности', 'Цель ссылки',
+                              'Статическое содержимое компонента.', 'Текст сохранённой главы.', 'Заключение'])
+        with zipfile.ZipFile(self.root / 'saved-article.html.epub') as archive:
+            output = archive.read('OEBPS/book.xhtml').decode('utf-8')
+        for hidden in ('КодВместоТекста', 'ЧерновикВнутриШаблона', 'ПовторныйШаблон', 'СкрытыйШаблон'):
+            self.assertNotIn(hidden, output)
+        self.assertIn('href="#details"', output)
+
     def test_html_optional_description_list_end_tags(self):
         source = self.root/'book.shtml'
         entries = ''.join(f'<dt>Term {i}<dd><em>Definition {i}' for i in range(180))
@@ -624,6 +738,20 @@ class TextInputs(unittest.TestCase):
         with zipfile.ZipFile(self.root/'book.shtml.epub') as archive:
             body = c.xml(archive.read('OEBPS/book.xhtml'))
             self.assertFalse(any(c.tag(node) == 'img' for node in body.iter()))
+
+    def test_html_website_root_image_keeps_text_and_marks_missing_illustration(self):
+        source = self.root / 'offline.htm'
+        source.write_text('<p>Before <img src="/images/figure.gif" alt="Figure"> after.</p>', encoding='utf-8')
+        for suffix in ('.epub', '.fb2'):
+            target = source.with_suffix(suffix)
+            result = c.convert_book(source, target)
+            self.assertTrue(any('figure.gif' in item for item in c.damaged_content_warnings(result['warnings'])))
+            if suffix == '.epub':
+                with zipfile.ZipFile(target) as archive:
+                    text = ''.join(c.xml(archive.read('OEBPS/book.xhtml')).itertext())
+            else:
+                text = ''.join(c.first(c.xml(target.read_bytes()), 'body').itertext())
+            self.assertIn('Before [Изображение 1 недоступно.] Figure after.', text)
 
     def test_empty_html_layout_image_keeps_menu_text_without_inventing_pixels(self):
         source=self.root/'menu.htm'
@@ -1244,6 +1372,29 @@ class TextInputs(unittest.TestCase):
         self.assertEqual(len(images), 2)
         self.assertEqual(images[0], images[1])
         self.assertEqual(images[0][25], 6)  # RGBA keeps the vertical offset transparent.
+
+    def test_flat_word_connector_keeps_its_width_and_full_stroke(self):
+        source = self.root / 'connector.docx'
+        connector = '''<w:p><w:r><w:pict>
+            <v:shapetype id="_x0000_t32" coordsize="21600,21600" o:spt="32" path="m,l21600,21600e">
+              <v:stroke joinstyle="miter"/><v:path o:connecttype="custom" o:connectlocs="0,0;21600,21600" o:extrusionok="f"/>
+            </v:shapetype>
+            <v:shape type="#_x0000_t32" style="position:absolute;margin-left:-1.3pt;margin-top:-0.2pt;width:336.2pt;height:0pt;z-index:9;"
+              strokeweight="76200"><o:extrusion w:backdepth="0" v:ext="view" on="t"/></v:shape>
+            </w:pict></w:r></w:p>'''
+        with zipfile.ZipFile(source, 'w') as package:
+            package.writestr('word/document.xml', f'''<w:document xmlns:w="{W}"
+                xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body>
+                <w:p><w:r><w:t>Начало</w:t></w:r></w:p>{connector}
+                {connector.replace('w:backdepth="0"', 'w:backdepth="200"')}
+                </w:body></w:document>''')
+        output = self.root / 'connector.fb2'
+        report = c.convert_book(source, output)
+        self.assertEqual(sum(warning.startswith('Не перенесён объект DOCX') for warning in report['warnings']), 1)
+        book = c.xml(output.read_bytes())
+        c.validate_fb2_output(book)
+        markers = [node.get('name') for node in book.iter(f'{{{c.FB}}}style') if c.word_line_geometry(node.get('name', ''))]
+        self.assertEqual(markers, ['homelibre-word-line-6724:120:-26'])
 
     def test_docx_margin_lines_stay_attached_to_their_paragraph(self):
         source = self.root / 'margin-lines.docx'
@@ -2271,9 +2422,20 @@ class TextInputs(unittest.TestCase):
           </v:shape>
         </w:pict></w:r></w:p>'''
         blank = pict.replace(b'ART_TEXT', b' ')
+        guides = ('sum #0 0 10800', 'prod #0 2 1', 'sum 21600 0 @1', 'sum 0 0 @2', 'sum 21600 0 @3',
+                  'if @0 @3 0', 'if @0 21600 @1', 'if @0 0 @2', 'if @0 @4 21600',
+                  'mid @5 @6', 'mid @8 @5', 'mid @7 @8', 'mid @6 @7', 'sum @6 0 @5')
+        complete = (pict.replace(b'o:spt="136"', b'o:spt="136" coordsize="21600,21600" adj="10800"')
+                    .replace(b'<v:path textpathok', ('<v:formulas>' + ''.join(
+                        f'<v:f eqn="{guide}"/>' for guide in guides) + '</v:formulas><v:path textpathok').encode())
+                    .replace(b'fitshape="t" style', b'fitshape="t" trim="t" style')
+                    .replace(b'ART_TEXT', b'&#13;'))
         variants = [
             (blank, False),
             (pict.replace(b'ART_TEXT', b'&#13;'), True),
+            (complete, False),
+            (complete.replace(b'sum @6 0 @5', b'sum @6 0 @4'), True),
+            (complete.replace(b'fitshape="t" trim', b'fitshape="t" on="f" trim'), True),
             (pict.replace(b'ART_TEXT', b'Visible WordArt'), True),
             (blank.replace(b'<v:shadow', b'<v:line/><v:shadow'), True),
             (blank.replace(b'position:absolute', b'position:relative'), True),
@@ -2298,6 +2460,13 @@ class TextInputs(unittest.TestCase):
 
     def test_odt(self):
         source = self.root/'book.odt'; odt(source); self.outputs(source, [TEXT, 'Точная сноска'], True, True, True)
+    def test_odt_uses_existing_preview_for_an_embedded_object(self):
+        source = self.root/'embedded.odt'; odt(source, object_preview=True)
+        self.outputs(source, [TEXT, 'Точная сноска'], True, True, True)
+        with zipfile.ZipFile(self.root/'embedded.odt.epub') as archive:
+            page=c.xml(archive.read('OEBPS/book.xhtml'))
+            self.assertEqual(sum(c.tag(n)=='img' for n in page.iter()),1)
+            self.assertFalse(any('Object 1' in name for name in archive.namelist()))
     def test_fb3(self):
         source = self.root/'book.fb3'; fb3(source); self.outputs(source, [TEXT, 'Точная сноска', 'Подглавный текст.'], True, True, True)
         original = source.read_bytes()
@@ -2543,6 +2712,44 @@ class TextInputs(unittest.TestCase):
         with zipfile.ZipFile(self.root / 'starred-picture.rtf.epub') as archive:
             body = c.first(c.xml(archive.read('OEBPS/book.xhtml')), 'body')
             self.assertEqual([c.tag(node) for node in body.iter() if c.tag(node) == 'img'], ['img'])
+
+    def test_timed_out_office_image_does_not_disable_the_next_image(self):
+        from contextlib import ExitStack
+        from queue import Empty
+        from types import SimpleNamespace
+        module_path = Path(__file__).resolve().parents[1] / 'office_inputs.py'
+        spec = importlib.util.spec_from_file_location('office_timeout_test', module_path)
+        office = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(office)
+        workers = []
+
+        class Worker:
+            def __init__(self, tool, folder, command):
+                self.target = folder / 'picture.png'
+                self.timed_out = not workers
+                self.closed = False
+                workers.append(self)
+
+            def response(self, timeout):
+                return b'READY 1'
+
+            def request(self, data, timeout, check):
+                if self.timed_out:
+                    raise Empty
+                self.target.write_bytes(PNG)
+                return b'OK'
+
+            def close(self):
+                self.closed = True
+
+        with ExitStack() as resources, patch.object(office, 'load_advanced_output',
+                                                   return_value=SimpleNamespace(ImageFileWorker=Worker)):
+            book = SimpleNamespace(work_resources=resources, work_root=self.root, c=c)
+            with self.assertRaises(c.UnreadableImage):
+                office.rasterize_metafile(book, Path('worker.exe'), b'first')
+            self.assertTrue(workers[0].closed)
+            self.assertEqual(office.rasterize_metafile(book, Path('worker.exe'), b'second'), PNG)
+            self.assertEqual(len(workers), 2)
 
     def test_rtf_preserves_independent_picture_sizes(self):
         source = self.root / 'picture-sizes.rtf'
@@ -3028,6 +3235,17 @@ class TextInputs(unittest.TestCase):
                         self.assertFalse(warnings)
                     self.assertEqual(source.read_bytes(), data)
 
+    def test_html_preserves_text_when_image_points_outside_the_book_folder(self):
+        (self.root / 'outside.png').write_bytes(PNG)
+        folder = self.root / 'html'
+        folder.mkdir()
+        source = folder / 'chapter.html'
+        source.write_text('<p>Before</p><p><img src="../outside.png" alt="Caption"></p><p>After</p>',
+                          encoding='utf-8')
+        self.outputs(source, ['Before', '[Изображение 1 недоступно.]', 'Caption', 'After'])
+        with zipfile.ZipFile(self.root / 'chapter.html.epub') as archive:
+            self.assertFalse(any('/images/' in name for name in archive.namelist()))
+
     def test_bad_inputs_publish_nothing(self):
         for ext, content in [('.rtf', b'{\\rtf1 {broken'), ('.docx', b'PK\x03\x04\x00broken'), ('.odt', b'PK\x03\x04\x00broken'), ('.html', b'<p><img src="../secret.png">')]:
             source = self.root/('bad' + ext); source.write_bytes(content); output = self.root/('bad' + ext + '.fb2')
@@ -3048,6 +3266,25 @@ class TextInputs(unittest.TestCase):
                     with self.assertRaises(c.ConversionError):c.convert_book(source,output)
                     self.assertFalse(output.exists())
                 self.assertEqual(source.read_bytes(),data)
+
+    def test_text_prefix_does_not_hide_a_binary_body(self):
+        prefix = b'QUJDREVGRw==\r\n' * 11000
+        source = self.root / 'text-envelope.doc'
+        data = prefix + bytes(range(32)) * 300
+        source.write_bytes(data)
+        destination = self.root / 'text-envelope.epub'
+        self.assertEqual(c.detect_input(source), '.bin')
+        with self.assertRaisesRegex(c.ConversionError, 'двоичные данные'):
+            c.convert_book(source, destination)
+        self.assertFalse(destination.exists())
+        self.assertEqual(source.read_bytes(), data)
+
+        # A few damaged bytes and a repeated legacy bullet are not evidence
+        # that the rest of the text is binary.
+        source.write_bytes(prefix + b'\x07* List item\r\n' * 1500 + b'\x01\x02\x03')
+        self.assertEqual(c.detect_input(source), '.txt')
+        source.write_bytes(('Первая строка\r\n' * 13000).encode('utf-16'))
+        self.assertEqual(c.detect_input(source), '.txt')
 
     def test_compound_detection_beyond_prefix_and_cyclic_chain(self):
         directory,fat_sector=256,257
@@ -3194,6 +3431,60 @@ class TextInputs(unittest.TestCase):
         if checker and java:
             result=subprocess.run([java,'-jar',checker,str(output)],capture_output=True,timeout=30,creationflags=0x08000000)
             self.assertEqual(result.returncode,0,(result.stdout+result.stderr).decode(errors='replace'))
+    def test_kindle_conversion_recovers_missing_stylesheet_image_only_with_permission(self):
+        html = self.root / 'source.html'
+        html.write_text('<p>Читаемый текст Kindle.</p>', encoding='utf-8')
+        epub = self.root / 'unpacked.epub'
+        c.convert_book(html, epub)
+        with zipfile.ZipFile(epub) as archive:
+            entries = {name: archive.read(name) for name in archive.namelist()}
+        entries['OEBPS/book.css'] += b'p::after{content:url("missing-footer.png")}'
+        package = self.root / 'kindle.epub'
+        with zipfile.ZipFile(package, 'w') as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+
+        mobi = self.root / 'source.mobi'
+        header = bytearray(160)
+        header[60:68] = b'BOOKMOBI'
+        struct.pack_into('>HII', header, 76, 2, 96, 142)
+        header[112:116] = b'MOBI'
+        mobi.write_bytes(header)
+        tools = self.root / 'tools'
+        kindle = tools / 'kindle'
+        (kindle / 'lib').mkdir(parents=True)
+        for helper in ('convert_kf8.py', 'lib/kindleunpack.py'):
+            (kindle / helper).touch()
+
+        unpacked, unpacked_format = package, 'epub'
+
+        def run_unpack(args, **kwargs):
+            manifest, work = map(Path, args[7:9])
+            work.mkdir()
+            extracted = work / ('part.' + unpacked_format)
+            extracted.write_bytes(unpacked.read_bytes())
+            manifest.write_text(json.dumps({'format': unpacked_format, 'path': str(extracted)}), 'utf-8')
+            return subprocess.CompletedProcess(args, 0, stdout=b'')
+
+        output = self.root / 'out.fb2'
+        with patch.object(c.subprocess, 'run', run_unpack):
+            with self.assertRaisesRegex(c.ConversionError, 'missing-footer.png'):
+                c.convert_book(mobi, output, tools_root=tools)
+            self.assertFalse(output.exists())
+            result = c.convert_book(mobi, output, tools_root=tools, allow_partial_epub=True)
+        self.assertIn('Читаемый текст Kindle.', c.plain(c.first(c.xml(output.read_bytes()), 'body')))
+        self.assertTrue(any('missing-footer.png' in message for message in c.damaged_content_warnings(result['warnings'])))
+        unpacked, unpacked_format = html, 'html'
+        with patch.object(c.subprocess, 'run', run_unpack):
+            reading = self.root / 'mobi-reading.epub'
+            c.convert_book(mobi, reading, tools_root=tools, reading=True)
+            exported = self.root / 'mobi-export.fb2'
+            c.convert_book(mobi, exported, tools_root=tools, allow_partial_epub=True)
+        with zipfile.ZipFile(reading) as archive:
+            self.assertIn('Читаемый текст Kindle.', c.plain(c.xml(archive.read('OEBPS/book.xhtml'))))
+        self.assertIn('Читаемый текст Kindle.', c.plain(c.first(c.xml(exported.read_bytes()), 'body')))
+        self.assertEqual(mobi.read_bytes(), header)
+
     def test_kindle_unpack_binary_info_comment_does_not_damage_real_metadata(self):
         source = self.root / 'source.txt'
         source.write_text('Текст книги с корректными метаданными.', encoding='utf-8')

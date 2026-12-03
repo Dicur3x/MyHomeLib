@@ -13,9 +13,9 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'vendor'))
 from calibre_legacy import native_api
 from calibre_legacy import palm_crypto
-from calibre_legacy.compat import LitError
+from calibre_legacy.compat import LitError, LRFParseError
 from calibre_legacy.lrf.document import LRFDocument
-from calibre_legacy.lrf.objects import Text
+from calibre_legacy.lrf.objects import Canvas, Header, Text
 
 TOOLS=Path(os.environ.get('HOMELIB_TEST_TOOLS',ROOT.parents[1]/'Program/Out/Bin64/tools'))
 LIBRARY=TOOLS/'bookconvert/vendor/calibre_legacy/native/HomeLibLegacy.dll'
@@ -78,6 +78,22 @@ class NativeLegacy(unittest.TestCase):
 
 
 class LegacyBounds(unittest.TestCase):
+    def test_lrf_header_line_commands_do_not_hide_placed_objects(self):
+        target=object()
+        commands=struct.pack('<HhhHHHhh',0xF5F5,5,28,0xF5F1,1,0xF5F6,579,28)
+        placement=struct.pack('<HHHI',0xF549,0,5,62)
+        header=Header.__new__(Header)
+        header._document=SimpleNamespace(objects={62:target})
+        header.stream=placement+commands
+        header.initialize()
+        self.assertEqual([item.object for item in header],[target])
+        self.assertTrue(header._document.omitted_header_footer_rules)
+        body=Canvas.__new__(Canvas)
+        body._document=header._document
+        body.stream=placement+commands
+        with self.assertRaisesRegex(LRFParseError,'Unsupported LRF canvas command'):
+            body.initialize()
+
     def test_lit_guide_prefers_explicit_full_cover_without_guessing_from_thumbnails(self):
         spec=importlib.util.spec_from_file_location('lit_cover_test_helper',ROOT/'legacy_helper.py')
         helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
@@ -103,6 +119,20 @@ class LegacyBounds(unittest.TestCase):
         node.stream=b'\xcc\xf5'+struct.pack('<H',len(beginning))+beginning+tail
         node.initialize()
         self.assertEqual(str(node),'First text Final sentence.')
+
+    def test_lrf_accepts_dense_object_index_with_a_bounded_count(self):
+        def lrf_header(count):
+            index_start = 88
+            data = bytearray(index_start + 16 * count)
+            data[:8] = b'L\0R\0F\0\0\0'
+            struct.pack_into('<H', data, 8, 1000)
+            struct.pack_into('<QQ', data, 16, count, index_start)
+            return io.BytesIO(data)
+
+        dense = LRFDocument(lrf_header(28_185))
+        self.assertEqual(dense.number_of_objects, 28_185)
+        with self.assertRaisesRegex(LRFParseError, 'Invalid LRF object index'):
+            LRFDocument(lrf_header(100_001))
 
     def test_lrf_object_index_rejects_duplicate_id_overlap_and_wrong_tag_id(self):
         # Small independent LRF index; validation occurs before object parsing.

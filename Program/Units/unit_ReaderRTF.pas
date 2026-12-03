@@ -52,7 +52,7 @@ end;
 type
   TGroupKind = (rgNormal, rgHidden, rgPicture, rgPrimary, rgFallback, rgObject,
     rgObjectClass, rgObjectData, rgResult, rgShape, rgShapeGroup, rgShapeResult, rgShapeInstance, rgShapeText,
-    rgShapeProperty, rgPropertyName, rgPropertyValue, rgField, rgFieldResult, rgLegacyDraw);
+    rgShapeProperty, rgPropertyName, rgPropertyValue, rgField, rgFieldResult, rgFootnote, rgLegacyDraw);
   TGroup = record
     First, Last, Next, Content: Integer;
     Kind: TGroupKind;
@@ -151,10 +151,11 @@ var Groups: TList<TGroup>;
     else if Name='sv' then Result.Kind:=rgPropertyValue
     else if Name='field' then Result.Kind:=rgField
     else if Name='fldrslt' then Result.Kind:=rgFieldResult
+    else if Name='footnote' then Result.Kind:=rgFootnote
     else if Name='do' then Result.Kind:=rgLegacyDraw
     else if Starred or MatchStr(string(Name),['fonttbl','colortbl','stylesheet','info',
       'header','footer','headerl','headerr','headerf','footerl','footerr','footerf',
-      'footnote','annotation','fldinst']) then Result.Kind:=rgHidden;
+      'annotation','fldinst']) then Result.Kind:=rgHidden;
   end;
 
   procedure ScanGroups;
@@ -1048,6 +1049,16 @@ var Groups: TList<TGroup>;
             WriteLiteral('{'); Walk(J,Groups[J].Content); WriteLiteral('}');
           end
           else WriteSource(Child.First,Position);
+        end;
+        rgFootnote: begin
+          // The reading surface cannot display RichEdit footnote destinations.
+          // Keep the body beside its reference, as in RTF conversion.
+          WriteLiteral('{\line{\i\uc1 ');
+          for var Ch in 'Сноска' do
+            WriteLiteral(AnsiString('\u'+IntToStr(SmallInt(Ord(Ch)))+'?'));
+          WriteLiteral('}\~');
+          Walk(I,Child.Content);
+          WriteLiteral('\line}');
         end;
         rgObjectClass, rgObjectData: ;
         rgHidden, rgLegacyDraw: WriteSource(Child.First,Position);

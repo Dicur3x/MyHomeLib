@@ -12,6 +12,8 @@ const
   ReaderWordPageOverlayWarning = 'Белые накладки печатных страниц не показаны';
 
 type
+  EReaderInvalidEpub = class(EReadError);
+
   TReaderTextEncoding = (rteAutomatic, rteUTF8, rteWindows1251, rteCP866, rteKOI8R,
     rteUTF16LE, rteUTF16BE, rteWindows1252);
 
@@ -152,7 +154,7 @@ type
 function ReaderDecodeText(const Bytes: TBytes; DetectLegacy: Boolean = False): string;
 function ReaderSupportsReflow(const FileName: string): Boolean;
 function ReaderSupportsTextEncoding(const FileName: string): Boolean;
-function ReaderHasCompleteEpubSpine(const FileName: string; const Canceled: TFunc<Boolean>): Boolean;
+function ReaderHasCompleteEpubSpine(const Source: TStream; const Canceled: TFunc<Boolean>): Boolean;
 function ReaderEpubPlainText(Source: TStream; const Canceled: TFunc<Boolean>): string;
 function ReaderRecoveredFB2PlainText(const Bytes: TBytes; const Canceled: TFunc<Boolean>): string;
 
@@ -1127,6 +1129,8 @@ begin
     end;
     if Failure<>'' then raise EReadError.Create(Failure);
   end;
+  if Assigned(EpubWarnings) then
+    raise EReaderInvalidEpub.Create('Не удалось прочитать XML: '+Result.parseError.reason);
   raise Exception.Create('Не удалось прочитать XML: '+Result.parseError.reason);
 end;
 
@@ -1199,8 +1203,8 @@ begin
   end;
 end;
 
-function ReaderHasCompleteEpubSpine(const FileName: string; const Canceled: TFunc<Boolean>): Boolean;
-var Init: HRESULT;
+function ReaderHasCompleteEpubSpine(const Source: TStream; const Canceled: TFunc<Boolean>): Boolean;
+var Init: HRESULT; SavedPosition: Int64;
   function CheckPackage: Boolean;
   var Zip: TZipFile; Document: IXMLDOMDocument3; Package, Manifest, Spine, Item: IXMLDOMNode;
     Paths: TDictionary<string,string>;
@@ -1220,7 +1224,8 @@ var Init: HRESULT;
     Zip:=TZipFile.Create;
     Paths:=TDictionary<string,string>.Create;
     try
-      Zip.Open(FileName,zmRead);
+      Source.Position:=0;
+      Zip.Open(Source,zmRead);
       if not Load('META-INF/container.xml') then Exit(False);
       PackagePath:=Attribute(FindNode(Document.documentElement,'rootfile'),'full-path');
       if (PackagePath='') or not Load(PackagePath) then Exit(False);
@@ -1250,6 +1255,7 @@ var Init: HRESULT;
     finally Paths.Free; Zip.Free; end;
   end;
 begin
+  SavedPosition:=Source.Position;
   Init:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED);
   if Failed(Init) and (Init<>RPC_E_CHANGED_MODE) then Exit(False);
   try
@@ -1260,6 +1266,7 @@ begin
     end;
   finally
     if Succeeded(Init) then CoUninitialize;
+    Source.Position:=SavedPosition;
   end;
 end;
 
@@ -1826,22 +1833,34 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     finally Stream.Free; end;
   end;
   procedure ReadNativeRTF;
-  var Original: RawByteString;
+  var Original: RawByteString; WMFFallbackDeadline: UInt64;
   begin
     ReadDocument(Data);
     SetLength(Original,Length(Data));
     if Original<>'' then Move(Data[0],Original[1],Length(Data));
     Data:=nil;
+    WMFFallbackDeadline:=0;
     try
       FNativeRTF:=PrepareReaderRTF(Original,
         function(Picture: TRtfPicture): Boolean
-        var Bytes: TBytes; Item: TReaderPicture; Index, W, H, CroppedW, CroppedH: Integer;
+        var Bytes, Recovered: TBytes; Item: TReaderPicture; Index, W, H, CroppedW, CroppedH: Integer;
           Left, Top, Right, Bottom: Integer;
         begin
           Bytes:=Picture.Bytes;
           if Picture.Format=rpfDIB then Bytes:=ReaderDibAsBMP(Bytes);
           try
-            Index:=RegisterPicture(Bytes,Picture.Format in [rpfWMF,rpfEMF],'');
+            try
+              Index:=RegisterPicture(Bytes,Picture.Format in [rpfWMF,rpfEMF],'');
+            except
+              on E: EReaderUnsupportedPicture do
+              begin
+                if Picture.Format<>rpfWMF then raise;
+                if WMFFallbackDeadline=0 then WMFFallbackDeadline:=GetTickCount64+15000;
+                if GetTickCount64>=WMFFallbackDeadline then raise;
+                if not TryRasterizeOfficeWMF(Bytes,Canceled,Recovered) then raise;
+                Index:=RegisterPicture(Recovered,False,'');
+              end;
+            end;
           except
             on E: EAbort do raise;
             on E: Exception do Exit(False);
@@ -4722,6 +4741,34 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     Result:=True;
   end;
 
+  procedure WriteWordAnchoredLine(Width, Height, Left, Top, Weight, ColorCode: Integer);
+  begin
+    var PixelWidth:=(Width+14) div 15;
+    var PixelHeight:=(Height*2+14) div 15;
+    var Start:=Max(0,2*Top-Weight)*PixelHeight;
+    var Finish:=(2*Top+Weight)*PixelHeight;
+    var Stride:=2*Height;
+    var PNG:=TPngImage.CreateBlank(COLOR_RGBALPHA,8,PixelWidth,PixelHeight);
+    var Stream:TBytesStream:=nil;
+    try
+      for var Y:=0 to PixelHeight-1 do
+      begin
+        var Pixel:PByte:=PNG.Scanline[Y];
+        for var X:=0 to PixelWidth-1 do
+        begin
+          Pixel^:=Byte(ColorCode and $FF); Inc(Pixel);
+          Pixel^:=Byte((ColorCode shr 8) and $FF); Inc(Pixel);
+          Pixel^:=Byte((ColorCode shr 16) and $FF); Inc(Pixel);
+        end;
+        var Coverage:=Max(0,Min(Finish,(Y+1)*Stride)-Max(Start,Y*Stride));
+        FillChar(PNG.AlphaScanline[Y]^,PixelWidth,Round(255*Coverage/Stride));
+      end;
+      Stream:=TBytesStream.Create;
+      PNG.SaveToStream(Stream);
+      Picture(Copy(Stream.Bytes,0,Stream.Size),False,'','',True,Width,Height,0,False,True,Left);
+    finally Stream.Free; PNG.Free; end;
+  end;
+
   function ReadWordAnchoredLine(const Node: IXMLDOMNode): Boolean;
   const Office = 'urn:schemas-microsoft-com:office:office';
     Word14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
@@ -4730,8 +4777,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       'mso-position-(?:horizontal|vertical)-relative:text|mso-(?:width|height)-relative:page|'+
       'mso-(?:width|height)-percent:0|mso-wrap-distance-(?:left|top|right|bottom):(?:0(?:pt)?|9pt))\z';
   var Line, Run, Paragraph, Child: IXMLDOMNode; Style, Color: string; Properties, FromPoint, ToPoint: TArray<string>;
-    X1,Y1,X2,Y2,Weight,Width,Height,Left,ColorCode,PixelWidth,PixelHeight,Start,Finish,Stride: Integer;
-    PNG: TPngImage; Stream: TBytesStream;
+    X1,Y1,X2,Y2,Weight,Width,Height,Left: Integer;
     function ParseTwips(const Value: string; out Twips: Integer): Boolean;
     begin
       var Text:=Trim(Value).ToLower;
@@ -4791,28 +4837,51 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     Color:=Attribute(Line,'strokecolor').ToLower;
     if MatchStr(Color,['','black']) then Color:='#000000';
     if not TRegEx.IsMatch(Color,'\A#[0-9a-f]{6}\z') then Exit;
-    ColorCode:=StrToInt('$'+Color.Substring(1));
-    PixelWidth:=(Width+14) div 15; PixelHeight:=(Height*2+14) div 15;
-    Start:=Max(0,2*Y1-Weight)*PixelHeight; Finish:=(2*Y1+Weight)*PixelHeight; Stride:=2*Height;
-    PNG:=TPngImage.CreateBlank(COLOR_RGBALPHA,8,PixelWidth,PixelHeight);
-    Stream:=nil;
-    try
-      for var Y:=0 to PixelHeight-1 do
-      begin
-        var Pixel:PByte:=PNG.Scanline[Y];
-        for var X:=0 to PixelWidth-1 do
-        begin
-          Pixel^:=Byte(ColorCode and $FF); Inc(Pixel);
-          Pixel^:=Byte((ColorCode shr 8) and $FF); Inc(Pixel);
-          Pixel^:=Byte((ColorCode shr 16) and $FF); Inc(Pixel);
-        end;
-        var Coverage:=Max(0,Min(Finish,(Y+1)*Stride)-Max(Start,Y*Stride));
-        FillChar(PNG.AlphaScanline[Y]^,PixelWidth,Round(255*Coverage/Stride));
-      end;
-      Stream:=TBytesStream.Create;
-      PNG.SaveToStream(Stream);
-      Picture(Copy(Stream.Bytes,0,Stream.Size),False,'','',True,Width,Height,0,False,True,Left);
-    finally Stream.Free; PNG.Free; end;
+    WriteWordAnchoredLine(Width,Height,Left,Y1,Weight,StrToInt('$'+Color.Substring(1)));
+    Result:=True;
+  end;
+
+  function ReadWordHorizontalConnector(const Node: IXMLDOMNode): Boolean;
+  const Office = 'urn:schemas-microsoft-com:office:office';
+    Points = '(-?[0-9]{1,4}(?:\.[0-9]{1,4})?)pt';
+    Placement = '\Aposition:absolute;margin-left:'+Points+';margin-top:'+Points+
+      ';width:'+Points+';height:0pt;z-index:-?[0-9]{1,10};?\z';
+  begin
+    Result:=False;
+    var Shapes:=Node.selectNodes('./*');
+    if (Shapes.length<>2) or (Trim(Node.text)<>'') then Exit;
+    var Preset:=Shapes.item[0];
+    var Line:=Shapes.item[1];
+    if (LocalName(Preset)<>'shapetype') or (VarToStr(Preset.namespaceURI)<>VMLNamespace) or
+      (LocalName(Line)<>'shape') or (VarToStr(Line.namespaceURI)<>VMLNamespace) or
+      (Attribute(Line,'type')<>'#_x0000_t32') or
+      not Assigned(Preset.selectSingleNode('self::*[@id="_x0000_t32" and @coordsize="21600,21600" '+
+        'and @path="m,l21600,21600e" and @*[local-name()="spt" and namespace-uri()="'+Office+'"]="32" '+
+        'and count(@*)=4 and count(*)=2 '+
+        'and *[local-name()="stroke" and namespace-uri()="'+VMLNamespace+'" and @joinstyle="miter" and count(@*)=1 and not(*)] '+
+        'and *[local-name()="path" and namespace-uri()="'+VMLNamespace+'" and count(@*)=3 and not(*) '+
+        'and @*[local-name()="connecttype" and namespace-uri()="'+Office+'"]="custom" '+
+        'and @*[local-name()="connectlocs" and namespace-uri()="'+Office+'"]="0,0;21600,21600" '+
+        'and @*[local-name()="extrusionok" and namespace-uri()="'+Office+'"]="f"]]')) then Exit;
+    if Assigned(Line.selectSingleNode('@*[namespace-uri()!="" or '+
+      'not(local-name()="id" or local-name()="type" or local-name()="style" or local-name()="strokeweight")]')) then Exit;
+    // A flat line can have the legacy extrusion flag, with no depth to draw.
+    if (Line.selectNodes('./*').length>0) and not Assigned(Line.selectSingleNode(
+      '*[local-name()="extrusion" and namespace-uri()="'+Office+'" and count(../*)=1 and not(*) and count(@*)=3 '+
+      'and @on="t" and @*[local-name()="backdepth" and namespace-uri()="'+WordNamespace+'"]="0" '+
+      'and @*[local-name()="ext" and namespace-uri()="'+VMLNamespace+'"]="view"]')) then Exit;
+    var Position:=TRegEx.Match(Attribute(Line,'style'),Placement);
+    var Emu:=Attribute(Line,'strokeweight');
+    if not Position.Success or not TRegEx.IsMatch(Emu,'\A[0-9]{1,6}\z') then Exit;
+    var Left:=Round(StrToFloat(Position.Groups[1].Value,TFormatSettings.Invariant)*20);
+    var Top:=Round(StrToFloat(Position.Groups[2].Value,TFormatSettings.Invariant)*20);
+    var Width:=Round(StrToFloat(Position.Groups[3].Value,TFormatSettings.Invariant)*20);
+    var Weight:=Round(StrToInt(Emu)/635);
+    if (Abs(Left)>1440) or (Abs(Top)>720) or (Width<1) or (Width>28800) or (Weight<1) or (Weight>720) then Exit;
+    Top:=Max(Top,(Weight+1) div 2);
+    var Height:=Top+(Weight+1) div 2;
+    if Height>720 then Exit;
+    WriteWordAnchoredLine(Width,Height,Left,Top,Weight,0);
     Result:=True;
   end;
 
@@ -5055,52 +5124,44 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         MathPictures.TryAdd(THashSHA2.GetHashString(Nodes.item[Index].xml),Images[Index]);
   end;
 
-  function ReservedBaselineJpegMarker(const Image: TBytes): Boolean;
-  var Offset, SegmentSize: Integer; Code: Byte; Baseline: Boolean;
+  function NeedsJpegRecovery(const Image: TBytes): Boolean;
+  var Offset, SegmentSize: Integer; Code: Byte; Baseline, InScan, SeenScan: Boolean;
   begin
-    Result:=False; Baseline:=False; Offset:=2;
-    // Check the first scan only. Header bytes can legitimately look like markers.
-    while Offset+3<Length(Image) do
+    Result:=(Length(Image)>=4) and (Image[0]=$FF) and (Image[1]=$D8) and (Image[2]=$FF);
+    if not Result then Exit;
+    Baseline:=False; InScan:=False; SeenScan:=False; Offset:=2;
+    // Follow segment boundaries and scan markers. APP data may contain a
+    // thumbnail, and some encoders leave arbitrary bytes after the real EOI.
+    while Offset<Length(Image) do
     begin
+      if InScan then
+      begin
+        while (Offset<Length(Image)) and (Image[Offset]<>$FF) do Inc(Offset);
+      end
+      else
+      begin
+        // Some encoders pad APP segments with zeros outside the JPEG scan.
+        // Only skip these between segments, leaving entropy checks unchanged.
+        while (Offset<Length(Image)) and (Image[Offset]=0) do Inc(Offset);
+      end;
+      if Offset>=Length(Image) then Exit;
       if Image[Offset]<>$FF then Exit;
       while (Offset<Length(Image)) and (Image[Offset]=$FF) do Inc(Offset);
-      if Offset+2>=Length(Image) then Exit;
+      if Offset>=Length(Image) then Exit;
       Code:=Image[Offset]; Inc(Offset);
+      if Code=$D9 then Exit(not SeenScan);
+      if Code=$01 then Continue;
+      if InScan and ((Code=0) or ((Code>=$D0) and (Code<=$D7))) then Continue;
+      if (Code=0) or (Code=$D8) or ((Code>=$D0) and (Code<=$D7)) then Exit;
+      if InScan and Baseline and (Code>=$02) and (Code<=$BF) then Exit;
+      if Offset+1>=Length(Image) then Exit;
       SegmentSize:=Integer(Image[Offset])*256+Image[Offset+1];
       if (SegmentSize<2) or (SegmentSize>Length(Image)-Offset) then Exit;
       Inc(Offset,SegmentSize);
       if Code=$C0 then Baseline:=True;
-      if Code<>$DA then Continue;
-      if not Baseline then Exit;
-      while Offset<Length(Image)-1 do
-      begin
-        if Image[Offset]<>$FF then
-        begin
-          Inc(Offset);
-          Continue;
-        end;
-        repeat Inc(Offset) until (Offset>=Length(Image)) or (Image[Offset]<>$FF);
-        if Offset>=Length(Image) then Exit;
-        Code:=Image[Offset]; Inc(Offset);
-        // Stuffed bytes and restart markers are part of the scan.
-        if (Code<>0) and not ((Code>=$D0) and (Code<=$D7)) then
-          Exit((Code>=$02) and (Code<=$BF));
-      end;
-      Exit;
+      InScan:=(Code=$DA) or (InScan and (Code=$DC));
+      SeenScan:=SeenScan or InScan;
     end;
-  end;
-
-  function NeedsJpegRecovery(const Image: TBytes): Boolean;
-  begin
-    Result:=(Length(Image)>=4) and (Image[0]=$FF) and (Image[1]=$D8) and (Image[2]=$FF);
-    if not Result then Exit;
-    // Some encoders leave extra bytes after an otherwise usable end marker.
-    for var I:=Length(Image)-2 downto 2 do
-      if Image[I]=$FF then
-      begin
-        if Image[I+1]=$D9 then Exit(ReservedBaselineJpegMarker(Image));
-        if Image[I+1]=$DA then Break;
-      end;
   end;
 
   function DrawEpubMath(const N: IXMLDOMNode): Boolean;
@@ -5182,20 +5243,23 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
   end;
 
   function RedundantFB2ScanLabel(const Node: IXMLDOMNode): Boolean;
-  var Caption: string; Next, Image, Previous: IXMLDOMNode;
+  var Caption: string; Next, Image, Previous, Section: IXMLDOMNode;
   begin
     Result:=False;
-    if not Assigned(Node.parentNode) or (LocalName(Node.parentNode)<>'section') then Exit;
+    Section:=Node.parentNode;
+    if not Assigned(Section) or (LocalName(Section)<>'section') then Exit;
+    Caption:=Trim(Node.text);
+    if (Length(Caption)>19) or not Caption.StartsWith('Страница ') then Exit;
+    // Only scan-label candidates need a backward DOM lookup. MSXML can
+    // rescan all preceding siblings in a section with many paragraphs.
     Previous:=Node.previousSibling;
     while Assigned(Previous) and (Previous.nodeType<>NODE_ELEMENT) do Previous:=Previous.previousSibling;
     if Assigned(Previous) then Exit;
-    Caption:=Trim(Node.text);
-    if not Caption.StartsWith('Страница ') then Exit;
     if Assigned(DirectChild(Node,'a')) or Assigned(DirectChild(Node,'image')) then Exit;
     Next:=NextElement(Node.nextSibling);
     if not Assigned(Next) then Exit;
     if LocalName(Next)='image' then Image:=Next else Image:=WrappedFB2ScanImage(Next);
-    Result:=Assigned(Image) and (FB2ScanCaption(Node.parentNode,Attribute(Image,'alt'))=Caption);
+    Result:=Assigned(Image) and (FB2ScanCaption(Section,Attribute(Image,'alt'))=Caption);
   end;
 
   procedure Walk(const N: IXMLDOMNode; Depth: Integer; InsideTitle: Boolean = False;
@@ -5210,8 +5274,18 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     OuterTableSpans: TArray<TTableSpan>;
     ShadeStart, SpacerCountBefore, NoteBodyStart: Integer;
     ShadeColor: string;
+    function HasTextOnCurrentLine(Start: Integer): Boolean;
+    begin
+      Result:=False;
+      for var Index:=FText.Length-1 downto Start do
+      begin
+        if FText.Chars[Index]=#13 then Exit;
+        if not TCharacter.IsWhiteSpace(FText.Chars[Index]) then Exit(True);
+      end;
+    end;
     function WriteTableRow: Boolean;
     const CellHalfGap = 55;
+      MaxSingleCellLayoutText = 64*1024;
     var Cells: TArray<IXMLDOMNode>; Widths: TArray<Integer>; Cell, Properties, WidthNode, Merge, Part, ContentNode, TableNode: IXMLDOMNode;
       MergeKinds: TArray<TTableMerge>;
       CellInsets: TArray<Integer>;
@@ -5470,6 +5544,15 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         end;
         Cell:=Cell.nextSibling;
       end;
+      // Older HTML converters use one cell as the frame for the whole book.
+      // RichEdit can spend minutes laying out such a row. Walk its contents
+      // as regular blocks, including the actual tables nested inside the frame.
+      if (E='.epub') and not EpubFixedLayout and (TableLevel=0) and Assigned(TableNode) and
+        (Length(Cells)=1) and (LocalName(Cells[0])='td') and
+        not Assigned(TableNode.selectSingleNode('./*[2] | ./*[1][local-name()="tbody"]/*[2]')) and
+        MatchStr(LocalName(N.parentNode),['table','tbody']) and
+        (Attribute(Cells[0],'rowspan')='') and (Attribute(Cells[0],'colspan')='') and
+        (Length(Cells[0].text)>MaxSingleCellLayoutText) then Exit;
       if ((E='.epub') or (E='.fb2')) and not ExpandHTMLSpans then HTMLTableSpans:=nil;
       if Length(Cells)=0 then Exit;
       FHasTables:=True; Edge:=0;
@@ -5600,6 +5683,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     end;
     Name:=LocalName(N); NoteStart:=-1; InitialStart:=-1; ChapterInitial:=False; NoteTarget:=''; LinkStart:=-1;
     if (E='.fb2') and (Name='p') and RedundantFB2ScanLabel(N) then Exit;
+    if (E='.fb2') and (Name='выделено') then Name:='emphasis';
     if (Name='section') and Assigned(SavedQuoteSections) and
       SavedQuoteSections.ContainsKey(Attribute(N,'id')) then Name:='blockquote';
     if (E='.fb2') and (Name='section') then RepairSplitFB2Chapter(N);
@@ -5634,7 +5718,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       // Placement offsets and alignment names describe the drawing, not the text.
       if MatchStr(Name,['positionh','positionv']) and
         (VarToStr(N.namespaceURI)='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing') then Exit;
-      if (Name='pict') and (ReadWordHorizontalRule(N) or ReadWordAnchoredLine(N) or
+      if (Name='pict') and (ReadWordHorizontalRule(N) or ReadWordAnchoredLine(N) or ReadWordHorizontalConnector(N) or
         ReadWordPictureSpacer(N) or ReadWordMissingPicture(N) or ReadWordPageOverlay(N)) then Exit;
     end;
     if ((E='.fb2') and (Name='style') or (E='.epub') and (Name='span')) and ReadEbookWordSpacer(N) then Exit;
@@ -5775,6 +5859,31 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         else FBody.Append('\pard\ql\fi0\sa100 ');
     end;
     IsCode:=(Name='code') or (Name='pre');
+    var PreviousTag:=''; var PreviousClasses:=''; var PreviousID:='';
+    if ((E='.epub') or HasFB2Styles) and CSS.HasAdjacentRules then
+    begin
+      var Sibling:=N.previousSibling;
+      while Assigned(Sibling) and (Sibling.nodeType<>NODE_ELEMENT) do Sibling:=Sibling.previousSibling;
+      if Assigned(Sibling) then
+      begin
+        PreviousTag:=LocalName(Sibling);
+        PreviousID:=Attribute(Sibling,'id');
+        if not HasFB2Styles then PreviousClasses:=Attribute(Sibling,'class')
+        else if PreviousTag='style' then PreviousClasses:=Attribute(Sibling,'name')
+        else PreviousClasses:=Attribute(Sibling,'style');
+      end;
+    end;
+    var EpubDivStart:=-1;
+    if (E='.epub') and (Name='div') and not InsideTitle and Assigned(N.firstChild) then
+    begin
+      var Display:=CSS.Display(Name,Attribute(N,'class'),Attribute(N,'id'),Attribute(N,'style'),
+        PreviousTag,PreviousClasses,PreviousID);
+      if not Display.StartsWith('inline') and not MatchStr(Display,['contents','run-in']) then
+      begin
+        if HasTextOnCurrentLine(CellTextStart) then Paragraph;
+        EpubDivStart:=FText.Length;
+      end;
+    end;
     Anchor:=Attribute(N,'id');
     if (Anchor='') and (Name='a') then Anchor:=Attribute(N,'name');
     if E='.epub' then
@@ -5988,20 +6097,6 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         if Name='style' then Classes:=Attribute(N,'name') else Classes:=InlineStyle;
         InlineStyle:='';
       end;
-      var PreviousTag:=''; var PreviousClasses:=''; var PreviousID:='';
-      if CSS.HasAdjacentRules then
-      begin
-        var Sibling:=N.previousSibling;
-        while Assigned(Sibling) and (Sibling.nodeType<>NODE_ELEMENT) do Sibling:=Sibling.previousSibling;
-        if Assigned(Sibling) then
-        begin
-          PreviousTag:=LocalName(Sibling);
-          PreviousID:=Attribute(Sibling,'id');
-          if not HasFB2Styles then PreviousClasses:=Attribute(Sibling,'class')
-          else if PreviousTag='style' then PreviousClasses:=Attribute(Sibling,'name')
-          else PreviousClasses:=Attribute(Sibling,'style');
-        end;
-      end;
       CSSStyle:=CSS.RTF(Name,Classes,Attribute(N,'id'),InlineStyle,PreviousTag,PreviousClasses,PreviousID);
       // This alignment is already active through the paragraph mark.
       if (AppliedAlignment<>'') and (CSSStyle=AppliedAlignment+' ') then CSSStyle:='';
@@ -6029,7 +6124,17 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Ref:=Attribute(N,'href'); if Ref='' then Ref:=Attribute(N,'src');
       if VideoPoster<>'' then Ref:=VideoPoster;
       if Name='blip' then Ref:=Attribute(N,'embed');
-      if (E='.docx') and (Name='imagedata') then Ref:=Attribute(N,'id');
+      if (E='.docx') and (Name='imagedata') then
+      begin
+        Ref:=Attribute(N,'id');
+        if (Ref='') and Assigned(N.parentNode) and (LocalName(N.parentNode)='rect') and
+          (VarToStr(N.parentNode.namespaceURI)=VMLNamespace) then
+        begin
+          var Pattern:=N.parentNode.selectSingleNode('*[local-name()="fill" and namespace-uri()="'+
+            VMLNamespace+'" and @type="pattern"]');
+          if Assigned(Pattern) and Paths.ContainsKey(Attribute(Pattern,'id')) then Exit;
+        end;
+      end;
       try
         if (E='.docx') and Assigned(Zip) then
         begin
@@ -6318,6 +6423,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       FBody.Append('}');
     end;
     if IsParagraph and not FinishedFB2Paragraph then Paragraph;
+    if (EpubDivStart>=0) and HasTextOnCurrentLine(EpubDivStart) then Paragraph;
     if Assigned(TrailingRule) then Walk(TrailingRule,Depth+1);
     if (Name='pre') and (FText.Length>0) and (FText.Chars[FText.Length-1]<>#13) then Paragraph;
   end;
@@ -6539,7 +6645,29 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
   const DocumentStartAnchor = #0'html-start';
   var Match, AttributeMatch: TMatch; Token, Name, ActiveHeading, LinkTarget: string;
     Closing, HasCell, CollectLinks: Boolean; HeadingIndex, HeadingLevel, ActiveHeadingLevel, LinkStart: Integer;
-    HeadingRange: TReaderStyledRange; Attributes: TRegEx; Link: TReaderTextLink;
+    HeadingRange: TReaderStyledRange; Attributes, NamedEntities: TRegEx; Link: TReaderTextLink;
+    function Decode(const Text: string): string;
+    var Expanded: TStringBuilder; Start: Integer; Code: Word;
+    begin
+      if not Text.Contains('&') then Exit(Text);
+      // The RTL handles XML entities and numeric references. Translate
+      // the additional HTML names in the same pass, without double decoding.
+      Expanded:=TStringBuilder.Create;
+      try
+        Start:=1;
+        for var Entity in NamedEntities.Matches(Text) do
+        begin
+          Code:=ReaderHtmlEntityCode(Entity.Groups[1].Value);
+          if Code=0 then Continue;
+          Expanded.Append(Copy(Text,Start,Entity.Index-Start));
+          Expanded.Append('&#').Append(Integer(Code)).Append(';');
+          Start:=Entity.Index+Entity.Length;
+        end;
+        if Start=1 then Exit(TNetEncoding.HTML.Decode(Text));
+        Expanded.Append(Copy(Text,Start,MaxInt));
+        Result:=TNetEncoding.HTML.Decode(Expanded.ToString);
+      finally Expanded.Free; end;
+    end;
     procedure FinishLink;
     begin
       if (LinkTarget<>'') and (LinkStart<FText.Length) and (FLinks.Count<100000) then
@@ -6563,7 +6691,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         Text:='';
         for var GroupIndex:=2 to Min(4,Part.Groups.Count-1) do
           if Part.Groups[GroupIndex].Value<>'' then
-          begin Text:=TNetEncoding.HTML.Decode(Part.Groups[GroupIndex].Value); Break; end;
+          begin Text:=Decode(Part.Groups[GroupIndex].Value); Break; end;
         if Key='id' then Anchor:=Text else if Key='name' then Named:=Text else if Key='href' then Href:=Text
         else if Key='role' then Role:=Text else if Key='aria-level' then AriaLevel:=Text else Classes:=Text;
       end;
@@ -6594,12 +6722,13 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     LinkTarget:=''; LinkStart:=0; CollectLinks:=IsReaderHTML(E) or MatchText(E,['.mht','.mhtml']);
     if CollectLinks then FAnchors.TryAdd(DocumentStartAnchor,FText.Length);
     Attributes:=TRegEx.Create('([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|''([^'']*)''|([^\s>]+))',[roIgnoreCase]);
+    NamedEntities:=TRegEx.Create('&([A-Za-z][A-Za-z0-9]{0,7});');
     for Match in TRegEx.Matches(Value,ReaderHTMLTokenPattern,[roSingleLine,roIgnoreCase]) do
     begin
       Check; Token:=Match.Value;
       if Token.StartsWith('<![CDATA[') then begin AddText(Copy(Token,10,Length(Token)-12)); Continue; end;
       if Token.StartsWith('<!--') or LowerCase(Token).StartsWith('<script') or LowerCase(Token).StartsWith('<style') then Continue;
-      if not Token.StartsWith('<') or (Token='<') then begin AddText(TNetEncoding.HTML.Decode(Token)); Continue; end;
+      if not Token.StartsWith('<') or (Token='<') then begin AddText(Decode(Token)); Continue; end;
       AttributeMatch:=TRegEx.Match(Token,'^</?\s*([a-z0-9]+)',[roIgnoreCase]);
       if not AttributeMatch.Success then Continue;
       Name:=LowerCase(AttributeMatch.Groups[1].Value); Closing:=Token.StartsWith('</');
@@ -6832,6 +6961,62 @@ begin
       if Assigned(FirstSpineItem) and Assigned(Guide) then
       begin
         var OpeningID:=Attribute(FirstSpineItem,'idref');
+        var CoverOpeningID:='';
+        for var Index:=0 to Spine.childNodes.length-1 do
+        begin
+          var Entry:=Spine.childNodes.item[Index];
+          if (LocalName(Entry)='itemref') and not SameText(Attribute(Entry,'linear'),'no') then
+          begin
+            CoverOpeningID:=Attribute(Entry,'idref');
+            Break;
+          end;
+        end;
+        if not Paths.ContainsKey(CoverOpeningID) and
+          TRegEx.IsMatch(CoverOpeningID,'(?:^|[_.-])cover(?:$|[_.-])',[roIgnoreCase]) then
+        begin
+          var GuidePath:='';
+          var GuideCovers:=0;
+          for var Index:=0 to Guide.childNodes.length-1 do
+          begin
+            var Reference:=Guide.childNodes.item[Index];
+            if (LocalName(Reference)<>'reference') or not SameText(Attribute(Reference,'type'),'cover') then Continue;
+            GuidePath:=Attribute(Reference,'href'); Inc(GuideCovers);
+          end;
+          if (GuideCovers=1) and (GuidePath<>'') and not GuidePath.Contains('#') and not GuidePath.Contains('?') then
+            try
+              GuidePath:=ZipPath(PackagePath,GuidePath);
+              var CoverResourceID:='';
+              var CoverHref:='';
+              var CoverMatches:=0;
+              for var Index:=0 to Manifest.childNodes.length-1 do
+              begin
+                var Resource:=Manifest.childNodes.item[Index];
+                if (LocalName(Resource)<>'item') or not MatchText(Attribute(Resource,'media-type'),
+                  ['application/xhtml+xml','application/x-ibooks-html']) then Continue;
+                var Href:=Attribute(Resource,'href');
+                if (Href='') or Href.Contains('#') or Href.Contains('?') or (ZipPath(PackagePath,Href)<>GuidePath) then Continue;
+                CoverResourceID:=Attribute(Resource,'id'); CoverHref:=Href; Inc(CoverMatches);
+              end;
+              var OpeningReferences:=0;
+              for var Index:=0 to Spine.childNodes.length-1 do
+              begin
+                var Entry:=Spine.childNodes.item[Index];
+                if LocalName(Entry)<>'itemref' then Continue;
+                var EntryID:=Attribute(Entry,'idref');
+                if EntryID=CoverOpeningID then Inc(OpeningReferences);
+                if (EntryID=CoverResourceID) and not SameText(Attribute(Entry,'linear'),'no') then Inc(CoverMatches);
+              end;
+              var KnownHref: string;
+              if (CoverResourceID<>'') and (CoverMatches=1) and (OpeningReferences=1) and
+                Paths.TryGetValue(CoverResourceID,KnownHref) and (KnownHref=CoverHref) and (Zip.IndexOf(GuidePath)>=0) then
+              begin
+                Paths.Add(CoverOpeningID,CoverHref);
+                Warnings.Add('Восстановлена ссылка на обложку в порядке чтения EPUB.');
+              end;
+            except
+              on E: Exception do if E.ClassType<>Exception then raise;
+            end;
+        end;
         var Hrefs: TArray<string>;
         for var Index:=0 to Manifest.childNodes.length-1 do
         begin

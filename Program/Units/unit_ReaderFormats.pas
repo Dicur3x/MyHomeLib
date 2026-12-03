@@ -264,12 +264,42 @@ var Stream: TFileStream; Bytes: TBytes; Prefix, Wide: string; Zip: TZipFile; N: 
     Result:=Cardinal(Bytes[Offset]) or (Cardinal(Bytes[Offset+1]) shl 8) or
       (Cardinal(Bytes[Offset+2]) shl 16) or (Cardinal(Bytes[Offset+3]) shl 24);
   end;
+  function HasBinaryTextSamples: Boolean;
+  const SampleSize = 4096;
+  var Input: TFileStream; Sample: TBytes; Position: Int64; Controls, Distinct: Integer;
+    Counts: array[0..31] of Integer;
+  begin
+    Result:=False;
+    if SourceSize<=Length(Bytes) then Exit;
+    SetLength(Sample,SampleSize);
+    Input:=TFileStream.Create(FileName,fmOpenRead or fmShareDenyNone);
+    try
+      // Check for a binary body after an otherwise plausible text prefix.
+      for var Part:=1 to 4 do
+      begin
+        Position:=Min(SourceSize-SampleSize,(SourceSize div 4)*Part);
+        if Position<Length(Bytes) then Continue;
+        Input.Position:=Position;
+        Input.ReadBuffer(Sample[0],SampleSize);
+        Controls:=0; Distinct:=0; FillChar(Counts,SizeOf(Counts),0);
+        for var Value in Sample do
+          if (Value<32) and not (Value in [9,10,12,13]) then
+          begin
+            Inc(Controls);
+            Inc(Counts[Value]);
+            if Counts[Value]=8 then Inc(Distinct);
+          end;
+        if (Controls>=64) and (Distinct>=4) then Exit(True);
+      end;
+    finally Input.Free; end;
+  end;
   function TextFormat: string;
-  var B: Byte; C: Char; Text, Extension: string; Visible: Boolean;
+  var B: Byte; C: Char; Text, Extension: string; Visible, UTF16: Boolean;
   begin
     Result:=''; Visible:=False;
     if Length(Bytes)=0 then Exit;
-    if (Length(Bytes)>=2) and (((Bytes[0]=$FF) and (Bytes[1]=$FE)) or ((Bytes[0]=$FE) and (Bytes[1]=$FF))) then
+    UTF16:=(Length(Bytes)>=2) and (((Bytes[0]=$FF) and (Bytes[1]=$FE)) or ((Bytes[0]=$FE) and (Bytes[1]=$FF)));
+    if UTF16 then
     begin
       if Bytes[0]=$FF then Text:=TEncoding.Unicode.GetString(Bytes,2,(Length(Bytes)-2) and not 1)
       else Text:=TEncoding.BigEndianUnicode.GetString(Bytes,2,(Length(Bytes)-2) and not 1);
@@ -286,6 +316,7 @@ var Stream: TFileStream; Bytes: TBytes; Prefix, Wide: string; Zip: TZipFile; N: 
         if B>32 then Visible:=True;
       end;
     if not Visible then Exit;
+    if not UTF16 and HasBinaryTextSamples then Exit('.bin');
     Extension:=LowerCase(ExtractFileExt(FileName));
     if InList(Extension,'|txt|faq|md|markdown|') then Result:=Extension
     else Result:='.txt';
@@ -467,6 +498,7 @@ begin
   try
     Extension:=DetectReaderExtension(InputName);
     if Extension='.php' then raise EReadError.Create('Файл содержит PHP-код. Для чтения нужен файл книги.');
+    if Extension='.bin' then raise EReadError.Create('Файл содержит двоичные данные. Не удалось распознать формат книги.');
     if (Extension='') or SameText(Extension,ExtractFileExt(InputName)) then
     begin KeepResult:=True; Exit; end;
     // Native document containers retain their dedicated reader identity.

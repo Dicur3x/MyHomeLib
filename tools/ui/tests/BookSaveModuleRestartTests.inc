@@ -418,8 +418,9 @@ begin
         Images.ItemIndex:=BOOK_QUALITY_MAXIMUM; Images.OnChange(Images);
         Grayscale.Checked:=True; Subfolders.Checked:=False;
       end;
-      Require(not (Form.FindComponent('SkipDamagedFB2Image') as TCheckBox).Visible,
-        'PDF in a ZIP shows a setting for FB2 images');
+      Require((Form.FindComponent('SaveRestoreDamaged') as TCheckBox).Visible and
+        (Form.FindComponent('SaveRestoreDamaged') as TCheckBox).Checked,
+        'Damage recovery is unavailable for PDF in a ZIP');
       Require(not FileExists(Folder+'module-output\После обновления.epub'),
         'Save As created output before approval');
       Form.ModalResult:=mrOk;

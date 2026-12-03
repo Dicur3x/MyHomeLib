@@ -27,10 +27,11 @@ type
 
 function PDFWorkerAvailable: Boolean;
 function OpenCorrectedPDF(const FileName: string; FontEncoding: Boolean = False): TFileStream;
+function OpenRecoveredPDF(const FileName: string; out MissingPages: TArray<Integer>): TFileStream;
 
 implementation
 
-uses System.IOUtils, System.Hash, System.Math, unit_MHLExternalTools, unit_ComponentUsage,
+uses System.IOUtils, System.Hash, System.Math, System.RegularExpressions, unit_MHLExternalTools, unit_ComponentUsage,
   unit_BookCache, unit_BookDeletionSpace, unit_FormatComponents, dm_user;
 
 function PDFWorkerAvailable: Boolean;
@@ -62,7 +63,9 @@ begin
   end;
 end;
 
-function OpenCorrectedPDF(const FileName: string; FontEncoding: Boolean): TFileStream;
+type TPDFCorrection = (pcLegacyEncoding, pcFontEncoding, pcCrossReferences);
+
+function OpenPDFCopy(const FileName: string; Correction: TPDFCorrection): TFileStream;
 var Source: TStream; Candidate: TFileStream; Prefix: TBytes;
   Header, Original, Python, Script, Wheel, Prepared, Temporary, Key, CacheRoot: string;
   FontMapping, CacheFolder, SystemDrive: string;
@@ -71,17 +74,18 @@ var Source: TStream; Candidate: TFileStream; Prefix: TBytes;
 begin
   Result:=nil;
   Wheel:='';
-  if FontEncoding then
-  begin
-    Script:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf_font_encoding.py');
-    Wheel:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf-runtime/pypdf.whl');
-    if not FileExists(Wheel) then Exit;
-    SourceLimit:=512*1024*1024;
-  end
-  else
+  if Correction=pcLegacyEncoding then
   begin
     Script:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf_legacy_encoding.py');
     SourceLimit:=16*1024*1024;
+  end
+  else
+  begin
+    if Correction=pcFontEncoding then Script:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf_font_encoding.py')
+    else Script:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf_container_recovery.py');
+    Wheel:=TPath.Combine(Settings.AppPath,'tools/bookconvert/pdf-runtime/pypdf.whl');
+    if not FileExists(Wheel) then Exit;
+    SourceLimit:=512*1024*1024;
   end;
   Python:=FindBookProcessingPython(Settings.AppPath);
   if (Python='') or not FileExists(Script) then Exit;
@@ -91,13 +95,20 @@ begin
     SetLength(Prefix,512); Source.ReadBuffer(Prefix[0],Length(Prefix));
     Header:=TEncoding.ANSI.GetString(Prefix);
     if not Header.StartsWith('%PDF-') then Exit;
-    if not FontEncoding and (not Header.StartsWith('%PDF-1.3') or not Header.Contains('/Linearized')) then Exit;
+    if (Correction=pcLegacyEncoding) and (not Header.StartsWith('%PDF-1.3') or not Header.Contains('/Linearized')) then Exit;
+    if Correction=pcCrossReferences then
+    begin
+      SetLength(Prefix,Min(Int64(32768),Source.Size));
+      Source.Position:=Source.Size-Length(Prefix);
+      Source.ReadBuffer(Prefix[0],Length(Prefix));
+      if TEncoding.ANSI.GetString(Prefix).Contains('%%EOF') then Exit;
+    end;
     if Canceled then Abort;
     Original:=BookCacheSource(FileName); if Original='' then Original:=FileName;
     CacheRoot:=BookCachePath;
     Key:=BookCacheInputStamp(FileName,Original,SourceLimit)+'|'+THashSHA2.GetHashStringFromFile(Script);
     if Wheel<>'' then Key:=Key+'|'+THashSHA2.GetHashStringFromFile(Wheel);
-    if FontEncoding then
+    if Correction=pcFontEncoding then
     begin
       FontMapping:=TPath.Combine(ExtractFilePath(Script),'pdf_truetype_mapping.py');
       if FileExists(FontMapping) then Key:=Key+'|'+THashSHA2.GetHashStringFromFile(FontMapping);
@@ -165,6 +176,45 @@ begin
       Result:=OpenPDFCorrection(Prepared,False);
     end;
   finally Source.Free; end;
+end;
+
+function OpenCorrectedPDF(const FileName: string; FontEncoding: Boolean): TFileStream;
+begin
+  if FontEncoding then Result:=OpenPDFCopy(FileName,pcFontEncoding)
+  else Result:=OpenPDFCopy(FileName,pcLegacyEncoding);
+end;
+
+function OpenRecoveredPDF(const FileName: string; out MissingPages: TArray<Integer>): TFileStream;
+var Data: TBytes; Header: TMatch; Total, Page, Previous: Integer; Fields: TArray<string>;
+begin
+  MissingPages:=nil;
+  Result:=OpenPDFCopy(FileName,pcCrossReferences);
+  if not Assigned(Result) then Exit;
+  try
+    SetLength(Data,Min(Int64(32768),Result.Size));
+    Result.Position:=Result.Size-Length(Data);
+    Result.ReadBuffer(Data[0],Length(Data));
+    Result.Position:=0;
+    Header:=TRegEx.Match(TEncoding.ANSI.GetString(Data),
+      '(?m)^% HomeLibre PDF recovery: ([0-9]{1,4});([0-9,]*)\r?$');
+    if not Header.Success or not TryStrToInt(Header.Groups[1].Value,Total) or (Total<1) or (Total>5000) then
+    begin FreeAndNil(Result); Exit; end;
+    if Header.Groups[2].Value='' then Exit;
+    Fields:=Header.Groups[2].Value.Split([',']);
+    if Length(Fields)>=Total then begin FreeAndNil(Result); Exit; end;
+    SetLength(MissingPages,Length(Fields));
+    Previous:=0;
+    for var I:=0 to High(Fields) do
+    begin
+      if not TryStrToInt(Fields[I],Page) or (Page<=Previous) or (Page>Total) then
+      begin MissingPages:=nil; FreeAndNil(Result); Exit; end;
+      MissingPages[I]:=Page-1;
+      Previous:=Page;
+    end;
+  except
+    FreeAndNil(Result);
+    raise;
+  end;
 end;
 
 procedure WriteExact(Handle: THandle; const Buffer; Count: Cardinal);

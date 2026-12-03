@@ -163,6 +163,233 @@ begin
   end;
 end;
 
+function RecoverShiftedCompoundDOC(const SourceFile, TextName: string; const CheckCanceled: TProc;
+  out Warning: string): Boolean;
+const
+  SectorSize = 512;
+  EndOfChain = $FFFFFFFE;
+  MaxSourceSize = 64*1024*1024;
+  MaxStoryLength = 4000000;
+var
+  Raw: TBytes;
+  Fat: TArray<Cardinal>;
+  Seen: TArray<Boolean>;
+  Input: TFileStream;
+  HeaderFatCount, SectorCount, Directory, DirectoryGap, Difat, Shift: Integer;
+  WordSector, WordSize, TableSector, TableSize, WordBase, TableBase, Lid: Integer;
+  WordTable, Recovered: string;
+  Story: TStringBuilder;
+  Page: TEncoding;
+
+  function U16(const Position: Integer): Word;
+  begin
+    Move(Raw[Position], Result, SizeOf(Result));
+  end;
+
+  function U32(const Position: Integer): Cardinal;
+  begin
+    Move(Raw[Position], Result, SizeOf(Result));
+  end;
+
+  function WithinFile(const Offset, Size: Int64): Boolean;
+  begin
+    Result := (Offset >= SectorSize) and (Size > 0) and (Offset + Size <= Length(Raw));
+  end;
+
+  function SectorOffset(const Sector, Gap: Integer): Integer;
+  begin
+    Result := (Sector+1)*SectorSize-Gap;
+  end;
+
+  function ReadUniqueFat(const Gap: Integer): Boolean;
+  var Position, Index: Integer; Sector: Cardinal;
+  begin
+    Result := False;
+    Position := SectorOffset(Difat, Gap);
+    if not WithinFile(Position, SectorSize) or (U32(Position+SectorSize-4)<>EndOfChain) then Exit;
+    Seen[Difat] := True;
+    for Index := 0 to High(Fat) do
+    begin
+      if Index < 109 then Sector := U32(76+Index*4)
+      else Sector := U32(Position+(Index-109)*4);
+      if (Sector>=Cardinal(SectorCount)) or Seen[Sector] then Exit;
+      Seen[Sector] := True;
+      Fat[Index] := Sector;
+    end;
+    Result := True;
+  end;
+
+  function ReadStreamEntry(const Position: Integer; out Start, Size: Integer): Boolean;
+  var LengthLow, StartLow: Cardinal;
+  begin
+    LengthLow := U32(Position+120);
+    StartLow := U32(Position+116);
+    Result := (Raw[Position+66]=2) and (LengthLow>=4096) and (LengthLow<=MaxSourceSize) and
+      (U32(Position+124)=0) and (StartLow<Cardinal(SectorCount));
+    if Result then
+    begin
+      Start := Integer(StartLow);
+      Size := Integer(LengthLow);
+    end;
+  end;
+
+  function ContiguousChain(const Start, Size, FatGap: Integer): Boolean;
+  var Index, Last, FatIndex, Entry: Integer; Next: Cardinal;
+  begin
+    Result := False;
+    Last := Start+(Size-1) div SectorSize;
+    if Last>=SectorCount then Exit;
+    for Index := Start to Last do
+    begin
+      FatIndex := Index div 128;
+      if FatIndex>=Length(Fat) then Exit;
+      Entry := SectorOffset(Fat[FatIndex], FatGap)+(Index mod 128)*4;
+      if not WithinFile(Entry,4) then Exit;
+      Next := U32(Entry);
+      if Index=Last then
+      begin
+        if Next<>EndOfChain then Exit;
+      end
+      else if Next<>Cardinal(Index+1) then Exit;
+    end;
+    Result := True;
+  end;
+
+  function ExtractStory: Boolean;
+  var P, FibLongs, FibPairs, TextLength, Clx, ClxSize, Stop, PieceCount,
+    Index, StartCP, EndCP, Piece, Count, StartByte: Integer;
+    Position, LengthLong, Stored: Cardinal;
+    Compressed: Boolean;
+  begin
+    Result := False;
+    if WordSize<512 then Exit;
+    P := WordBase+32;
+    if U16(P)<>14 then Exit;
+    FibLongs := P+2+2*U16(P);
+    if U16(FibLongs)<22 then Exit;
+    FibPairs := FibLongs+2+4*U16(FibLongs);
+    if (FibPairs+2+34*8>WordBase+512) or (U16(FibPairs)<34) then Exit;
+    LengthLong := U32(FibLongs+2+3*4);
+    if (LengthLong<32) or (LengthLong>MaxStoryLength) then Exit;
+    TextLength := Integer(LengthLong);
+    Position := U32(FibPairs+2+33*8);
+    LengthLong := U32(FibPairs+6+33*8);
+    if (Position>=Cardinal(TableSize)) or (LengthLong>Cardinal(TableSize)-Position) or
+      (LengthLong<9) then Exit;
+    Clx := TableBase+Integer(Position);
+    ClxSize := Integer(LengthLong);
+    Stop := Clx+ClxSize;
+    P := Clx;
+    while (P+3<=Stop) and (Raw[P]=1) do Inc(P,3+U16(P+1));
+    if (P+5>Stop) or (Raw[P]<>2) or (U32(P+1)<>Cardinal(Stop-P-5)) or ((Stop-P-9) mod 12<>0) then Exit;
+    PieceCount := (Stop-P-9) div 12;
+    if (PieceCount<1) or (PieceCount>16384) then Exit;
+    Inc(P,5);
+    if U32(P)<>0 then Exit;
+    Piece := P+4*(PieceCount+1);
+    for Index := 0 to PieceCount-1 do
+    begin
+      if (Index mod 256)=0 then CheckCanceled;
+      if U32(P+4*(Index+1))>MaxStoryLength then Exit;
+      StartCP := U32(P+4*Index);
+      EndCP := U32(P+4*(Index+1));
+      if EndCP<StartCP then Exit;
+      if StartCP>=TextLength then Break;
+      if EndCP>TextLength then EndCP := TextLength;
+      Count := EndCP-StartCP;
+      if Count=0 then Continue;
+      Stored := U32(Piece+8*Index+2);
+      if (Stored and $80000000)<>0 then Exit;
+      Compressed := (Stored and $40000000)<>0;
+      StartByte := Integer(Stored and $3FFFFFFF);
+      if Compressed then StartByte := StartByte div 2 else Count := Count*2;
+      if (StartByte<32) or (StartByte+Count>WordSize) then Exit;
+      if Compressed then Story.Append(Page.GetString(Raw,WordBase+StartByte,Count))
+      else Story.Append(TEncoding.Unicode.GetString(Raw,WordBase+StartByte,Count));
+    end;
+    Result := Story.Length=TextLength;
+  end;
+
+begin
+  Result := False;
+  Input := TFileStream.Create(SourceFile,fmOpenRead or fmShareDenyWrite);
+  try
+    if (Input.Size<4*SectorSize) or (Input.Size>MaxSourceSize) or (Input.Size mod SectorSize=0) then Exit;
+    SetLength(Raw,SectorSize);
+    Input.ReadBuffer(Raw[0],SectorSize);
+    if (U32(0)<>$E011CFD0) or (U32(4)<>$E11AB1A1) or (U16(26)<>3) or
+      (U16(28)<>$FFFE) or (U16(30)<>9) or (U32(72)<>1) then Exit;
+    if (U32(44)<=109) or (U32(44)>236) or (U32(48)>=Cardinal(Input.Size div SectorSize)) or
+      (U32(68)>=Cardinal(Input.Size div SectorSize)) then Exit;
+    HeaderFatCount := U32(44);
+    Difat := U32(68);
+    SectorCount := (Integer(Input.Size)+SectorSize-1) div SectorSize-1;
+    DirectoryGap := SectorSize-Integer(Input.Size mod SectorSize);
+    Directory := SectorOffset(U32(48), DirectoryGap);
+    Input.Position := 0;
+    SetLength(Raw,Integer(Input.Size));
+    Input.ReadBuffer(Raw[0],Length(Raw));
+  finally Input.Free; end;
+  CheckCanceled;
+  if not WithinFile(Directory,SectorSize) or (Raw[Directory+66]<>5) or
+    (TEncoding.Unicode.GetString(Raw,Directory,20)<>'Root Entry') then Exit;
+  WordSector := -1; WordSize := 0; TableSector := -1; TableSize := 0;
+  // The supported recovery has an intact first directory sector and streams
+  // with complete, contiguous chains. It does not interpret unrelated sectors.
+  for var Entry := 1 to 3 do
+  begin
+    var Pos := Directory+Entry*128;
+    var NameSize := U16(Pos+64);
+    if (NameSize<4) or (NameSize>64) or Odd(NameSize) or (U16(Pos+NameSize-2)<>0) then Continue;
+    var Name := TEncoding.Unicode.GetString(Raw,Pos,NameSize-2);
+    if Name='WordDocument' then
+      if not ReadStreamEntry(Pos, WordSector, WordSize) then Exit;
+    if (Name='0Table') or (Name='1Table') then
+    begin
+      if (TableSector<>-1) or not ReadStreamEntry(Pos, TableSector, TableSize) then Exit;
+      WordTable := Name;
+    end;
+  end;
+  if (WordSector<0) or (TableSector<0) then Exit;
+  WordBase := SectorOffset(WordSector,0);
+  if not WithinFile(WordBase,WordSize) or (U16(WordBase)<>$A5EC) or (U16(WordBase+2)<$C1) or
+    ((U16(WordBase+10) and $8100)<>0) then Exit;
+  if ((U16(WordBase+10) and $0200)<>0) <> (WordTable='1Table') then Exit;
+  Lid := U16(WordBase+6) and $03FF;
+  SetLength(Fat,HeaderFatCount);
+  SetLength(Seen,SectorCount);
+  Page := nil;
+  Story := TStringBuilder.Create;
+  try
+    if Lid in [$02,$19,$22,$23,$2F,$3F,$44] then Page := TEncoding.GetEncoding(1251)
+    else Page := TEncoding.GetEncoding(1252);
+    for Shift := 1 to SectorSize-1 do
+    begin
+      FillChar(Seen[0],Length(Seen),0);
+      if not ReadUniqueFat(Shift) then Continue;
+      // The final directory can have a different displacement from the DIFAT.
+      // Accept either only when it validates the complete FAT chain.
+      if not (ContiguousChain(WordSector,WordSize,Shift) or ContiguousChain(WordSector,WordSize,DirectoryGap)) or
+        not (ContiguousChain(TableSector,TableSize,Shift) or ContiguousChain(TableSector,TableSize,DirectoryGap)) then Continue;
+      TableBase := SectorOffset(TableSector, Shift);
+      if not WithinFile(TableBase,TableSize) then Continue;
+      Story.Clear;
+      if not ExtractStory then Continue;
+      if Result then Exit(False);
+      Result := True;
+      Recovered := Story.ToString;
+    end;
+  finally Story.Free; Page.Free; end;
+  if not Result then Exit;
+  var Text := Recovered;
+  Warning := RecoveredDOCWarning+sLineBreak+'Восстановлен основной текст. Оформление, иллюстрации и отдельные примечания не перенесены.';
+  Text := TRegEx.Replace(Text,'\x01+','[Данные объекта недоступны]');
+  Text := TRegEx.Replace(Text,'[\x00-\x08\x0E-\x1F]','');
+  Text := TRegEx.Replace(Text,'\r\n?|\x0B|\x0C',sLineBreak);
+  CheckCanceled;
+  TFile.WriteAllText(TextName,Text,TEncoding.UTF8);
+end;
+
 function RecoverDamagedDOCText(const SourceFile, TextName: string; const CheckCanceled: TProc;
   out Warning: string): Boolean;
 const
@@ -270,7 +497,8 @@ begin
     end;
     CheckPassword;
     Legacy:=Log.DataString.Contains('ERROR OLD');
-    if not Legacy and RecoverDamagedDOCText(SourceFile,TextName,CheckCanceled,Warning) then
+    if not Legacy and (RecoverShiftedCompoundDOC(SourceFile,TextName,CheckCanceled,Warning) or
+      RecoverDamagedDOCText(SourceFile,TextName,CheckCanceled,Warning)) then
     begin
       Partial:=True;
       Exit(TextName);

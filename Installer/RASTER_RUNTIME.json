@@ -48,7 +48,7 @@
   "viewer_helper": {
     "path": "HomeLibDjvu.exe",
     "architecture": "Win32",
-    "sha256": "68b8c5f03944f5457e2447bdf8397704902fb5d5dc4e92c15f7a2ad199c2c6a0",
+    "sha256": "ae054f0b32b4e27b0c2bad21702214fc34724f021babda939ade7858d6c93b4e",
     "source": "Utils/HomeLibreDjvu/HomeLibreDjvu.dpr",
     "recovery_source": "Utils/HomeLibreDjvu/unit_DjvuRecovery.pas",
     "protocol": "Program/Units/unit_DjvuProtocol.pas",

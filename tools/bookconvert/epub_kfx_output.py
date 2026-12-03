@@ -25,7 +25,34 @@ def omitted_publication_fields(api, source):
     fields = ['ISBN'] if any(api.epub_isbn_identifiers(metadata)) else []
     fields.extend(label for name, label in (('subject', 'жанры и темы'), ('rights', 'сведения о правах'))
                   if any(api.plain(node) for node in api.children(metadata, name)))
+    for key, label in ((api.EPUB_CITY, 'город издания'), (api.EPUB_KEYWORDS, 'ключевые слова'),
+                       (api.EPUB_PUBLISHER_SERIES, 'издательские серии')):
+        if api.epub_custom_metadata(metadata, key).strip():
+            fields.append(label)
+    if len(api.read_epub_people(metadata)[1]) > 1:
+        fields.append('дополнительные переводчики')
+    if len(api.read_epub_series(metadata)) > 1:
+        fields.append('дополнительные книжные серии')
     return fields
+
+
+def prepare_series(api, metadata):
+    if metadata is None:
+        return False
+    standard = list(api.standard_epub_series(metadata))
+    if len(standard) > 1:
+        # The KFX writer uses the last collection it finds, but Kindle has
+        # only one series slot. Retain the book's primary series.
+        removed = [node for node, _ in standard[1:]]
+        references = {'#' + node.get('id') for node in removed if node.get('id')}
+        for node in list(metadata):
+            if node in removed or node.get('refines') in references:
+                metadata.remove(node)
+        return True
+    if not standard and (series := api.read_epub_series(metadata)):
+        api.write_epub_series(metadata, series[:1])
+        return True
+    return False
 
 
 def convert(api, source, output, writer, tools, warnings, check, run_writer):
@@ -54,6 +81,7 @@ def convert(api, source, output, writer, tools, warnings, check, run_writer):
             raise api.ConversionError('KFX: модуль SVG не создал изображение допустимого размера.')
         return bitmap.read_bytes()
 
+    fields = omitted_publication_fields(api, source)
     compatible = work / 'kindle-source.epub'
     gif_images = {}
     with GifFrameDecoder(api, tools, work, check) as decoder:
@@ -65,13 +93,13 @@ def convert(api, source, output, writer, tools, warnings, check, run_writer):
             return gif_images[key]
 
         if prepare(api, source, compatible, render, check, lambda data: decode_webp(book, data), gif,
-                   warnings=warnings):
+                   warnings=warnings, prepare_metadata=prepare_series):
             warnings.add('Для совместимости с Kindle часть изображений в копии сохранена в PNG.')
         if compatible.exists():
             source = compatible
     warnings.add('При сохранении в формате Kindle оформление и разбиение текста на страницы могут измениться.')
     run_writer(api, [str(writer), 'convert', '-t', 'kfx', str(source), str(output)], work, check)
-    if fields := omitted_publication_fields(api, source):
+    if fields:
         format_name = output.suffix[1:].upper()
         warnings.add(f'{api.KFX_METADATA_LOSS} {format_name} — {", ".join(fields)}. '
-                     'Чтобы сохранить эти сведения в файле, выберите AZW3 для переноса по USB или EPUB для отправки через Send to Kindle.')
+                     'Чтобы сохранить эти сведения в файле, выберите EPUB для отправки через Send to Kindle.')

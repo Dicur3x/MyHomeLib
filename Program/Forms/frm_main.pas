@@ -1458,7 +1458,7 @@ uses
   unit_Utils,
   ShlObj,
   unit_ExportToDevice,
-  unit_BookExportResults, unit_BookExportSelection, unit_BookExportPlan, unit_BookSendOptions, unit_BookOutput,
+  unit_BookExportResults, unit_BookExportSelection, unit_BookExportPlan, unit_BookSendOptions, unit_BookOutput, unit_BookSavePolicy,
   unit_Helpers,
   unit_Errors,
   unit_Logger,
@@ -8445,7 +8445,7 @@ begin
         procedure(ID: string) begin Required:=ID; end, ImageQuality,
         KeepSourceFormat, KeepFB2EPUB, ZipEachBook,
         procedure(IDs:TArray<string>) begin RequiredIDs:=IDs; if Length(IDs)>0 then Required:=IDs[0]; end,
-        NameCollision,SendOptions.Grayscale,SendOptions.SkipDamagedFB2Image,SendOptions.FillCatalogueMetadata);
+        NameCollision,SendOptions.Grayscale,SendOptions.StopOnDamage,SendOptions.FillCatalogueMetadata);
       StatusMessage := Format('Экспортировано книг: %d из %d. Остальные отметки сохранены.',
         [SuccessfulBookExportCount(Results), Length(BookIDList)]);
     end;
@@ -8681,7 +8681,7 @@ end;
 
 procedure TfrmMain.OpenCatalogueReader(const Resolved, Snapshot: TBookRecord;
   const LibraryNamespace: string; RequirePersonal: Boolean; const InitialSearch: string);
-var Request: TReaderSessionRequest; Next: TBookRecord; Volume: TReaderCatalogueVolume;
+var Request: TReaderSessionRequest; Next, ReaderBook: TBookRecord; Volume: TReaderCatalogueVolume;
 begin
   Volume:=Default(TReaderCatalogueVolume);
   if (Snapshot.BookKey.BookID>0) and (Snapshot.SeriesID>0) and (Snapshot.SeqNumber>0) then
@@ -8697,7 +8697,13 @@ begin
       end;
     except on E: Exception do LogDiagnosticError('catalogue-next-volume',E); end;
   RegisterReaderNoteBook(ResolveReaderSettingsFile(Settings.DataDir),Snapshot,LibraryNamespace);
-  Request:=CreateReaderSession(TPath.Combine(Settings.DataDir,'ReaderSessions'),Resolved,
+  ReaderBook:=Resolved;
+  if Snapshot.BookKey.BookID>0 then
+    try
+      ReaderBook.ExportCatalogueMetadata:=BookSaveCatalogueData(Snapshot,
+        FSystemData.GetCollection(Snapshot.BookKey.DatabaseID));
+    except on E: Exception do LogDiagnosticError('catalogue-reader-export-metadata',E); end;
+  Request:=CreateReaderSession(TPath.Combine(Settings.DataDir,'ReaderSessions'),ReaderBook,
     ReaderHistoryName(Snapshot,LibraryNamespace),ResolveReaderSettingsFile(Settings.DataDir),
     RequirePersonal,'','',CatalogueRecentBooks(Snapshot.BookKey),@Volume,InitialSearch);
   try

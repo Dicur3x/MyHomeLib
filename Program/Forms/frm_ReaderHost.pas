@@ -1090,6 +1090,7 @@ begin
           FExportBook:=FileBook(ExistingBookCacheFile(Original)); FExportBook.Title:=FBook.Title;
           FExportBook.Authors:=Copy(FBook.Authors);
           FExportBook.Lang:=FBook.Lang;
+          FExportBook.ExportCatalogueMetadata:=FBook.ExportCatalogueMetadata;
           PrepareReaderFileInBackground(Self,FExportBook,True,
             procedure(Prepared: string)
             begin

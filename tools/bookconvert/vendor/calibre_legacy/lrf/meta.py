@@ -6,6 +6,9 @@ from .. import xmlcompat as etree
 from ..compat import LRFParseError, bounded_zlib, xml_text
 
 
+_MAX_LRF_OBJECTS = 100_000
+
+
 class LRFMetaFile:
     def __init__(self, stream):
         self._file = stream
@@ -17,7 +20,12 @@ class LRFMetaFile:
         self.root_object_id = struct.unpack_from('<I', header, 12)[0]
         self.binding, self.color_depth = header[36], header[46]
         self.number_of_objects, self.object_index_offset = struct.unpack_from('<QQ', header, 16)
-        if not 0 < self.number_of_objects <= 20000 or self.object_index_offset < 78 or self.object_index_offset + 16 * self.number_of_objects > self._size:
+        index_end = self.object_index_offset + 16 * self.number_of_objects
+        if (
+            not 0 < self.number_of_objects <= _MAX_LRF_OBJECTS
+            or self.object_index_offset < 78
+            or index_end > self._size
+        ):
             raise LRFParseError('Invalid LRF object index')
         self.dpi = struct.unpack_from('<H', header, 38)[0]
         self.width, self.height = struct.unpack_from('<HH', header, 42)

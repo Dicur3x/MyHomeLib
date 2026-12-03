@@ -306,7 +306,7 @@ def book_processing_sources():
                 'tools/bookconvert/SAVE_OPTIONS_API.txt', 'tools/bookconvert/pdf_legacy_encoding.py',
                 'tools/bookconvert/pdf_truetype_mapping.py',
                 'tools/bookconvert/epub_recovery.py',
-                'tools/python/python313.zip', 'tools/python/python313._pth',
+                'tools/bookconvert/pdf_container_recovery.py', 'tools/python/python313.zip', 'tools/python/python313._pth',
                 'tools/bookconvert/ADVANCED_EXPORT_API.txt', 'tools/bookconvert/advanced_output.py',
                 'tools/bookconvert/markdown_output.py', 'tools/bookconvert/epub2_output.py', 'tools/bookconvert/epub3_output.py',
                 'tools/bookconvert/epub_kfx_output.py', 'tools/bookconvert/kfx_image_input.py', 'tools/bookconvert/gif_static.py',

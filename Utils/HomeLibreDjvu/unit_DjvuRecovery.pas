@@ -21,7 +21,9 @@ uses
 
 const
   MaxSourceBytes = 256 * 1024 * 1024;
+  MaxDeclaredBytes = 512 * 1024 * 1024;
   MaxMissingBytes = 64 * 1024;
+  MaxSearchBytes = 16 * 1024 * 1024;
   DirectoryOffset = 16;
   OffsetTable = 27;
 
@@ -131,7 +133,8 @@ function RecoverBundledDjvu(const Source, Directory: string;
 var
   Input, Output: TFileStream;
   Data: TBytes;
-  ExpectedEnd, TablesEnd, DirectoryEnd, OutlineEnd, PrefixEnd, Lost, Count, EndOffset, CompletePages: Integer;
+  ExpectedEnd, TablesEnd, DirectoryEnd, OutlineEnd, PrefixEnd, SearchWindow, Count, EndOffset: Integer;
+  PresentCount, CompletePages: Integer;
   Parts: TArray<TDjvuComponent>;
   Original, Physical: TArray<Integer>;
   Complete: TArray<Boolean>;
@@ -150,11 +153,13 @@ begin
     Input.ReadBuffer(Data[0],Length(Data));
     if not HasTag(Data,0,'AT&TFORM') or not HasTag(Data,12,'DJVMDIRM') or (Data[24] <> $81) then Exit;
     var Declared := BigEndian(Data,8,4);
-    if (Declared > MaxSourceBytes) or (Int64(Declared) + 12 <= Input.Size) then Exit;
+    if (Declared > MaxDeclaredBytes) or (Int64(Declared) + 12 <= Input.Size) then Exit;
     ExpectedEnd := Integer(Declared) + 12;
-    Lost := ExpectedEnd - Integer(Input.Size);
     Count := Integer(BigEndian(Data,25,2));
-    if (Lost > MaxMissingBytes) or (Count < 2) or (Int64(Lost)*Count > 16*1024*1024) then Exit;
+    if Count < 2 then Exit;
+    // Missing bytes inside the prefix shift subsequent offsets. A truncated
+    // tail can be much larger, but must never enlarge the boundary search.
+    SearchWindow := Min(ExpectedEnd - Integer(Input.Size), Min(MaxMissingBytes,MaxSearchBytes div Count));
     OldIndexSize := BigEndian(Data,20,4);
     TablesEnd := OffsetTable + Count*4;
     if (OldIndexSize > Cardinal(Input.Size - 24)) or (TablesEnd >= Integer(OldIndexSize) + 24) then Exit;
@@ -190,12 +195,9 @@ begin
   SetLength(Physical,Count+1);
   SetLength(Complete,Count);
   SetLength(References,Count);
-  Physical[Count] := Length(Data);
   Names := TDictionary<string,Boolean>.Create;
   Includes := TDictionary<UTF8String,Integer>.Create;
   try
-    var Previous := Original[0] - 1;
-    var MissingBefore := 0;
     for var I := 0 to Count-1 do
     begin
       var Part := Parts[I];
@@ -204,15 +206,26 @@ begin
          (Part.Size < 20) or (Part.Size > MaxSourceBytes) then Exit;
       EndOffset := Original[I] + Part.Size;
       if (EndOffset <> Original[I+1]) and (EndOffset + (Part.Size and 1) <> Original[I+1]) then Exit;
-      var First := ComponentStart(Data,Original[I] - MissingBefore,Lost - MissingBefore,Previous,Part);
+      if Part.Kind = 'I' then Includes.Add(Part.Identifier,I);
+    end;
+    var Previous := Original[0] - 1;
+    var MissingBefore := 0;
+    PresentCount := 0;
+    for var I := 0 to Count-1 do
+    begin
+      // Only a directory entry whose whole search range is past EOF can be
+      // treated as part of the missing tail. Ambiguity inside the file is fatal.
+      if Original[I] - SearchWindow > Length(Data) - 16 then Break;
+      var First := ComponentStart(Data,Original[I] - MissingBefore,SearchWindow - MissingBefore,Previous,Parts[I]);
       if (First < 0) or ((I = 0) and (First <> Original[0])) then Exit;
       Physical[I] := First;
       Previous := First;
       MissingBefore := Original[I] - First;
-      if Part.Kind = 'I' then Includes.Add(Part.Identifier,I);
+      Inc(PresentCount);
     end;
-    if MissingBefore = 0 then Exit;
-    for var I := 0 to Count-1 do
+    if (PresentCount = 0) or (MissingBefore = 0) then Exit;
+    Physical[PresentCount] := Length(Data);
+    for var I := 0 to PresentCount-1 do
     begin
       Complete[I] := CompleteComponent(Data,Physical[I],Physical[I+1] - Physical[I],
         Parts[I].Size,Includes,References[I]);

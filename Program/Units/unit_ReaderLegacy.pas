@@ -10,6 +10,8 @@ function PrepareB1ReaderFile(const SourceFile, OriginalSource: string;
 function PrepareLegacyReaderFile(const SourceFile, OriginalSource: string;
   const OnStage: TProc<string> = nil; const IsCanceled: TFunc<Boolean> = nil): string;
 
+function RecoverEpubReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
+
 function PrepareEpubMathImages(const Chapter: TBytes; Count: Integer; Deadline: UInt64;
   var Remaining: Int64; const IsCanceled: TFunc<Boolean>): TArray<TBytes>;
 
@@ -205,14 +207,14 @@ begin
 end;
 
 function PrepareLegacyReflow(const SourceFile, OriginalSource, Extension: string;
-  const OnStage: TProc<string>; const IsCanceled: TFunc<Boolean>): string;
+  const OnStage: TProc<string>; const IsCanceled: TFunc<Boolean>; CheckEpubContainer: Boolean = True): string;
 var Input: TStream; Writer: TBookCacheWrite; Zip: TZipFile;
   Stamp, StampFile, Temporary, TemporaryStamp, Dependency: string;
   Attributes: TWin32FileAttributeData; Dependencies: TStringList;
   Canceled: TFunc<Boolean>; Archive: TMHLZip; NeedsPreparation: Boolean; CachePrefix: string; MaxInput: Int64;
 begin
   Result:=SourceFile;
-  if (Extension='.epub') and HasReadableEpubContainer(SourceFile) then Exit;
+  if (Extension='.epub') and CheckEpubContainer and HasReadableEpubContainer(SourceFile) then Exit;
   Canceled:=function: Boolean
     begin
       Result:=(Assigned(IsCanceled) and IsCanceled()) or
@@ -331,6 +333,11 @@ begin
     if FileExists(Result) then PinReaderCacheFile(Result);
     Input.Free;
   end;
+end;
+
+function RecoverEpubReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
+begin
+  Result:=PrepareLegacyReflow(SourceFile,BookCacheSource(SourceFile),'.epub',nil,IsCanceled,False);
 end;
 
 function PrepareLegacyReaderFile(const SourceFile, OriginalSource: string;

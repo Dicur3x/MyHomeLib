@@ -56,6 +56,7 @@ type
       FSearchBaseNameOnly: Boolean;
       FHeader: TZipHeader;
       FFileNames: TArray<string>;
+      FExactNames: TDictionary<string,Integer>;
       procedure EnsureFileNames;
       procedure RefreshSevenZipFileNames;
       procedure RefreshFileNames;
@@ -90,6 +91,8 @@ type
         PrefixBytes: Integer; const Stream: TStream);
       function ResolveBookName(const AFileName: string; const LegacyIndex: Integer;
         RequireContents: Boolean = False): string;
+      function TryNamedEntryMetadata(const Name: string; out Index, Size: Integer;
+        out CRC: Cardinal; out HasCRC: Boolean): Boolean;
       function GetIdxByExt(const Ext: string):Integer;
       function FileNameAt(const Index: Integer): string;
       function ExtractToString(AFileName: string):string;
@@ -388,6 +391,7 @@ end;
 
 procedure TMHLZip.RefreshFileNames;
 begin
+  FreeAndNil(FExactNames);
   if FIsSevenZip then
   begin
     RefreshSevenZipFileNames;
@@ -620,6 +624,40 @@ begin
     if FIsSevenZip then Empty:=FSevenZipSizes[Index]=0
     else Empty:=FZip.FileInfos[Index].UncompressedSize=0;
     if Empty then raise EArchiveBookEntryNotFound.CreateFmt('Файл книги «%s» в архиве пуст.',[Result]);
+  end;
+end;
+
+function TMHLZip.TryNamedEntryMetadata(const Name: string; out Index, Size: Integer;
+  out CRC: Cardinal; out HasCRC: Boolean): Boolean;
+begin
+  EnsureFileNames;
+  if not Assigned(FExactNames) then
+  begin
+    FExactNames:=TDictionary<string,Integer>.Create;
+    for var I:=0 to High(FFileNames) do
+      if FExactNames.ContainsKey(FFileNames[I]) then
+        FExactNames[FFileNames[I]]:=AMBIGUOUS_ARCHIVE_ENTRY
+      else FExactNames.Add(FFileNames[I],I);
+  end;
+  if not FExactNames.TryGetValue(Name,Index) then
+    try
+      // Resolve old names by path. A position on its own cannot prove what
+      // file a catalogue record describes.
+      Index:=FindBookIndex(Name,-1);
+    except
+      on E: EArchiveBookEntryMissing do Index:=-1;
+      on E: EArchiveBookEntryNotFound do Index:=AMBIGUOUS_ARCHIVE_ENTRY;
+    end;
+  Result:=Index>=0;
+  if not Result then Exit;
+  Size:=GetFileSize(Index);
+  CRC:=0;
+  if FIsSevenZip then
+    HasCRC:=(Length(FSevenZipCRCs[Index])=8) and TryStrToUInt('$'+FSevenZipCRCs[Index],CRC)
+  else
+  begin
+    CRC:=FZip.FileInfos[Index].CRC32;
+    HasCRC:=True;
   end;
 end;
 
@@ -1031,7 +1069,8 @@ begin
     Name := FileNames[I].Replace('\','/');
     Leaf := ExtractFileName(Name);
     if Name.StartsWith('__MACOSX/',True) or Leaf.StartsWith('._') or
-      SameText(Leaf,'ComicInfo.xml') or SameText(Leaf,'.DS_Store') or SameText(Leaf,'Thumbs.db') then Continue;
+      SameText(Leaf,'ComicInfo.xml') or SameText(Leaf,'.DS_Store') or SameText(Leaf,'Thumbs.db') or
+      SameText(Leaf,'descript.ion') or SameText(ExtractFileExt(Leaf),'.sfv') then Continue;
     if FileSizes[I]=0 then Continue;
     if not IsComicPageName(Name) then Exit(False);
     HasPages := True;
@@ -1189,6 +1228,7 @@ begin
   // TZipFile.Destroy closes an open archive itself.  Keeping this nil-safe is
   // essential because Delphi invokes Destroy automatically when Create raises.
   FreeAndNil(FSearchMask);
+  FreeAndNil(FExactNames);
   FreeAndNil(FZip);
   inherited;
 end;
