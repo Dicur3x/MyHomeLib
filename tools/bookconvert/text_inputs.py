@@ -13,6 +13,7 @@ from fractions import Fraction
 from functools import lru_cache
 from itertools import groupby
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import posixpath
 import re
@@ -166,9 +167,10 @@ def plain_text_fixed_rows(lines):
 
 
 class Book:
-    def __init__(self, api, source, warnings, title='', author='', language='', resource_root=None, tools_root=None, reading=False, progress=None, image_export=None, omit_images=False, resource_scope=None, static_gifs=False, cancel_check=None, document_outline=None):
+    def __init__(self, api, source, warnings, title='', author='', language='', resource_root=None, tools_root=None, reading=False, progress=None, image_export=None, omit_images=False, resource_scope=None, static_gifs=False, cancel_check=None, document_outline=None, catalogue_metadata=False):
         self.c, self.source, self.warnings = api, source, warnings
-        self.title, self.author, self.language = title or source.stem, author, language or 'und'
+        self.catalogue = dict(title=title, author=author, language=language) if catalogue_metadata and not reading else None
+        self._title, self.author, self.language = ('', '', 'und') if self.catalogue else (title, author, language or 'und')
         self.fb3_description = None
         self.publication_metadata = None
         self.body = self.el('body')
@@ -190,6 +192,14 @@ class Book:
         self.framed_pages = None
         self.static_gifs = static_gifs
         self.cancel_check = cancel_check
+
+    @property
+    def title(self):
+        return self._title or self.source.stem
+
+    @title.setter
+    def title(self, value):
+        self._title = value
 
     def scan_processor(self):
         if self.scan_export is None:
@@ -377,6 +387,12 @@ class Book:
     def finish(self, output):
         if self.scan_export is not None: self.scan_export.finish()
         c = self.c
+        if self.catalogue:
+            for field, attr in (('title', '_title'), ('author', 'author'), ('language', 'language')):
+                if not c.catalogue_field({field: getattr(self, attr)}, field):
+                    value = c.catalogue_field(self.catalogue, field)
+                    if value:
+                        setattr(self, attr, value)
         outline = []
         if self.section_store is None:
             if not any(text.strip() for text in self.body.itertext()) and not any(c.tag(n) == 'img' for n in self.body.iter()):
@@ -568,6 +584,7 @@ class Book:
             c.write_epub_fb3_metadata(meta, self.fb3_description)
         if self.author and c.first(meta, 'creator') is None:
             meta.append(c.element(c.DC, 'creator', self.author))
+        c.fill_epub_catalog_fields(meta, self.catalogue)
         meta.append(c.element(c.OP, 'meta', datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), property='dcterms:modified'))
         if self.framed_pages is not None:
             meta.append(c.element(c.OP, 'meta', 'pre-paginated', property='rendition:layout'))
@@ -645,6 +662,11 @@ class HTMLInput(HTMLParser):
         if name == 'title': self.in_title = True; return
         if name == 'html':
             self.b.language = attrs.get('lang') or attrs.get('xml:lang') or self.b.language; return
+        if name == 'meta' and self.in_head:
+            field = (attrs.get('name') or '').strip().casefold()
+            content = (attrs.get('content') or '').strip()
+            if field in {'author', 'dc.creator', 'dcterms.creator'} and content:
+                self.b.author = content
         if name in {'meta', 'link', 'base'}: return
         # In old HTML the closing head and opening body tags are often omitted.
         # Rendering content implicitly closes the head, just as in a browser.
@@ -895,7 +917,22 @@ def read_markdown(book, data):
         # writer). All of it still goes through HTMLInput's active-content,
         # attribute and local-resource checks before entering the reading book.
         parser = mistune.create_markdown(escape=False, plugins=['table', 'footnotes', 'strikethrough', 'url'])
-        html = parser(decode_plain_text(data, book.warnings))
+        text = decode_plain_text(data, book.warnings)
+        # Consume the quoted title/author/language block our Markdown writer
+        # emits. Other YAML or Markdown separators remain part of the text.
+        front = re.match(r'^---\r?\n((?:(?:title|author|language): [^\r\n]*\r?\n){1,3})---\r?\n', text)
+        if front:
+            try:
+                pairs = [line.split(': ', 1) for line in front[1].splitlines()]
+                values = {key: json.loads(value) for key, value in pairs}
+                if len(values) == len(pairs) and all(isinstance(value, str) for value in values.values()):
+                    for field, value in values.items():
+                        if value.strip():
+                            setattr(book, field, value)
+                    text = text[front.end():]
+            except ValueError:
+                pass
+        html = parser(text)
     finally:
         sys.path.remove(vendor)
     read_html(book, html.encode('utf-8'))
@@ -972,7 +1009,8 @@ def read_fb3(book):
             description = None
         if description is not None and c.tag(description) == 'fb3-description':
             book.fb3_description = description
-            book.title = c.fb3_title(c.first(description, 'title')) or book.title
+            if title := c.fb3_title(c.first(description, 'title')):
+                book.title = title
             book.language = c.plain(c.first(description, 'lang')) or book.language
         elif 'description' in parts or description_part is not None:
             book.warnings.add('Описание FB3 недоступно. Сведения о книге сохранены из каталога, если они заданы.')
@@ -1825,6 +1863,7 @@ def read_docx(book):
             for n in props:
                 if c.tag(n) == 'title' and c.plain(n): book.title = c.plain(n)
                 elif c.tag(n) == 'creator' and c.plain(n): book.author = c.plain(n)
+                elif c.tag(n) == 'language' and c.plain(n): book.language = c.plain(n)
         style_map = {n.get('{' + W + '}styleId'): n for n in (styles if styles is not None else [])}
         notes = []; note_labels = {}; note_counters = {}
         note_body_marker = None
@@ -4065,10 +4104,10 @@ def to_epub(source, output, warnings, api, input_extension=None, stream_docx_ima
     book = Book(api, source, warnings, **metadata)
     if publication_metadata is not None:
         book.publication_metadata = publication_metadata
-        if not metadata.get('title'):
-            book.title = api.plain(api.first(publication_metadata, 'title')) or book.title
-        if not metadata.get('language'):
-            book.language = api.plain(api.first(publication_metadata, 'language')) or book.language
+        if (book.catalogue or not metadata.get('title')) and (title := api.plain(api.first(publication_metadata, 'title'))):
+            book.title = title
+        if (book.catalogue or not metadata.get('language')) and (language := api.plain(api.first(publication_metadata, 'language'))):
+            book.language = language
     book.work_root = output.parent
     with ExitStack() as resources:
         book.work_resources = resources

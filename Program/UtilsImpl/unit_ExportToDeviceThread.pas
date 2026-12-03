@@ -802,7 +802,8 @@ begin
       var Choice:=Default(TBookSaveChoice);
       Choice.Mode:=FExportMode; Choice.KeepOriginal:=FCurrentKeepSource;
       Title:=FFileOprecord.FileTitle;
-      if FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(FFileOprecord.SourceExtension,Choice) then
+      var FillMetadata:=FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(FFileOprecord.SourceExtension,Choice);
+      if FillMetadata then
       begin
         if FFileOprecord.BookTitle<>'' then Title:=FFileOprecord.BookTitle;
         Author:=FFileOprecord.BookAuthor;
@@ -875,7 +876,7 @@ begin
                 Confirmed:=ConfirmDamagedBookExport(FFileOprecord.BookTitle,Damage);
             end);
           Result:=Confirmed;
-        end);
+        end,False,FillMetadata);
       FLastWarnings := Warnings.Text;
       Result := True;
       if not (FExportMode in ([emFB2,emEpub,emMobi,emAZW3]+BOOK_SAVE_ADVANCED_MODES)) then

@@ -1,11 +1,14 @@
 """Optional FB2 and EPUB export writers. All tool input and output are private."""
 
 import importlib.util
+from contextlib import closing
+import json
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
 import struct
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -163,6 +166,34 @@ def canonical_fb2(api, path):
     api.ET.ElementTree(book).write(path, encoding='utf-8', xml_declaration=True)
 
 
+def add_markdown_metadata(api, prepared, output):
+    if prepared.suffix == '.fb2':
+        book = api.xml(prepared.read_bytes(), api.MAX_TOTAL)
+        info = api.first(api.first(book, 'description'), 'title-info')
+        authors = [' '.join(api.plain(part) for part in person if api.plain(part))
+                   for person in api.children(info, 'author')]
+        title_name, language_name = 'book-title', 'lang'
+    else:
+        with closing(api.EpubArchive(prepared)) as archive:
+            container = api.xml(archive.read('META-INF/container.xml'))
+            root = next(entry for entry in container.iter() if api.tag(entry) == 'rootfile')
+            package = api.xml(archive.read(archive.resolve('container.xml', root.get('full-path'))[0]))
+        info = api.first(package, 'metadata')
+        authors, _ = api.read_epub_people(info)
+        title_name, language_name = 'title', 'language'
+    fields = {'title': api.plain(api.first(info, title_name)),
+              'author': ', '.join(name for name in authors if api.catalogue_field({'author': name}, 'author')),
+              'language': api.plain(api.first(info, language_name))}
+    lines = [field + ': ' + json.dumps(value, ensure_ascii=False) for field, value in fields.items()
+             if api.catalogue_field({field: value}, field)]
+    if lines:
+        decorated = output.with_name('with-metadata.md')
+        with output.open('rb') as original, decorated.open('xb') as target:
+            target.write(('---\n' + '\n'.join(lines) + '\n---\n\n').encode('utf-8'))
+            shutil.copyfileobj(original, target, 1024 * 1024)
+        os.replace(decorated, output)
+
+
 def convert(api, source, destination, source_extension, profile, options):
     suffix = OUTPUT_SUFFIXES.get(profile)
     if suffix is None or not destination.name.lower().endswith(suffix):
@@ -243,6 +274,8 @@ def convert(api, source, destination, source_extension, profile, options):
             command += ['convert', '--to', profile, '--output-file', str(output)]
             command.append(str(prepared))
             run_writer(api, command, work, check)
+        if profile == 'md' and options.get('catalogue_metadata'):
+            add_markdown_metadata(api, prepared, output)
         validate_output(api, output, profile)
         if check is not None:
             check()

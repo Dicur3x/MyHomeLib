@@ -254,7 +254,8 @@ begin
         Item.SourceExtension:=BookSaveFileExtension(Prepared,Item.SourceExtension);
         Item.TargetExtension:=BookSaveTargetExtension(Item.SourceExtension,FPlan.Mode,FPlan.KeepOriginal,FPlan.KeepFB2EPUB);
         Title:=ExtractFileName(Book.FileName.Replace('/','\'));
-        if FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(Item.SourceExtension,FPlan) then
+        var FillMetadata:=FFillCatalogueMetadata and BookSaveCanFillCatalogueMetadata(Item.SourceExtension,FPlan);
+        if FillMetadata then
         begin
           if Book.Title<>'' then Title:=Book.Title;
           Author:=TAuthorsHelper.GetList(Book.Authors); Language:=Book.Lang;
@@ -301,7 +302,7 @@ begin
                 for var Notice in Details.Split([sLineBreak],TStringSplitOptions.ExcludeEmpty) do
                   if PartialNotices.IndexOf(Notice)<0 then PartialNotices.Add(Notice);
                 Result:=True;
-              end);
+              end,False,FillMetadata);
             Item.Options.OutputBytes[L,Q]:=TFile.GetSize(Candidate);
             TFile.Delete(Candidate);
           end;
@@ -346,7 +347,7 @@ begin
               // the sample conversion, without creating the full output.
               Result:='';
             end,False,'',FPlan.Mode=emFB2Zip,'',False,FGrayscale,BookSaveIsScanSource(Item.SourceExtension),RecoverImage,
-            nil,FBookBudget>0);
+            nil,FBookBudget>0,FillMetadata);
         except on E: EAbort do if not Captured then raise; end;
         if not Captured then
         begin

@@ -75,6 +75,54 @@ def rich_epub(path):
 
 
 class AdvancedOutputTest(unittest.TestCase):
+    def test_existing_epub_fills_gaps_in_private_conversion_only(self):
+        source = self.work / 'book.epub'
+        fixture = self.work / 'fixture.epub'
+        conversion.convert_book(self.source, fixture)
+        with zipfile.ZipFile(fixture) as original, zipfile.ZipFile(source, 'x') as archive:
+            for entry in original.infolist():
+                data = original.read(entry)
+                if entry.filename == 'OEBPS/package.opf':
+                    package = conversion.xml(data)
+                    info = conversion.first(package, 'metadata')
+                    conversion.first(info, 'language').text = 'und'
+                    data = conversion.serialized(package)
+                archive.writestr(entry, data)
+        original = source.read_bytes()
+        catalogue = dict(title='Catalogue title', author='Catalogue author', language='ru')
+
+        copy = self.work / 'copy.epub'
+        conversion.convert_book(source, copy, **catalogue)
+        self.assertEqual(copy.read_bytes(), original)
+        for profile in ('epub2', 'epub3', 'md'):
+            with self.subTest(profile=profile):
+                output = self.work / (profile + advanced_output.OUTPUT_SUFFIXES[profile])
+                conversion.convert_book(source, output, output_profile=profile,
+                                        catalogue_metadata=True, **catalogue)
+                if profile == 'md':
+                    self.assertTrue(output.read_text('utf-8').startswith(
+                        '---\ntitle: "Export fixture"\nauthor: "Anna Fixture"\nlanguage: "ru"\n---\n'))
+                    continue
+                with closing(conversion.EpubArchive(output)) as epub:
+                    _, info, *_ = conversion.epub_reading_order(epub, set())
+                    self.assertEqual(conversion.plain(conversion.first(info, 'title')), 'Export fixture')
+                    self.assertEqual(conversion.read_epub_people(info)[0], ['Anna Fixture'])
+                    self.assertEqual(conversion.plain(conversion.first(info, 'language')), 'ru')
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_new_epub_prioritizes_embedded_html_metadata_over_catalogue(self):
+        source = self.work / 'document.html'
+        source.write_text('<html><head><title>document</title><meta name="author" content="File author">'
+                          '</head><body><p>Real text.</p></body></html>', encoding='utf-8')
+        output = self.work / 'document.epub'
+        conversion.convert_book(source, output, catalogue_metadata=True, title='Catalogue title',
+                                author='Catalogue author', language='ru')
+        with zipfile.ZipFile(output) as epub:
+            info = conversion.first(conversion.xml(epub.read('OEBPS/package.opf')), 'metadata')
+            self.assertEqual(conversion.plain(conversion.first(info, 'title')), 'document')
+            self.assertEqual(conversion.read_epub_people(info)[0], ['File author'])
+            self.assertEqual(conversion.plain(conversion.first(info, 'language')), 'ru')
+
     def test_html_writer_input_keeps_foreign_namespaces_and_expands_empty_blocks(self):
         source,output=self.work/'prefixed.epub',self.work/'html-input.epub'
         rich_epub(source)

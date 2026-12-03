@@ -398,6 +398,22 @@ var Probe: TUnifiedSendProbe; Book: TBookRecord; Options: TBookSendOptions;
         var Formats:=Dialog.FindComponent('SendFormat') as TComboBox;
         Formats.ItemIndex:=0; Formats.OnChange(Formats);
         Require(not Control.Visible,'Metadata control shown for a source copy');
+        var More:=Dialog.FindComponent('SaveMoreFormats') as TCheckBox;
+        More.Checked:=True;
+        for var Caption in TArray<string>.Create('Преобразовать в FB2','Преобразовать в FB2 в ZIP',
+          'Преобразовать в EPUB 2','Преобразовать в EPUB 3','Преобразовать в MOBI — для старых Kindle',
+          'Преобразовать в AZW3 (KF8) — Kindle по USB','Преобразовать в KFX — для совместимых Kindle',
+          'Преобразовать в KEPUB — для Kobo','Преобразовать в PDF','Преобразовать в Markdown',
+          'Преобразовать в TXT — только текст') do
+        begin
+          Formats.ItemIndex:=Formats.Items.IndexOf(Caption);
+          // A homogeneous FB2 selection offers a copy for those two choices.
+          if (Formats.ItemIndex<0) and Caption.StartsWith('Преобразовать в FB2') then Continue;
+          Require(Formats.ItemIndex>=0,'Missing export choice: '+Caption);
+          Formats.OnChange(Formats);
+          Require(Control.Visible=(HasCatalogue and not Caption.Contains('в TXT ')),
+            'Metadata control visibility for '+Caption);
+        end;
         Formats.ItemIndex:=Formats.Items.IndexOf('Преобразовать в EPUB');
         Require(Formats.ItemIndex>=0,'EPUB conversion is unavailable');
         Formats.OnChange(Formats);

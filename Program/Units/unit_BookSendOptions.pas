@@ -206,7 +206,7 @@ begin
   FFillCatalogueMetadata:=TCheckBox.Create(Self); FFillCatalogueMetadata.Parent:=FContent;
   FFillCatalogueMetadata.Name:='SaveFillCatalogueMetadata';
   FFillCatalogueMetadata.Caption:='Дополнять данными из каталога';
-  FFillCatalogueMetadata.Hint:='Заполняет отсутствующие название, автора и язык из карточки книги.';
+  FFillCatalogueMetadata.Hint:='Если в исходном файле нет названия, автора или языка, берёт их из карточки книги.';
   FFillCatalogueMetadata.ShowHint:=True; FFillCatalogueMetadata.Checked:=True;
   FFillCatalogueMetadata.OnClick:=Changed;
   FImagesLabel:=LabelControl('ImagesLabel','Изображения:'); FImages:=Combo('SendImages');

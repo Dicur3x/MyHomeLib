@@ -11,7 +11,7 @@ import argparse
 import base64
 import copy
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from functools import lru_cache
 import hashlib
 import importlib.util
@@ -1967,27 +1967,37 @@ def append_fb2_person(title_info, role, name, fields):
     title_info.append(person)
 
 
+def catalogue_field(catalog, field):
+    value = ((catalog or {}).get(field) or '').strip()
+    placeholders = {'author': {'не указан', 'неизвестный'}, 'language': {'und'}}
+    return '' if value.casefold() in placeholders.get(field, ()) else value
+
+
 def fill_fb2_catalog_fields(title_info, catalog):
     """Use catalogue values only for missing bibliographic fields."""
     if title_info is None or not catalog:
-        return
+        return False
+    changed = False
 
     def set_missing(name, value, before, unknown=()):
+        nonlocal changed
         existing = first(title_info, name)
         if existing is not None:
             if plain(existing).casefold() in ('', *unknown):
                 existing.text = value
+                changed = True
         else:
             index = next((i for i, item in enumerate(title_info) if tag(item) in before), len(title_info))
             title_info.insert(index, element(FB, name, value))
+            changed = True
 
-    if title := (catalog.get('title') or '').strip():
+    if title := catalogue_field(catalog, 'title'):
         set_missing('book-title', title, {'annotation', 'keywords', 'date', 'coverpage', 'lang', 'src-lang', 'translator', 'sequence'})
-    if language := (catalog.get('language') or '').strip():
+    if language := catalogue_field(catalog, 'language'):
         set_missing('lang', language, {'src-lang', 'translator', 'sequence'}, ('und',))
-    if author := (catalog.get('author') or '').strip():
+    if author := catalogue_field(catalog, 'author'):
         people = children(title_info, 'author')
-        if not any(plain(field).casefold() not in ('', 'не указан') for person in people
+        if not any(catalogue_field({'author': plain(field)}, 'author') for person in people
                    for field in person if tag(field) in {'first-name', 'middle-name', 'last-name', 'nickname'}):
             index = next((i for i, item in enumerate(title_info) if tag(item) != 'genre'), len(title_info))
             for person in people:
@@ -1995,27 +2005,55 @@ def fill_fb2_catalog_fields(title_info, catalog):
             person = element(FB, 'author')
             person.append(element(FB, 'nickname', author))
             title_info.insert(index, person)
+            changed = True
+    return changed
 
 
-def read_epub_people(metadata):
+def epub_person_roles(metadata):
     roles = {}
     for entry in children(metadata, 'meta'):
         target = entry.get('refines', '')
         if entry.get('property') == 'role' and target.startswith('#'):
             roles.setdefault(target[1:], set()).add(plain(entry).casefold())
-    authors, translators = [], []
     for person in metadata:
         kind = tag(person)
-        if kind not in ('creator', 'contributor') or not (name := plain(person)):
+        if kind not in ('creator', 'contributor'):
             continue
         person_roles = roles.get(person.get('id'), set())
         if role := person.get('{' + OP + '}role', person.get('role', '')).strip().casefold():
             person_roles = person_roles | {role}
-        if 'aut' in person_roles or kind == 'creator' and not person_roles:
+        yield person, person_roles or ({'aut'} if kind == 'creator' else set())
+
+
+def read_epub_people(metadata):
+    authors, translators = [], []
+    for person, roles in epub_person_roles(metadata):
+        if not (name := plain(person)):
+            continue
+        if 'aut' in roles:
             authors.append(name)
-        if 'trl' in person_roles:
+        if 'trl' in roles:
             translators.append(name)
     return authors, translators
+
+
+def fill_epub_catalog_fields(metadata, catalog):
+    if metadata is None or not catalog:
+        return False
+    authors = [node for node, roles in epub_person_roles(metadata) if 'aut' in roles]
+    changed = False
+    for field, name, nodes in (('title', 'title', children(metadata, 'title')),
+                               ('author', 'creator', authors),
+                               ('language', 'language', children(metadata, 'language'))):
+        value = catalogue_field(catalog, field)
+        if not value or any(catalogue_field({field: plain(node)}, field) for node in nodes):
+            continue
+        if nodes:
+            nodes[0].text = value
+        else:
+            metadata.append(element(DC, name, value))
+        changed = True
+    return changed
 
 
 def write_epub_translators(metadata, names):
@@ -5922,7 +5960,7 @@ def kindle_generated_xhtml(data):
         return document, True
 
 
-def kindle_epub(source, output, warnings=None):
+def kindle_epub(source, output, warnings=None, *, catalog=None):
     """Keep KindleUnpack resources, repair its known EPUB 3 packaging omissions."""
     archive = EpubArchive(source)
     try:
@@ -6006,6 +6044,7 @@ def kindle_epub(source, output, warnings=None):
                 properties = set(item.get('properties', '').split()); properties.add('svg')
                 item.set('properties', ' '.join(sorted(properties)))
             if dirty: changed[part] = serialized(document)
+        fill_epub_catalog_fields(first(package, 'metadata'), catalog)
         changed[package_path] = serialized(package)
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as result:
             result.writestr('mimetype', b'application/epub+zip', compress_type=zipfile.ZIP_STORED)
@@ -6202,8 +6241,10 @@ def kindle_to_book(source, output, warnings, target_extension, **metadata):
             if target_extension == '.fb2':
                 normalized = root / 'normalized.epub'
                 kindle_epub(path, normalized, warnings)
-                epub_to_fb2(normalized, output, warnings)
-            else: kindle_epub(path, output, warnings)
+                epub_to_fb2(normalized, output, warnings, catalog=metadata)
+            else:
+                kindle_epub(path, output, warnings,
+                            catalog=metadata if metadata.get('catalogue_metadata') else None)
         elif result['format'] == 'html':
             metadata['resource_root'] = str(path.parent)
             metadata['resource_scope'] = str(work)
@@ -6563,6 +6604,26 @@ def copy_epub_with_repaired_markup(source, destination, parts, check, *, additio
                     output.writestr(name, content, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def epub_catalogue_replacements(source, catalog):
+    with closing(EpubArchive(source)) as archive:
+        container = xml(archive.read('META-INF/container.xml'))
+        replacements = {}
+        for root in container.iter():
+            if tag(root) != 'rootfile' or not root.get('full-path'):
+                continue
+            package_path = archive.resolve('container.xml', root.get('full-path'))[0]
+            package = xml(archive.read(package_path))
+            info = first(package, 'metadata')
+            if info is None:
+                info = element(OP, 'metadata')
+                package.insert(0, info)
+            if fill_epub_catalog_fields(info, catalog):
+                replacements[package_path] = serialized(package)
+        if replacements and 'META-INF/signatures.xml' in archive.names:
+            raise ConversionError('Дополнение метаданных нарушит цифровую подпись EPUB.')
+        return replacements
+
+
 def rewrite_epub_version(source, output, version, transform, warnings, check):
     if check is not None:
         check()
@@ -6882,10 +6943,21 @@ def _convert_book(source, destination, **metadata):
             if removed: warnings.add('Книга сохранена без изображений и обложки. Исходная книга сохранена.')
         if same_format:
             # A correctly detected target format needs no lossy round trip.
-            if repaired_fb2 is None:
-                shutil.copyfile(source, temporary)
-            else:
+            if metadata.get('catalogue_metadata') and not metadata.get('reading'):
+                if extension == '.epub':
+                    replacements = epub_catalogue_replacements(source, metadata)
+                    if replacements:
+                        temporary.unlink()
+                        copy_epub_with_repaired_markup(source, temporary, {}, cancel_check, replacements=replacements)
+                else:
+                    book = xml(repaired_fb2 or source.read_bytes(), limit)
+                    description = first(book, 'description')
+                    if description is not None and fill_fb2_catalog_fields(first(description, 'title-info'), metadata):
+                        repaired_fb2 = serialized(book)
+            if repaired_fb2 is not None:
                 temporary.write_bytes(repaired_fb2)
+            elif temporary.stat().st_size == 0:
+                shutil.copyfile(source, temporary)
         elif b1_input:
             spec=importlib.util.spec_from_file_location('homelib_b1',Path(__file__).with_name('b1_input.py'))
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -6897,7 +6969,7 @@ def _convert_book(source, destination, **metadata):
             spec=importlib.util.spec_from_file_location('homelib_cr3',Path(__file__).with_name('cr3_input.py'))
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
             api=type('ConversionAPI',(),{name:value for name,value in globals().items() if not name.startswith('__')})
-            module.convert(api,source,temporary,target_extension,warnings)
+            module.convert(api,source,temporary,target_extension,warnings,metadata)
         elif ha_input:
             spec=importlib.util.spec_from_file_location('homelib_ha',Path(__file__).with_name('ha_input.py'))
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
@@ -7007,6 +7079,7 @@ def main():
     parser = argparse.ArgumentParser(description='HomeLibre — локальная конвертация книг')
     parser.add_argument('source'); parser.add_argument('destination'); parser.add_argument('--report')
     parser.add_argument('--title', default=''); parser.add_argument('--author', default=''); parser.add_argument('--language', default='')
+    parser.add_argument('--catalogue-metadata', action='store_true')
     parser.add_argument('--resource-root')
     parser.add_argument('--tools-root')
     parser.add_argument('--output-profile', choices=['epub2','epub3','kepub','kfx','azw8','pdf','md'])
@@ -7068,7 +7141,8 @@ def main():
                               image_options=options.image_options, image_choice=options.image_choice,image_container=options.image_container,
                               measure_scans=options.measure_scans, quick_scan_estimate=options.quick_scan_estimate,
                               output_profile=options.output_profile, text_layer_only=options.text_layer_only, grayscale=options.grayscale,
-                              skip_damaged_fb2_image=options.skip_damaged_fb2_image, allow_partial_epub=options.allow_partial_epub)
+                              skip_damaged_fb2_image=options.skip_damaged_fb2_image, allow_partial_epub=options.allow_partial_epub,
+                              catalogue_metadata=options.catalogue_metadata)
         result['used_tools'] = sorted(used_tools)
         if not options.reading:
             result['damaged_content'] = damaged_content_warnings(result.get('warnings', []))

@@ -50,7 +50,8 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const PackedOutput: Boolean = False; const OutputProfile: string = '';
   const ExtractTextLayer: Boolean = False; const Grayscale: Boolean = False;
   const MeasureScans: Boolean = False; const SkipDamagedFB2Image: Boolean = False;
-  const ConfirmDamagedContent: TFunc<string,Boolean> = nil; const QuickScanEstimate: Boolean = False);
+  const ConfirmDamagedContent: TFunc<string,Boolean> = nil; const QuickScanEstimate: Boolean = False;
+  const FillCatalogueMetadata: Boolean = False);
 
 implementation
 
@@ -258,7 +259,7 @@ procedure ConvertBasicBook(const AppPath, TempRoot, SourceFile, SourceExtension,
   const ChooseImageQuality: TBookImageQualityChooser;
   const OverwriteExisting: Boolean; const ProtectedSourceFile: string; const PackedOutput: Boolean;
   const OutputProfile: string; const ExtractTextLayer, Grayscale, MeasureScans, SkipDamagedFB2Image: Boolean;
-  const ConfirmDamagedContent: TFunc<string,Boolean>; const QuickScanEstimate: Boolean);
+  const ConfirmDamagedContent: TFunc<string,Boolean>; const QuickScanEstimate, FillCatalogueMetadata: Boolean);
 var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetTemporary, LastDiagnosticStage: string;
   Input, Writer: TStream; SavedPosition: Int64; Log: TStringStream;
   Started, LastAdvance, LastPoll: UInt64; Report: TJSONValue; ArrayValue: TJSONValue; I: Integer;
@@ -329,6 +330,10 @@ begin
   var Missing:=MissingBookConversionComponents(AppPath,SourceFile,Extension,
     not ForReading and (QualityProfile<>'none') and ((QualityProfile<>'original') or (ScanLayout<>'keep') or Grayscale),
     IsCanceled,TargetExtension,OutputProfile);
+  if FillCatalogueMetadata and not ForReading and
+    (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_CATALOGUE_EXPORT_API) then
+    if (Length(Missing)=0) or (Missing[0]<>'BookProcessing') then
+      Missing:=TArray<string>.Create('BookProcessing')+Missing;
   if (TargetExtension='.mobi') or (TargetExtension='.azw3') then
   begin
     var Capability:=TPath.Combine(AppPath,'tools/bookconvert/KINDLE_OUTPUT_API.txt');
@@ -740,6 +745,7 @@ begin
         if not ForReading then
         begin
           Arguments:=Arguments+TArray<string>.Create('--image-quality',QualityProfile,'--scan-layout',ScanLayout);
+          if FillCatalogueMetadata then Arguments:=Arguments+TArray<string>.Create('--catalogue-metadata');
           if Grayscale and (QualityProfile<>'none') then Arguments:=Arguments+TArray<string>.Create('--grayscale');
           if RecoverDamagedFB2 and (Actual='.fb2') and (BookProcessingSaveOptionsAPI(AppPath)>=6) then
             Arguments:=Arguments+TArray<string>.Create('--skip-damaged-fb2-image');

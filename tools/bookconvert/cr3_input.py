@@ -313,18 +313,23 @@ def recover(data):
         raise CacheError('CR3: повреждён или неполон сохранённый документ.') from error
 
 
-def convert(api, source, output, target, warnings):
+def convert(api, source, output, target, warnings, metadata=None):
     try:
         data = recover(Path(source).read_bytes())
     except CacheError as error:
         raise api.ConversionError(str(error)) from error
     if target == '.fb2':
-        api.validate_fb2_output(api.xml(data, MAX_TOTAL))
+        book = api.xml(data, MAX_TOTAL)
+        if metadata and metadata.get('catalogue_metadata'):
+            description = api.first(book, 'description')
+            if description is not None and api.fill_fb2_catalog_fields(api.first(description, 'title-info'), metadata):
+                data = api.serialized(book)
+        api.validate_fb2_output(book)
         Path(output).write_bytes(data)
     else:
         import tempfile
         with tempfile.TemporaryDirectory(prefix='HomeLibre-cr3-') as folder:
             restored = Path(folder) / 'restored.fb2'
             restored.write_bytes(data)
-            api.fb2_to_epub(restored, output, warnings, maximum=MAX_TOTAL)
+            api.fb2_to_epub(restored, output, warnings, maximum=MAX_TOTAL, catalog=metadata)
     warnings.add('CR3: восстановлена целая FB2-книга из кэша. Настройки страниц и шрифта CoolReader не переносятся.')
