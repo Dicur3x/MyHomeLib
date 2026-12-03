@@ -136,7 +136,7 @@ function UpdateReleasePageCaption(const Component, URL: string): string;
 procedure MergeVerifiedComponentPackages(var Current: TComponentReleases; const Published: TComponentReleases);
 procedure PreserveComponentHistory(var Current: TComponentReleases; const Previous: TComponentReleases);
 procedure LoadComponentHistory(const CacheFolder: string; var Releases: TComponentReleases);
-procedure SaveComponentHistory(const CacheFolder: string; const Releases: TComponentReleases);
+procedure SaveComponentHistory(const CacheFolder: string; const Releases, Previous: TComponentReleases);
 
 implementation
 
@@ -462,12 +462,13 @@ begin
   end;
 end;
 
-procedure SaveComponentHistory(const CacheFolder: string; const Releases: TComponentReleases);
+procedure SaveComponentHistory(const CacheFolder: string; const Releases, Previous: TComponentReleases);
 var I: Integer;
 begin
   for I in CheckedComponentIndices do
-    WriteUpdateHistory(ComponentHistoryPath(CacheFolder,ComponentIDs[I]),
-      Copy(Releases[I].History, 1, 324000));
+    if Releases[I].History<>Previous[I].History then
+      WriteUpdateHistory(ComponentHistoryPath(CacheFolder,ComponentIDs[I]),
+        Copy(Releases[I].History, 1, 324000));
 end;
 
 function ParseSQLiteDownload(const HTML, Changes: string; out Info: TProgramRelease): Boolean;

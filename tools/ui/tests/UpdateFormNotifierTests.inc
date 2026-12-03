@@ -274,7 +274,7 @@ var Dialog: TUFNForm; Server: TUFNServer; Probe: TUFNProbe;
   CheckButton, Primary, Later: TButton; View: TListView; Status: TLabel; Progress: TProgressBar;
   OriginalTheme: Boolean; CatalogBefore, SourceHash: string; Notifier: HWND; Started: UInt64;
   ReleaseInfo: TProgramRelease; ReleaseThread: TThread; OriginalForms: Integer;
-  Prestart: TUFNPrestartProbe; CaughtPrestart: Boolean; CardsBefore: string;
+  Prestart: TUFNPrestartProbe; CaughtPrestart, InventoryContinued: Boolean; CardsBefore: string;
   SavedLocalAppData, OwnedLocalAppData: string; HadLocalAppData, Restored: Boolean;
   OldEnvLength: DWORD; EmptyEnvValue: WideChar;
 
@@ -427,7 +427,7 @@ var Dialog: TUFNForm; Server: TUFNServer; Probe: TUFNProbe;
     Hash.Update(Server.Payload); ReleaseInfo.SHA256:=Hash.HashAsString;
     ReleaseInfo.Changelog:='Owned notifier fixture'; Dialog.SetRelease(ReleaseInfo);
     Primary.Click; Require(not Primary.Enabled,'Actual updater did not start its download');
-    Attach; PumpUntilRequested;
+    PumpUntilRequested; Attach;
     Dialog.RecreateActualWindow; Require(Probe.Destroyed>0,'Actual updater download HWND was not recreated');
   end;
 
@@ -448,7 +448,7 @@ begin
       'Updater fixture cache is outside its owned process-local directory');
     NewForm;
     Dialog.CheckComponents(False); Require(not CheckButton.Enabled,'Actual component worker did not start');
-    Attach; PumpUntilRequested; Dialog.RecreateActualWindow;
+    PumpUntilRequested; Attach; Dialog.RecreateActualWindow;
     Server.Released.SetEvent; PumpCheck(True); TraceComponentResult;
     Require((View.Items.Count=10) and (ComponentRow('DocSharp').SubItems[1]='0.99.0') and
       (ComponentRow('DocSharp').SubItems[2]<>'Не удалось проверить'),
@@ -457,7 +457,7 @@ begin
     CloseForm;
 
     NewForm; Server.FailChecks:=True;
-    Dialog.CheckComponents(False); Attach; PumpUntilRequested; Dialog.RecreateActualWindow;
+    Dialog.CheckComponents(False); PumpUntilRequested; Attach; Dialog.RecreateActualWindow;
     Server.Released.SetEvent; PumpCheck(True);
     for var I in CheckedComponentIndices do
       if (I<8) and (UPDATE_COMPONENTS[I].ID<>'AlReader') then
@@ -469,7 +469,7 @@ begin
     begin
       NewForm; Server.FailChecks:=FailedCheck;
       Dialog.UseReaderComponents; View.Selected:=ComponentRow('DocSharp');
-      Dialog.CheckComponents(False); Attach; PumpUntilRequested;
+      Dialog.CheckComponents(False); PumpUntilRequested; Attach;
       if FailedCheck then Later.Click else SendMessage(Dialog.Handle,WM_CLOSE,0,0);
       Require(not Dialog.Visible,'Closing the Reader component check did not hide it');
       Server.Released.SetEvent; PumpCheck(False); Application.ProcessMessages;
@@ -489,14 +489,31 @@ begin
     NewForm;
     Prestart:=TUFNPrestartProbe.Create;
     try
-      Prestart.Original:=CheckButton.WindowProc; CheckButton.WindowProc:=Prestart.WindowMessage;
-      CaughtPrestart:=False;
-      try Dialog.CheckComponents(False);
-      except
-        on E: Exception do
-          if E.Message='OWN_UPDATER_PRESTART_UI_FAILURE' then CaughtPrestart:=True else raise;
+      CaughtPrestart:=False; InventoryContinued:=False;
+      Dialog.PrepareApplicationCheck(False,
+        procedure(Automatic: Boolean)
+        begin
+          InventoryContinued:=True;
+          Require(not Automatic,'Manual check became an automatic check');
+          Prestart.Original:=CheckButton.WindowProc;
+          CheckButton.WindowProc:=Prestart.WindowMessage;
+          try
+            try Dialog.CheckComponents(False);
+            except
+              on E:Exception do
+                if E.Message='OWN_UPDATER_PRESTART_UI_FAILURE' then CaughtPrestart:=True else raise;
+            end;
+          finally CheckButton.WindowProc:=Prestart.Original; end;
+        end);
+      Require(not InventoryContinued and not CheckButton.Enabled and Dialog.Visible,
+        'Manual check waited for the local inventory before returning to the visible window');
+      Started:=GetTickCount64;
+      while not InventoryContinued do
+      begin
+        Application.ProcessMessages;
+        Sleep(1);
+        Require(GetTickCount64-Started<10000,'Local update inventory did not resume the manual check');
       end;
-      CheckButton.WindowProc:=Prestart.Original;
       Require(CaughtPrestart and (Prestart.Calls=1) and (Server.CreatedWorkers=1) and
         (Server.FreedWorkers=0) and (Server.Requests=0),
         'Controlled updater failure did not leave its real factory-owned worker before Start');
@@ -513,7 +530,7 @@ begin
     end;
 
     NewForm;
-    Dialog.CheckComponents(False); Attach; PumpUntilRequested; Dialog.RecreateActualWindow;
+    Dialog.CheckComponents(False); PumpUntilRequested; Attach; Dialog.RecreateActualWindow;
     ReleaseThread:=TThread.CreateAnonymousThread(procedure begin TThread.Sleep(100); Server.Released.SetEvent; end);
     ReleaseThread.FreeOnTerminate:=False; ReleaseThread.Start;
     Notifier:=Dialog.Notifier; FreeAndNil(Dialog);

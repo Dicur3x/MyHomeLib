@@ -13,6 +13,13 @@ type
 {$ENDIF}
   TComponentVersionSnapshot = array[Low(UPDATE_COMPONENTS)..High(UPDATE_COMPONENTS)] of string;
 
+  TPreparedUpdateView = record
+    Job, FileName, Tag, Digest, Component, Version, URL, Notes: string;
+    Size: Int64;
+    Recovery: Boolean;
+    Versions: TArray<string>;
+  end;
+
   TfrmProgramUpdate = class(TForm)
   private
     FStatus, FVersion, FBytes: TLabel;
@@ -46,7 +53,9 @@ type
     FComponentRestartArgument: TFunc<string>;
     FComponentRestartAborted:TProc;
     FRequestedCheckPending: Boolean;
-    FReaderOnly, FAsyncReaderInventory, FInventoryAutomatic: Boolean;
+    FReaderOnly, FInventoryAutomatic, FInventoryCheckComponents: Boolean;
+    FInventoryReady, FHistoryLoaded, FShowReadyAfterInventory: Boolean;
+    FContinueApplicationCheck: TProc<Boolean>;
     FInventoryWorker: TThread;
     FInventoryRetryID: string;
     FOperationComponent: string;
@@ -57,6 +66,8 @@ type
     FCompactPrimary, FCompactLater: TButton;
     FRowIDs: TArray<Integer>;
     constructor CreateWindow(AOwner: TComponent; ReaderInventory: Boolean);
+    procedure StartInventory(CheckReady: Boolean);
+    procedure ShowPreparedUpdate(const PreparedView: TPreparedUpdateView);
     procedure InventoryCompleted(var Message: TMessage);
     procedure RunComponentCheck(Automatic: Boolean; const RetryID: string);
     procedure ManageComponentsClick(Sender: TObject);
@@ -103,7 +114,7 @@ type
     procedure DownloadCompleted(var Message: TMessage); message WM_PROGRAM_UPDATE_DOWNLOADED;
     procedure DownloadProgress(var Message: TMessage); message WM_PROGRAM_UPDATE_PROGRESS;
     procedure SaveReady;
-    function RestoreReadyFrom(const Cache: string): Boolean;
+
     function ReadCachedHistory(const Name: string; MaxBytes: Int64 = 1400000): string;
     procedure DiscardJob;
     procedure DisplayNotes(const Notes: string);
@@ -169,6 +180,8 @@ type
     function InstallComponentForOperation(const ID, Reason: string): Boolean;
     procedure UseFullWindow;
     procedure ShowFullWindow;
+    procedure PrepareApplicationCheck(Automatic: Boolean; const ContinueCheck: TProc<Boolean>);
+    procedure RestoreReadyInBackground;
     function StartCheckCycle(Automatic: Boolean): Boolean;
     procedure ApplicationChecked(const ReleaseInfo: TProgramRelease; Successful: Boolean; const Error: string);
     procedure ComponentsReceived(const Releases: TComponentReleases; Successful: Boolean; const Error: string;
@@ -292,18 +305,23 @@ begin
   inherited;
 end;
 
-const WM_READER_COMPONENT_INVENTORY = WM_APP + $0506;
+const WM_PROGRAM_UPDATE_INVENTORY = WM_APP + $0506;
 
 type
-  TReaderComponentInventory = class(TThread)
+  TProgramUpdateInventory = class(TThread)
   private
-    FPath: string;
+    FPath, FCache, FLegacyCache, FComponentHistoryFile, FChangesFile: string;
     FWindow: HWND;
+    FReaderOnly, FCheckReady, FLoadHistory: Boolean;
   protected
     procedure Execute; override;
   public
     Versions: TComponentVersionSnapshot;
-    constructor Create(const AppPath: string; Window: HWND);
+    Repair, History: string;
+    Components: TComponentReleases;
+    Ready: TPreparedUpdateView;
+    constructor Create(const AppPath, Cache, LegacyCache, ComponentHistoryFile, ChangesFile: string;
+      Window: HWND; ReaderOnly, CheckReady, LoadHistory: Boolean);
   end;
 
 function ReaderComponentAllowed(const ID: string): Boolean;
@@ -312,31 +330,61 @@ begin
     'Zstandard',JPEG_XL_ENCODER_COMPONENT])<0;
 end;
 
-constructor TReaderComponentInventory.Create(const AppPath: string; Window: HWND);
+procedure ReadInstalledComponents(const AppPath: string; ReaderOnly: Boolean;
+  out Versions: TComponentVersionSnapshot; out Repair: string; Worker: TThread = nil);
 begin
-  inherited Create(True); FPath:=AppPath; FWindow:=Window;
-end;
-
-procedure TReaderComponentInventory.Execute;
-begin
+  Repair:='';
   for var I:=Low(UPDATE_COMPONENTS) to High(UPDATE_COMPONENTS) do
   begin
-    if Terminated then Exit;
+    if Assigned(Worker) and TThread.CheckTerminated then Exit;
     var ID:=UPDATE_COMPONENTS[I].ID;
-    if not ReaderComponentAllowed(ID) then Continue;
-    try
-      var Version:=ComponentInstalledVersion(FPath,ID);
-      if Version='' then Continue;
-      if IsFormatComponent(ID) then
-      begin
-        if (ID='BookProcessing') and (BookProcessingSaveOptionsAPI(FPath)<BOOK_PROCESSING_EXTENDED_EXPORT_API) then
-          Continue;
-      end
-      else if ComponentNeedsRepair(FPath,ID) then Continue;
-      Versions[I]:=Version;
-    except on E:Exception do LogDiagnosticError('reader-component-inventory',E); end;
+    if ReaderOnly and not ReaderComponentAllowed(ID) then Continue;
+    Versions[I]:=UsableComponentVersion(AppPath,ID);
+    if (Versions[I]='') and not IsOptionalComponent(ID) then Repair:=ID;
   end;
-  if not Terminated then PostMessage(FWindow,WM_READER_COMPONENT_INVENTORY,WPARAM(Self),0);
+  if not ReaderOnly and (UpdateFileVersion(AppPath+InstalledUpdateHelperName(AppPath))='') then
+  begin
+    if Repair<>'' then Repair:=Repair+', ';
+    Repair:=Repair+'механизм обновления';
+  end;
+end;
+
+function ReadPreparedUpdate(const Cache, AppPath: string; ReaderOnly: Boolean;
+  const Versions: TComponentVersionSnapshot; const Repair: string; out Update: TPreparedUpdateView): Boolean; forward;
+
+constructor TProgramUpdateInventory.Create(const AppPath, Cache, LegacyCache, ComponentHistoryFile, ChangesFile: string;
+  Window: HWND; ReaderOnly, CheckReady, LoadHistory: Boolean);
+begin
+  inherited Create(True);
+  FPath:=AppPath; FWindow:=Window; FReaderOnly:=ReaderOnly; FCheckReady:=CheckReady;
+  FCache:=Cache; FLegacyCache:=LegacyCache; FLoadHistory:=LoadHistory;
+  FComponentHistoryFile:=ComponentHistoryFile; FChangesFile:=ChangesFile;
+end;
+
+procedure TProgramUpdateInventory.Execute;
+begin
+  try
+    ReadInstalledComponents(FPath,FReaderOnly,Versions,Repair,Self);
+    if Terminated then Exit;
+    if FCheckReady then
+      if not ReadPreparedUpdate(FLegacyCache,FPath,FReaderOnly,Versions,Repair,Ready) and
+        not SameText(FCache,FLegacyCache) then
+        ReadPreparedUpdate(FCache,FPath,FReaderOnly,Versions,Repair,Ready);
+    if Terminated then Exit;
+    if FLoadHistory then
+    begin
+      var CachedFeed:=ReadUpdateHistory(FComponentHistoryFile,8388608);
+      if CachedFeed<>'' then
+        ParseComponentFeed(CachedFeed,PROGRAM_RELEASE_VERSION,'[]',Components,False);
+      LoadComponentHistory(FLegacyCache,Components);
+      if not SameText(FCache,FLegacyCache) then LoadComponentHistory(FCache,Components);
+      History:=ReadUpdateHistory(TPath.Combine(FCache,'notes.txt'));
+      if (History.Trim='') and not SameText(FCache,FLegacyCache) then
+        History:=ReadUpdateHistory(TPath.Combine(FLegacyCache,'notes.txt'));
+      if History.Trim='' then History:=ReadUpdateHistory(FChangesFile);
+    end;
+  except on E:Exception do LogDiagnosticError('program-update-inventory',E); end;
+  if not Terminated then PostMessage(FWindow,WM_PROGRAM_UPDATE_INVENTORY,WPARAM(Self),0);
 end;
 
 constructor TfrmProgramUpdate.Create(AOwner: TComponent);
@@ -350,10 +398,10 @@ begin
 end;
 
 constructor TfrmProgramUpdate.CreateWindow(AOwner: TComponent; ReaderInventory: Boolean);
-var HistoryFile: string; Menu: TPopupMenu; Entry: TMenuItem;
+var Menu: TPopupMenu; Entry: TMenuItem;
 begin
   inherited CreateNew(AOwner);
-  FReaderOnly:=ReaderInventory; FAsyncReaderInventory:=ReaderInventory;
+  FReaderOnly:=ReaderInventory;
   LogDiagnosticTrace('program-update-window','initializing controls');
   if FReaderOnly then Caption:='Компоненты HomeLibre Reader' else Caption:='Обновление HomeLibre';
   BorderStyle := bsSizeable;
@@ -395,11 +443,6 @@ begin
   Entry:=TMenuItem.Create(Menu); Entry.Caption:='Копировать список'; Entry.Tag:=1; Entry.OnClick:=CopyComponents; Menu.Items.Add(Entry);
   Entry:=TMenuItem.Create(Menu); Entry.Caption:='Копировать сведения об ошибке'; Entry.Tag:=2; Entry.OnClick:=CopyComponents; Menu.Items.Add(Entry);
   Entry:=TMenuItem.Create(Menu); Entry.Caption:='Удалить модуль…'; Entry.Tag:=3; Entry.OnClick:=ManageComponentsClick; Menu.Items.Add(Entry);
-  HistoryFile := Settings.SystemFileName[sfComponentHistory];
-  try
-    if FileExists(HistoryFile) then
-      ParseComponentFeed(TFile.ReadAllText(HistoryFile, TEncoding.UTF8), PROGRAM_RELEASE_VERSION, '[]', FComponents, False);
-  except end;
   FComponentCheck := TButton.Create(Self); FComponentCheck.Parent := Self; FComponentCheck.Name:='UpdateCheckComponents';
   FComponentCheck.SetBounds(500, 47, 220, 27); FComponentCheck.Caption := 'Проверить всё';
   FComponentCheck.OnClick := ComponentCheckClick;
@@ -408,8 +451,6 @@ begin
   FNotifyOptional:=TUpdateNotifyCheckBox.Create(Self); FNotifyOptional.Parent:=Self;
   FNotifyOptional.Name:='NotifyOptionalComponent';
   FNotifyOptional.Caption:='Сообщать об обновлениях этого компонента'; FNotifyOptional.OnClick:=NotificationChanged;
-  if not FAsyncReaderInventory then RefreshInstalledComponents;
-  UpdateComponentList; SelectRow(0);
   FStatus.SetBounds(20, 88, 700, 60); FStatus.AutoSize := False; FStatus.WordWrap := True;
   FNotes := TUpdateNotesView.Create(Self); FNotes.Parent := Self;
   FNotes.SetBounds(20, 155, 700, 238);
@@ -427,10 +468,6 @@ begin
   FLater.SetBounds(605, 473, 115, 30); FLater.Caption := 'Позже'; FLater.OnClick := LaterClick;
   FCache := ProgramUpdateCache(Settings.AppPath);
   FLegacyCache := ProgramUpdateCache(Settings.AppPath, True);
-  LoadComponentHistory(FLegacyCache, FComponents);
-  LoadComponentHistory(FCache, FComponents);
-  UpdateComponentList;
-  LogDiagnosticTrace('program-update-window','component history loaded');
   FZoomOut := TButton.Create(Self); FZoomOut.Parent := Self;
   FZoomOut.Caption := 'A−'; FZoomOut.Tag := -10; FZoomOut.OnClick := ZoomClick;
   FZoomOut.Hint := 'Уменьшить текст (Ctrl + колёсико)'; FZoomOut.ShowHint := True;
@@ -451,14 +488,7 @@ begin
   FNeedsCheck := True;
   FStatus.Caption := 'История последних выпусков';
   FApplicationStatus := FStatus.Caption;
-  try
-    HistoryFile := ReadCachedHistory('notes.txt');
-    if HistoryFile.Trim <> '' then
-      DisplayNotes(Copy(HistoryFile, 1, 324000))
-    else if FileExists(Settings.SystemFileName[sfProgramChanges]) then
-      DisplayNotes(Copy(TFile.ReadAllText(Settings.SystemFileName[sfProgramChanges], TEncoding.UTF8), 1, 324000))
-    else DisplayNotes('');
-  except end;
+  UpdateComponentList; SelectRow(0);
   LoadViewPreferences;
   ScaleForPPI(Screen.PixelsPerInch);
   ApplyMHLControlTheme(Self); FNotes.ApplyTheme;
@@ -498,7 +528,7 @@ begin
   if FMessageWindow <> 0 then
   begin
     while PeekMessage(Message, FMessageWindow, WM_PROGRAM_UPDATE_DOWNLOADED,
-      WM_READER_COMPONENT_INVENTORY, PM_REMOVE) do ;
+      WM_PROGRAM_UPDATE_INVENTORY, PM_REMOVE) do ;
     DeallocateHWnd(FMessageWindow); FMessageWindow := 0;
   end;
   // Keep a verified ready update when installation is postponed or the app exits.
@@ -862,27 +892,7 @@ end;
 
 procedure TfrmProgramUpdate.RefreshInstalledComponents;
 begin
-  FRepairComponents:='';
-  for var I:=Low(UPDATE_COMPONENTS) to High(UPDATE_COMPONENTS) do
-  begin
-    FInstalledVersions[I]:=ComponentInstalledVersion(Settings.AppPath,UPDATE_COMPONENTS[I].ID);
-    if ComponentNeedsRepair(Settings.AppPath,UPDATE_COMPONENTS[I].ID) then
-    begin
-      FInstalledVersions[I]:='';
-      // An intentionally absent optional reader/library is not a damaged
-      // application installation and must not trigger a full repair download.
-      if not IsOptionalComponent(UPDATE_COMPONENTS[I].ID) then
-      begin
-        if FRepairComponents<>'' then FRepairComponents:=FRepairComponents+', ';
-        FRepairComponents:=FRepairComponents+UPDATE_COMPONENTS[I].ID;
-      end;
-    end;
-  end;
-  if not FReaderOnly and (UpdateFileVersion(Settings.AppPath+InstalledUpdateHelperName(Settings.AppPath))='') then
-  begin
-    if FRepairComponents<>'' then FRepairComponents:=FRepairComponents+', ';
-    FRepairComponents:=FRepairComponents+'механизм обновления';
-  end;
+  ReadInstalledComponents(Settings.AppPath,FReaderOnly,FInstalledVersions,FRepairComponents);
 end;
 
 function TfrmProgramUpdate.InstalledVersion(const ID: string): string;
@@ -1319,6 +1329,21 @@ begin
   end;
 end;
 
+procedure TfrmProgramUpdate.PrepareApplicationCheck(Automatic: Boolean; const ContinueCheck: TProc<Boolean>);
+begin
+  if FCheckingCycle or Assigned(FThread) or Assigned(FComponentThread) or FReady or FInventoryCheckComponents then Exit;
+  if Automatic and Assigned(FContinueApplicationCheck) then Exit;
+  FContinueApplicationCheck:=ContinueCheck;
+  FInventoryAutomatic:=Automatic;
+  StartInventory((FRequestedComponent='') and (FOperationComponent=''));
+end;
+
+procedure TfrmProgramUpdate.RestoreReadyInBackground;
+begin
+  FShowReadyAfterInventory:=True;
+  StartInventory(True);
+end;
+
 function TfrmProgramUpdate.StartCheckCycle(Automatic: Boolean): Boolean;
 var I: Integer;
 begin
@@ -1328,17 +1353,20 @@ begin
     if not Automatic then ShowFullWindow;
     Exit;
   end;
-  if not FReady and (FRequestedComponent='') and (FOperationComponent='') then RestoreReady;
+  if not FInventoryReady then
+  begin
+    if not FReady and (FRequestedComponent='') and (FOperationComponent='') then RestoreReady
+    else if not FReady then RefreshInstalledComponents;
+  end;
   if FReady then begin if not Automatic then Present; Exit; end;
   FRequestedComponent:=''; FRequestedComponents:=nil; FRequestReason:='';
   FComponentRestartArgument:=nil; FComponentRestartAborted:=nil;
-  RefreshInstalledComponents;
   FCycleAutomatic := Automatic; FCycleWasShown:=UpdateWindowVisible;
   FCheckingCycle := True; FAppPending := True; FComponentsPending := True;
   FApplicationRelease := Default(TProgramRelease);
   FApplicationVerified:=False; FApplicationFailed:=False;
   for I in CheckedComponentIndices do FComponents[I].DownloadURL := '';
-  if not Automatic then BeginCheck;
+  if not Automatic and (not FInventoryReady or UpdateWindowVisible) then BeginCheck;
   UpdateComponentList; FComponentCheck.Enabled:=False;
   Result := True;
 end;
@@ -1432,7 +1460,7 @@ end;
 procedure TfrmProgramUpdate.MessageWindowProc(var Message: TMessage);
 begin
   case Message.Msg of
-    WM_READER_COMPONENT_INVENTORY: InventoryCompleted(Message);
+    WM_PROGRAM_UPDATE_INVENTORY: InventoryCompleted(Message);
     WM_COMPONENT_UPDATE_CHECKED: ComponentsChecked(Message);
     WM_COMPONENT_UPDATE_PROGRESS: ComponentProgress(Message);
     WM_PROGRAM_UPDATE_DOWNLOADED: DownloadCompleted(Message);
@@ -1445,7 +1473,7 @@ function TfrmProgramUpdate.CreateComponentWorker(Window: HWND): TComponentUpdate
 begin
   Result := TComponentUpdateThread.Create(Window, CreateHTTPClientGlobal, PROGRAM_RELEASES_API, FCache);
   Result.PreferReadyDjvu:=(IndexText('DjVuLibre',FRequestedComponents)>=0) and
-    ComponentNeedsRepair(Settings.AppPath,'DjVuLibre') and (FindFullSevenZip(Settings.AppPath)='');
+    (InstalledVersion('DjVuLibre')='') and (FindFullSevenZip(Settings.AppPath)='');
 end;
 
 function TfrmProgramUpdate.CreateDownloadWorker(Window: HWND; const ReleaseInfo: TProgramRelease;
@@ -1669,41 +1697,84 @@ end;
 
 procedure TfrmProgramUpdate.CheckComponents(Automatic: Boolean; const RetryID: string);
 begin
-  if Assigned(FComponentThread) or Assigned(FInventoryWorker) then Exit;
-  if FAsyncReaderInventory and not FReady then
+  if Assigned(FComponentThread) then Exit;
+  if FCheckingCycle or FInventoryReady or FReady then
   begin
-    EnsureMessageWindow;
-    FInventoryAutomatic:=Automatic; FInventoryRetryID:=RetryID;
-    FComponentCheck.Enabled:=False; FPrimary.Enabled:=False;
-    FStatus.Caption:='Проверяем установленные компоненты…'; LayoutWindow;
-    FInventoryWorker:=TReaderComponentInventory.Create(Settings.AppPath,FMessageWindow);
-    FInventoryWorker.Start;
-  end
-  else RunComponentCheck(Automatic,RetryID);
+    RunComponentCheck(Automatic,RetryID);
+    Exit;
+  end;
+  if Assigned(FInventoryWorker) and Assigned(FContinueApplicationCheck) then
+  begin
+    FRequestedCheckPending:=True;
+    Exit;
+  end;
+  FInventoryCheckComponents:=True;
+  FInventoryAutomatic:=Automatic; FInventoryRetryID:=RetryID;
+  StartInventory((FRequestedComponent='') and (FOperationComponent=''));
+end;
+
+procedure TfrmProgramUpdate.StartInventory(CheckReady: Boolean);
+begin
+  if Assigned(FInventoryWorker) then Exit;
+  EnsureMessageWindow;
+  FComponentCheck.Enabled:=False; FPrimary.Enabled:=False;
+  FStatus.Caption:='Проверяем установленные компоненты…';
+  LayoutWindow;
+  FInventoryWorker:=TProgramUpdateInventory.Create(Settings.AppPath,FCache,FLegacyCache,
+    Settings.SystemFileName[sfComponentHistory],Settings.SystemFileName[sfProgramChanges],
+    FMessageWindow,FReaderOnly,CheckReady,not FHistoryLoaded);
+  FInventoryWorker.Start;
 end;
 
 procedure TfrmProgramUpdate.InventoryCompleted(var Message: TMessage);
+var Worker: TProgramUpdateInventory; Ready: TPreparedUpdateView; ContinueCheck: TProc<Boolean>;
+  CheckModules, Automatic, ShowReady: Boolean; RetryID: string;
 begin
   Message.Result:=0;
   if not Assigned(FInventoryWorker) or (Message.WParam<>WPARAM(FInventoryWorker)) then Exit;
-  FInventoryWorker.WaitFor;
-  FInstalledVersions:=TReaderComponentInventory(FInventoryWorker).Versions;
-  FreeAndNil(FInventoryWorker);
-  FRequestedCheckPending:=False;
-  FComponentCheck.Enabled:=True;
-  UpdateComponentList;
-  RunComponentCheck(FInventoryAutomatic,FInventoryRetryID);
+  Worker:=TProgramUpdateInventory(FInventoryWorker);
+  Worker.WaitFor;
+  BeginUIUpdate;
+  try
+    FInstalledVersions:=Worker.Versions; FRepairComponents:=Worker.Repair;
+    if not FHistoryLoaded then
+    begin
+      for var I:=Low(FComponents) to High(FComponents) do
+        if FComponents[I].ComponentID='' then FComponents[I]:=Worker.Components[I]
+        else if FComponents[I].History='' then FComponents[I].History:=Worker.Components[I].History;
+      if FApplicationHistory='' then FApplicationHistory:=Copy(Worker.History,1,324000);
+      FHistoryLoaded:=True;
+    end;
+    Ready:=Worker.Ready;
+    FreeAndNil(FInventoryWorker);
+    ContinueCheck:=FContinueApplicationCheck; FContinueApplicationCheck:=nil;
+    CheckModules:=FInventoryCheckComponents or (FRequestedCheckPending and not Assigned(ContinueCheck));
+    FInventoryCheckComponents:=False;
+    if CheckModules then FRequestedCheckPending:=False;
+    Automatic:=FInventoryAutomatic; RetryID:=FInventoryRetryID;
+    ShowReady:=FShowReadyAfterInventory; FShowReadyAfterInventory:=False;
+    FComponentCheck.Enabled:=True;
+    UpdateComponentList;
+    ComponentSelected(nil);
+    if (Ready.Job<>'') and (FRequestedComponent='') and (FOperationComponent='') then
+    begin
+      ShowPreparedUpdate(Ready);
+      if ShowReady or (not Automatic and UpdateWindowVisible) then Present;
+    end
+    else if Assigned(ContinueCheck) then
+    begin
+      FInventoryReady:=True;
+      try ContinueCheck(Automatic); finally FInventoryReady:=False; end;
+    end
+    else if CheckModules then RunComponentCheck(Automatic,RetryID);
+  finally EndUIUpdate; end;
 end;
 
 procedure TfrmProgramUpdate.RunComponentCheck(Automatic: Boolean; const RetryID: string);
 var IDs: TArray<string>;
 begin
   if Assigned(FComponentThread) then Exit;
-  // A postponed, verified download is ready for installation, not another
-  // network check. Explicit format requests keep their own dependency list.
-  if not FReady and (FRequestedComponent='') and (FOperationComponent='') then RestoreReady;
   if FReady then begin if not Automatic then Present; Exit; end;
-  if not FCheckingCycle and not FAsyncReaderInventory then RefreshInstalledComponents;
   FComponentAutomatic := Automatic; FComponentError := ''; FComponentErrorDetails:='';
   EnsureMessageWindow;
   FComponentThread := CreateComponentWorker(FMessageWindow);
@@ -1780,8 +1851,8 @@ begin
     FComponentError:='';
     Updated := Releases;
     PreserveComponentHistory(Updated, FComponents);
+    SaveComponentHistory(FCache, Updated, FComponents);
     FComponents := Updated;
-    SaveComponentHistory(FCache, FComponents);
   end
   else
   begin
@@ -1858,7 +1929,7 @@ end;
 
 procedure TfrmProgramUpdate.RememberHistory(const ReleaseInfo: TProgramRelease);
 begin
-  if ReleaseInfo.History.Trim = '' then Exit;
+  if (ReleaseInfo.History=FApplicationHistory) or (ReleaseInfo.History.Trim='') then Exit;
   FApplicationHistory := ReleaseInfo.History;
   try
     AssertUpdatePath(FCache);
@@ -1915,7 +1986,7 @@ end;
 procedure TfrmProgramUpdate.PrimaryClick(Sender: TObject);
 var ReleaseInfo: TProgramRelease; PreviousRepair: string;
 begin
-  if FPendingInstall then Exit;
+  if FPendingInstall or Assigned(FInventoryWorker) then Exit;
   if FReady then
   begin
     if FOperationComponent<>'' then
@@ -1979,7 +2050,17 @@ begin
     StartQueuedDownload;
     Exit;
   end;
-  PreviousRepair:=FRepairComponents; RefreshInstalledComponents;
+  PreviousRepair:=FRepairComponents;
+  if not FReaderOnly then
+  begin
+    FRepairComponents:='';
+    if UsableComponentVersion(Settings.AppPath,'SQLite')='' then FRepairComponents:='SQLite';
+    if UpdateFileVersion(Settings.AppPath+InstalledUpdateHelperName(Settings.AppPath))='' then
+    begin
+      if FRepairComponents<>'' then FRepairComponents:=FRepairComponents+', ';
+      FRepairComponents:=FRepairComponents+'механизм обновления';
+    end;
+  end;
   if (FRepairComponents<>'') and (FRepairComponents<>PreviousRepair) and
     (FApplicationRelease.Tag='') then
   begin FNeedsCheck:=True; ComponentCheckClick(nil); Exit; end;
@@ -2210,36 +2291,40 @@ begin
 end;
 
 function TfrmProgramUpdate.RestoreReady: Boolean;
+var Ready: TPreparedUpdateView;
 begin
+  RefreshInstalledComponents;
   // Keep old jobs in place: a prepared updater and its recovery journal can
   // still refer to their original paths.
-  Result := RestoreReadyFrom(FLegacyCache);
-  if not Result then Result := RestoreReadyFrom(FCache);
-  if not Result then FRecovery := False;
+  Result:=ReadPreparedUpdate(FLegacyCache,Settings.AppPath,FReaderOnly,FInstalledVersions,FRepairComponents,Ready);
+  if not Result and not SameText(FCache,FLegacyCache) then
+    Result:=ReadPreparedUpdate(FCache,Settings.AppPath,FReaderOnly,FInstalledVersions,FRepairComponents,Ready);
+  if Result then ShowPreparedUpdate(Ready) else FRecovery:=False;
 end;
 
-function TfrmProgramUpdate.RestoreReadyFrom(const Cache: string): Boolean;
+function ReadPreparedUpdate(const Cache, AppPath: string; ReaderOnly: Boolean;
+  const Versions: TComponentVersionSnapshot; const Repair: string; out Update: TPreparedUpdateView): Boolean;
 var Root, Journal, Prepared: TJSONValue;
   FileName, Job, Tag, Digest, State, Notes, Component, Version, SavedURL, PreparedComponent: string;
-  Comparison, I: Integer; Bundle: TJSONArray; ReadyVersions: TArray<string>;
-  PreparedTag: string; Official, CorrectedIdentity: Boolean;
+  Comparison: Integer; Bundle: TJSONArray; ReadyVersions: TArray<string>;
+  PreparedTag, Installed: string; Recovery: Boolean; Official, CorrectedIdentity: Boolean;
   procedure RememberReadyComponent(const ID, ReadyVersion: string);
   var Index, VersionComparison: Integer;
   begin
     Index:=IndexText(ID,ComponentIDs);
-    if (Index<0) or not ComponentAllowed(Index) or
+    if (Index<0) or (ReaderOnly and not ReaderComponentAllowed(ID)) or
       not CompareComponentVersions(ReadyVersion,ReadyVersion,VersionComparison) then
       raise Exception.Create('Подготовленный компонент не подходит этому приложению.');
     ReadyVersions[Index]:=ReadyVersion;
   end;
 begin
-  Result := False; FRecovery := False; FileName := TPath.Combine(Cache, 'ready.json');
+  Result := False; Update:=Default(TPreparedUpdateView); Recovery:=False; FileName := TPath.Combine(Cache, 'ready.json');
   CorrectedIdentity:=False;
   if not FileExists(FileName) then Exit;
   Root := nil; Journal := nil; Prepared:=nil;
   try
   try
-    Root := TJSONObject.ParseJSONValue(TFile.ReadAllText(FileName, TEncoding.UTF8));
+    Root := TJSONObject.ParseJSONValue(ReadUpdateHistory(FileName));
     if not (Root is TJSONObject) or
        not TJSONObject(Root).TryGetValue<string>('job', Job) or
        not TPath.GetFullPath(Job).StartsWith(IncludeTrailingPathDelimiter(Cache), True) or
@@ -2249,7 +2334,7 @@ begin
     Component := ''; TJSONObject(Root).TryGetValue<string>('component', Component);
     Version := ''; TJSONObject(Root).TryGetValue<string>('version', Version);
     // Catalogue and Reader can share an installation and download cache.
-    if FReaderOnly and (Component='') then Exit;
+    if ReaderOnly and (Component='') then Exit;
     AssertUpdatePath(Job);
     SetLength(ReadyVersions,Length(UPDATE_COMPONENTS));
     if Component='batch' then
@@ -2257,7 +2342,7 @@ begin
       Prepared:=TJSONObject.ParseJSONValue(TFile.ReadAllText(TPath.Combine(Job,'manifest.json'),TEncoding.UTF8));
       if not (Prepared is TJSONObject) then Exit;
       PreparedComponent:=''; TJSONObject(Prepared).TryGetValue<string>('component',PreparedComponent);
-      if FReaderOnly and (PreparedComponent<>'batch') then Exit;
+      if ReaderOnly and (PreparedComponent<>'batch') then Exit;
       if not TJSONObject(Prepared).TryGetValue<TJSONArray>('bundle',Bundle) then Exit;
       for var Part in Bundle do
         RememberReadyComponent(TJSONObject(Part).GetValue<string>('component'),
@@ -2268,24 +2353,24 @@ begin
     if Component = 'batch' then
     begin
       if not TRegEx.IsMatch(Tag, '^[A-Za-z0-9._-]{1,80}$') then Exit;
-      Comparison := 0; if PreparedComponentsNewer(Job, Settings.AppPath) then Comparison := 1;
+      Comparison := 0; if PreparedComponentsNewer(Job, AppPath) then Comparison := 1;
     end
     else if Component = '' then
     begin
       if not CompareReleaseTags(Tag, PROGRAM_RELEASE_VERSION, Comparison) then Exit;
-      RefreshInstalledComponents;
-      if (Comparison=0) and (FRepairComponents<>'') then Comparison:=1;
+      if (Comparison=0) and (Repair<>'') then Comparison:=1;
     end
     else
     begin
       if (ComponentFileName(Component) = '') or not CompareComponentVersions(Version, Version, Comparison) or
          not TRegEx.IsMatch(Tag, '^[A-Za-z0-9._-]{1,80}$') then Exit;
-      if InstalledVersion(Component) = '' then Comparison := 1
-      else if not CompareComponentVersions(Version, InstalledVersion(Component), Comparison) then Exit;
+      Installed:=Versions[IndexText(Component,ComponentIDs)];
+      if Installed='' then Comparison:=1
+      else if not CompareComponentVersions(Version,Installed,Comparison) then Exit;
     end;
     // A bundle for the current release may still supply newer modules.
     // Modules in an older bundle must not turn a catalogue downgrade into an update.
-    if (Component = '') and (Comparison = 0) and PreparedComponentsNewer(Job, Settings.AppPath) then
+    if (Component = '') and (Comparison = 0) and PreparedComponentsNewer(Job, AppPath) then
       Comparison := 1;
     // Preserve interrupted transactions and offer to restore them explicitly.
     if FileExists(IncludeTrailingPathDelimiter(Job) + 'journal.json') then
@@ -2294,13 +2379,13 @@ begin
       if not (Journal is TJSONObject) or not TJSONObject(Journal).TryGetValue<string>('state', State) then Exit;
       if (State = 'installed') or (State = 'rolled-back') then
       begin CleanProgramUpdate(Job); TFile.Delete(FileName); Exit; end;
-      FRecovery := True;
+      Recovery := True;
     end;
-    if (Comparison <= 0) and not FRecovery then
+    if (Comparison <= 0) and not Recovery then
     begin CleanProgramUpdate(Job); TFile.Delete(FileName); Exit; end;
-    if not FRecovery and (not FileExists(IncludeTrailingPathDelimiter(Job) + 'manifest.json') or
+    if not Recovery and (not FileExists(IncludeTrailingPathDelimiter(Job) + 'manifest.json') or
        not SameText(UpdateSHA256(IncludeTrailingPathDelimiter(Job) + 'release.zip'), Digest)) then Exit;
-    if not FRecovery then
+    if not Recovery then
     begin
       if not Assigned(Prepared) then
         Prepared:=TJSONObject.ParseJSONValue(TFile.ReadAllText(TPath.Combine(Job,'manifest.json'),TEncoding.UTF8));
@@ -2325,40 +2410,50 @@ begin
         TFile.WriteAllText(FileName,Root.ToJSON,TEncoding.UTF8);
       end;
     end;
-    FJob := Job; FReadyFile := FileName; FRelease.Tag := Tag; FRelease.SHA256 := Digest;
-    FRelease.ComponentID := Component; FRelease.ComponentVersion := Version;
-    if Component = 'batch' then FVersion.Caption := 'Обновления компонентов HomeLibre'
-    else if Component <> '' then
-    begin
-      FPage.Caption := 'Сайт автора';
-      I:=IndexText(Component,ComponentIDs);
-      FVersion.Caption:=ComponentTitle(I)+': '+
-        IfThen(InstalledVersion(Component)='','не установлен',
-          ComponentDisplayVersion(Component,InstalledVersion(Component)));
-    end;
-    FComponentCheck.Enabled:=False;
-    TJSONObject(Root).TryGetValue<Int64>('size', FRelease.Size);
-    if FRelease.Size > 0 then
-      FBytes.Caption := Format('Скачано: %s / %s', [ComponentDownloadSize(FRelease.Size),ComponentDownloadSize(FRelease.Size)]);
-    SavedURL := ''; TJSONObject(Root).TryGetValue<string>('url', SavedURL);
-    FRelease.URL := UpdateReleasePageURL(Component, Tag, SavedURL);
-    UpdateReleasePage;
-    FReadyVersions:=ReadyVersions; FReady := True; FNeedsCheck := False; FProgress.Position := 100;
-    UpdateComponentList; SelectRow(0);
-    I:=IndexText(Component,ComponentIDs); if I>=0 then SelectRow(I+1);
-    if TJSONObject(Root).TryGetValue<string>('notes', Notes) then DisplayNotes(Notes);
-    FStatus.Caption := 'Обновление ' + ReleaseTitle + ' готово к установке.' + sLineBreak +
-      'Можно установить сейчас или продолжить работу.';
-    FPrimary.Caption := 'Установить и перезапустить'; Result := True;
-    if FRecovery then
-    begin
-      FStatus.Caption := 'Установка была прервана. Можно восстановить предыдущую версию и перезапустить HomeLibre.';
-      FPrimary.Caption := 'Восстановить и перезапустить';
-    end;
+    TJSONObject(Root).TryGetValue<Int64>('size',Update.Size);
+    TJSONObject(Root).TryGetValue<string>('notes',Notes);
+    TJSONObject(Root).TryGetValue<string>('url',SavedURL);
+    Update.Job:=Job; Update.FileName:=FileName; Update.Tag:=Tag; Update.Digest:=Digest;
+    Update.Component:=Component; Update.Version:=Version; Update.Recovery:=Recovery;
+    Update.Notes:=Notes; Update.URL:=UpdateReleasePageURL(Component,Tag,SavedURL);
+    Update.Versions:=ReadyVersions; Result:=True;
   except
     // Automatic startup remains quiet if a cached download was removed.
   end;
   finally Prepared.Free; Journal.Free; Root.Free; end;
+end;
+
+procedure TfrmProgramUpdate.ShowPreparedUpdate(const PreparedView: TPreparedUpdateView);
+var I: Integer;
+begin
+  FJob:=PreparedView.Job; FReadyFile:=PreparedView.FileName; FRecovery:=PreparedView.Recovery;
+  FRelease.Tag:=PreparedView.Tag; FRelease.SHA256:=PreparedView.Digest;
+  FRelease.ComponentID:=PreparedView.Component; FRelease.ComponentVersion:=PreparedView.Version;
+  FRelease.URL:=PreparedView.URL; FRelease.Size:=PreparedView.Size;
+  if PreparedView.Component='batch' then FVersion.Caption:='Обновления компонентов HomeLibre'
+  else if PreparedView.Component<>'' then
+  begin
+    FPage.Caption:='Сайт автора';
+    FVersion.Caption:=ComponentTitle(IndexText(PreparedView.Component,ComponentIDs))+': '+
+      IfThen(InstalledVersion(PreparedView.Component)='','не установлен',
+        ComponentDisplayVersion(PreparedView.Component,InstalledVersion(PreparedView.Component)));
+  end;
+  FComponentCheck.Enabled:=False;
+  if PreparedView.Size>0 then
+    FBytes.Caption:=Format('Скачано: %s / %s',[ComponentDownloadSize(PreparedView.Size),ComponentDownloadSize(PreparedView.Size)]);
+  UpdateReleasePage;
+  FReadyVersions:=PreparedView.Versions; FReady:=True; FNeedsCheck:=False; FProgress.Position:=100;
+  UpdateComponentList; SelectRow(0);
+  I:=IndexText(PreparedView.Component,ComponentIDs); if I>=0 then SelectRow(I+1);
+  if PreparedView.Notes<>'' then DisplayNotes(PreparedView.Notes);
+  FStatus.Caption:='Обновление '+ReleaseTitle+' готово к установке.'+sLineBreak+
+    'Можно установить сейчас или продолжить работу.';
+  FPrimary.Caption:='Установить и перезапустить'; FPrimary.Enabled:=True;
+  if FRecovery then
+  begin
+    FStatus.Caption:='Установка была прервана. Можно восстановить предыдущую версию и перезапустить HomeLibre.';
+    FPrimary.Caption:='Восстановить и перезапустить';
+  end;
   LayoutWindow;
 end;
 

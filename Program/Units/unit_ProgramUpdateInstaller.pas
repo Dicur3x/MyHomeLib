@@ -48,6 +48,7 @@ function IsDocSharpBundleRevision(const LibraryVersion, BundleVersion: string): 
 function ComponentFileName(const ID: string): string;
 function InstalledComponentFileName(const AppPath, ID: string): string;
 function InstalledComponentVersion(const AppPath, ID: string): string;
+function UsableComponentVersion(const AppPath, ID: string): string;
 function ComponentNeedsRepair(const AppPath, ID: string): Boolean;
 function ComponentReceiptName(const ID: string): string;
 function InstalledComponentFiles(const AppPath, ID: string): TUpdateFiles;
@@ -327,11 +328,8 @@ end;
 
 function InstalledComponentVersion(const AppPath, ID: string): string;
 var Root: TJSONValue; Metadata, Hashes: TJSONObject; HashValue: TJSONValue;
-  FileName, MetadataFile, Version, Hash, DocFolder, DocHelper: string; Comparison: Integer;
+  FileName, MetadataFile, Version, Hash, ActualHash, DocFolder, DocHelper: string; Comparison: Integer;
 begin
-  FileName:=UpdateIOPath(IncludeTrailingPathDelimiter(AppPath)+
-    StringReplace(InstalledComponentFileName(AppPath,ID),'/',PathDelim,[rfReplaceAll]));
-  Result:=UpdateFileVersion(FileName);
   if IsFormatComponent(ID) then Exit(FormatComponentVersion(AppPath,ID));
   if ID='Zstandard' then Exit(ZstdRuntimeVersion(AppPath));
   if ID='IBK' then
@@ -339,6 +337,8 @@ begin
     if IBKRuntimeAvailable(AppPath) then Result:=IBK_VERSION else Result:='';
     Exit;
   end;
+  FileName:=UpdateIOPath(IncludeTrailingPathDelimiter(AppPath)+
+    StringReplace(InstalledComponentFileName(AppPath,ID),'/',PathDelim,[rfReplaceAll]));
   if (ID='PDFium') or (ID='BookConverter') then
   begin
     Result:=''; Root:=nil;
@@ -371,7 +371,7 @@ begin
   if (ID='JPEG XL') or (ID=JPEG_XL_ENCODER_COMPONENT) or (ID='WebP') then
   begin
     Result:=''; if not FileExists(FileName) then Exit;
-    Root:=nil;
+    Root:=nil; ActualHash:='';
     try
       try
         MetadataFile:=ExtractFilePath(FileName)+'RUNTIME.json';
@@ -383,14 +383,18 @@ begin
             CompareComponentVersions(Version,Version,Comparison) and Metadata.TryGetValue<TJSONObject>('files',Hashes) then
           begin
             HashValue:=Hashes.GetValue(ExtractFileName(FileName));
-            if (HashValue is TJSONString) and IsUpdateSHA256(HashValue.Value) and
-              SameText(UpdateSHA256(FileName),HashValue.Value) then Exit(Version);
+            if (HashValue is TJSONString) and IsUpdateSHA256(HashValue.Value) then
+            begin
+              ActualHash:=UpdateSHA256(FileName);
+              if SameText(ActualHash,HashValue.Value) then Exit(Version);
+            end;
           end;
         end;
         // Older full distributions did not carry a codec descriptor. Recognize
         // only the exact previously shipped binaries, without starting an EXE
         // or loading a DLL merely to populate the update window.
-        Hash:=UpdateSHA256(FileName);
+        if ActualHash='' then ActualHash:=UpdateSHA256(FileName);
+        Hash:=ActualHash;
 {$IFDEF WIN64}
         if (ID='JPEG XL') and SameText(Hash,'6970ce73de51e046b39bd5f28fc7bc5da64e9f6505c11194319f43d8849d2bf4') then Result:='0.12.0';
         if (ID='WebP') and SameText(Hash,'21b5076aa61ba7c049c7da37656b3e743f0207b6f0fec64e98589025a044b6bf') then Result:='1.6.0';
@@ -402,6 +406,7 @@ begin
     finally Root.Free; end;
     Exit;
   end;
+  Result:=UpdateFileVersion(FileName);
   if ID='DocSharp' then
   begin
     DocFolder:=ExtractFilePath(FileName);
@@ -449,13 +454,13 @@ begin
   finally Root.Free; end;
 end;
 
-function ComponentNeedsRepair(const AppPath, ID: string): Boolean;
+function UsableComponentVersion(const AppPath, ID: string): string;
 var Names: TArray<string>; Name, FullName, Version: string; Comparison: Integer;
 begin
   if (ID='BookProcessing') and
-    (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_EXTENDED_EXPORT_API) then Exit(True);
-  if IsFormatComponent(ID) then Exit(FormatComponentVersion(AppPath,ID)='');
-  Result:=True;
+    (BookProcessingSaveOptionsAPI(AppPath)<BOOK_PROCESSING_EXTENDED_EXPORT_API) then Exit('');
+  if IsFormatComponent(ID) then Exit(FormatComponentVersion(AppPath,ID));
+  Result:='';
   try
     Version:=InstalledComponentVersion(AppPath,ID);
     if Version='' then Exit;
@@ -505,8 +510,13 @@ begin
         '68b8c5f03944f5457e2447bdf8397704902fb5d5dc4e92c15f7a2ad199c2c6a0') then Exit;
     if (ID='7-Zip') and not SameText(UpdateFileVersion(TPath.Combine(AppPath,'tools/7zip/7z.exe')),
       UpdateFileVersion(TPath.Combine(AppPath,'tools/7zip/7z.dll'))) then Exit;
-    Result:=False;
-  except Result:=True; end;
+    Result:=Version;
+  except Result:=''; end;
+end;
+
+function ComponentNeedsRepair(const AppPath, ID: string): Boolean;
+begin
+  Result:=UsableComponentVersion(AppPath,ID)='';
 end;
 
 function ProgramUpdatePlatform: string;

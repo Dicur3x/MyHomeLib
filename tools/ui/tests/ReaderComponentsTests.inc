@@ -57,6 +57,24 @@ var Dialog: TReaderModuleForm; View: TListView; Folder, Held: string;
     Result:=False;
     for var Item in View.Items do if Item.Caption.Contains(ID) then Exit(True);
   end;
+  procedure AwaitInventory;
+  var Completed, WasAutomatic: Boolean; Start: UInt64;
+  begin
+    Completed:=False; WasAutomatic:=False;
+    Dialog.PrepareApplicationCheck(True,
+      procedure(Automatic: Boolean)
+      begin
+        Completed:=True; WasAutomatic:=Automatic;
+      end);
+    Require(not Completed and not Dialog.Visible,'Automatic inventory blocked or showed the updater');
+    Start:=GetTickCount64;
+    while not Completed do
+    begin
+      Application.ProcessMessages; Sleep(1);
+      Require(GetTickCount64-Start<10000,'Automatic inventory did not complete');
+    end;
+    Require(WasAutomatic and not Dialog.Visible,'Automatic inventory opened the updater without a result');
+  end;
 begin
   RequireIsolatedRegression;
   Require(not FileExists(Settings.AppPath+'HomeLibReader.exe'),
@@ -117,6 +135,7 @@ begin
         'Owned reader inventory fixture is incomplete');
       Dialog:=TReaderModuleForm.CreateForCatalogue(nil);
       try
+        AwaitInventory;
         View:=Dialog.FindComponent('UpdateComponents') as TListView;
         Require(ContainsID('HomeLibReader') and (View.Items.Count=5),
           'Installing native FB2 reader exposed unrelated optional modules');
@@ -137,6 +156,7 @@ begin
     Require(not ComponentNeedsRepair(Settings.AppPath,'DocSharp'),'Owned DOC fixture was not restored');
     Dialog:=TReaderModuleForm.CreateForCatalogue(nil);
     try
+      AwaitInventory;
       View:=Dialog.FindComponent('UpdateComponents') as TListView;
       Require(ContainsID('DocSharp'),'Installed catalogue conversion module was hidden');
       Require(not ContainsID('DjVuLibre'),'Restoring DOC revealed an unrelated absent module');

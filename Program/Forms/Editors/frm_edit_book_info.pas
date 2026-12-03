@@ -79,6 +79,9 @@ type
     procedure btnNextBookClick(Sender: TObject);
     procedure btnPrevBookClick(Sender: TObject);
     procedure btnOpenBookClick(Sender: TObject);
+    procedure DrawAuthorGrid(Sender: TCustomListView; const ARect: TRect;
+      Stage: TCustomDrawStage; var DefaultDraw: Boolean);
+    procedure DrawSeriesGrid(Sender: TObject; ACol, ARow: Integer; Rect: TRect; State: TGridDrawState);
     procedure SeriesEditText(Sender: TObject; ACol, ARow: Integer; const Value: string);
 
   private
@@ -124,7 +127,7 @@ var
 implementation
 
 uses
-  SysUtils,
+  SysUtils, Winapi.CommCtrl,
   frm_genre_tree,
   frm_edit_author,
   unit_TreeUtils,
@@ -152,11 +155,69 @@ end;
 
 {$R *.dfm}
 
+function EditorGridLineColor(Background, Foreground: TColor): TColor;
+  function Blend(Back, Ink: Byte): Byte;
+  begin
+    Result:=(Back*7+Ink+4) div 8;
+  end;
+begin
+  Background:=ColorToRGB(Background); Foreground:=ColorToRGB(Foreground);
+  Result:=RGB(Blend(GetRValue(Background),GetRValue(Foreground)),
+    Blend(GetGValue(Background),GetGValue(Foreground)),Blend(GetBValue(Background),GetBValue(Foreground)));
+end;
+
+procedure TfrmEditBookInfo.DrawAuthorGrid(Sender: TCustomListView; const ARect: TRect;
+  Stage: TCustomDrawStage; var DefaultDraw: Boolean);
+var List: TListView; Header: HWND; Bounds, Column, Row: TRect; RowHeight, Y, RightEdge: Integer;
+begin
+  if Stage<>cdPostPaint then Exit;
+  List:=TListView(Sender);
+  Header:=ListView_GetHeader(List.Handle);
+  if (Header=0) or not GetWindowRect(Header,Bounds) then Exit;
+  MapWindowPoints(0,List.Handle,Bounds,2);
+  if (List.Items.Count>0) and ListView_GetItemRect(List.Handle,
+    ListView_GetTopIndex(List.Handle),Row,LVIR_BOUNDS) then
+    RowHeight:=Row.Bottom-Row.Top
+  else RowHeight:=List.Canvas.TextHeight('Ag')+MulDiv(4,CurrentPPI,96);
+  if RowHeight<=0 then Exit;
+  List.Canvas.Pen.Color:=EditorGridLineColor(List.Color,List.Font.Color);
+  RightEdge:=0;
+  for var I:=0 to List.Columns.Count-1 do
+    if Header_GetItemRect(Header,I,@Column) then
+    begin
+      MapWindowPoints(Header,List.Handle,Column,2);
+      RightEdge:=Column.Right;
+      List.Canvas.MoveTo(RightEdge-1,Bounds.Bottom);
+      List.Canvas.LineTo(RightEdge-1,List.ClientHeight);
+    end;
+  Y:=Bounds.Bottom+RowHeight-1;
+  while Y<List.ClientHeight do
+  begin
+    List.Canvas.MoveTo(0,Y);
+    List.Canvas.LineTo(RightEdge,Y);
+    Inc(Y,RowHeight);
+  end;
+end;
+
+procedure TfrmEditBookInfo.DrawSeriesGrid(Sender: TObject; ACol, ARow: Integer;
+  Rect: TRect; State: TGridDrawState);
+var Grid: TStringGrid;
+begin
+  if gdFixed in State then Exit;
+  Grid:=TStringGrid(Sender);
+  Grid.Canvas.Pen.Color:=EditorGridLineColor(Grid.Color,Grid.Font.Color);
+  Grid.Canvas.MoveTo(Rect.Left,Rect.Bottom-1);
+  Grid.Canvas.LineTo(Rect.Right-1,Rect.Bottom-1);
+  Grid.Canvas.LineTo(Rect.Right-1,Rect.Top-1);
+end;
+
 procedure TfrmEditBookInfo.DoCreate;
 begin
   inherited;
+  lvAuthors.OnAdvancedCustomDraw:=DrawAuthorGrid;
   for var Grid in TArray<TStringGrid>.Create(sgCycles,sgPublisherSeries) do
   begin
+    Grid.OnDrawCell:=DrawSeriesGrid;
     Grid.Cells[0,0]:='Название серии';
     Grid.Cells[1,0]:='Номер';
     Grid.ColWidths[0]:=MulDiv(490,CurrentPPI,96);

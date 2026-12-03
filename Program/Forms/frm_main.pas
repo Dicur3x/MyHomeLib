@@ -4108,15 +4108,20 @@ begin
   end;
   if Assigned(FProgramUpdateThread) then
     Exit;
-  if not FProgramUpdateForm.StartCheckCycle(FAutoCheck) then Exit;
-  FProgramUpdateForm.CheckComponents(FAutoCheck);
-  Settings.ProgramUpdateLastCheckUTC := TTimeZone.Local.ToUniversalTime(Now);
-  Settings.SaveSettings;
-  EnsureBackgroundMessageWindow;
-  FProgramUpdateThread := TProgramUpdateThread.Create(FBackgroundMessageWindow, CreateHTTPClientGlobal,
-    PROGRAM_RELEASES_API, ProgramUpdateCache(Settings.AppPath));
-  acHelpCheckUpdates.Enabled := False;
-  FProgramUpdateThread.Start;
+  FProgramUpdateForm.PrepareApplicationCheck(FAutoCheck,
+    procedure(Automatic: Boolean)
+    begin
+      if not FProgramUpdateForm.StartCheckCycle(Automatic) then Exit;
+      FProgramUpdateForm.CheckComponents(Automatic);
+      Settings.ProgramUpdateLastCheckUTC:=TTimeZone.Local.ToUniversalTime(Now);
+      try Settings.SaveProgramUpdateCheckTime;
+      except on E:Exception do LogDiagnosticError('program-update-time',E); end;
+      EnsureBackgroundMessageWindow;
+      FProgramUpdateThread:=TProgramUpdateThread.Create(FBackgroundMessageWindow,CreateHTTPClientGlobal,
+        PROGRAM_RELEASES_API,ProgramUpdateCache(Settings.AppPath));
+      acHelpCheckUpdates.Enabled:=False;
+      FProgramUpdateThread.Start;
+    end);
 end;
 
 procedure TfrmMain.ProgramUpdateChecked(var Message: TMessage);
@@ -6587,7 +6592,7 @@ begin
   FBookCompressionAction.OnExecute:=CompressSelectedBooks;
   FBookCompressionAction.OnUpdate:=CompressionActionUpdate;
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miCompressSelectedBooks';
-  FilterMenu.Action:=FBookCompressionAction; miBook.Add(FilterMenu);
+  FilterMenu.Action:=FBookCompressionAction; miBook.Insert(miDevice.MenuIndex+1,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='pmiCompressSelectedBooks';
   FilterMenu.Action:=FBookCompressionAction; pmMain.Items.Insert(pmiSendToDevice.MenuIndex+1,FilterMenu);
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miRestoreCollectionSnapshot';
@@ -6723,7 +6728,7 @@ begin
     FileExists(TPath.Combine(ProgramUpdateCache(Settings.AppPath, True), 'ready.json')) then
   begin
     EnsureProgramUpdateForm;
-    if FProgramUpdateForm.RestoreReady then FProgramUpdateForm.Show;
+    FProgramUpdateForm.RestoreReadyInBackground;
   end;
 
   {$IFDEF MHL_SQL_PROFILE}ProfileMark('update schedule');{$ENDIF}
@@ -9713,6 +9718,12 @@ var
   begin
     if (PendingBookID = 0) or not Assigned(Tree) then Exit;
 
+    Node:=Tree.FocusedNode;
+    if Assigned(Node) and Tree.Selected[Node] then
+    begin
+      Data:=Tree.GetNodeData(Node);
+      if Assigned(Data) and (Data^.nodeType=ntBookInfo) and (Data^.BookKey.BookID=PendingBookID) then Exit;
+    end;
     Node := Tree.GetFirst;
     while Assigned(Node) do
     begin
@@ -9813,7 +9824,6 @@ begin
           Exit;
         end;
         if not AlreadyLoaded then FillPublisherBooks;
-        Exit;
       end;
     GenresView:
       begin
@@ -15229,11 +15239,6 @@ begin
 
 
   SetHeaderPopUp;
-
-  // The tab being shown was filled while another one was active, so its panel
-  // has never been filled for the book it has focused.
-  if ActiveView<>SearchView then RefreshActiveBookInfo;
-
 
   Settings.ActivePage := Ord(ActiveView);
 end;

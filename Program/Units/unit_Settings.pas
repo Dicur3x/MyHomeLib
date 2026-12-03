@@ -292,6 +292,7 @@ type
 
     procedure LoadSettings;
     procedure SaveSettings;
+    procedure SaveProgramUpdateCheckTime;
     procedure SaveSettingsWithScripts(var EditedScripts: TScripts; DefaultScriptIndex: Integer);
 
     function ExpandCollectionRoot(const rootFolder: string): string;
@@ -930,6 +931,16 @@ end;
 procedure TMHLSettings.SaveSettings;
 begin
   WriteSettings(FScripts, FDefaultScript);
+end;
+
+procedure TMHLSettings.SaveProgramUpdateCheckTime;
+var Ini: TMemIniFile;
+begin
+  Ini:=TMemIniFile.Create(GetSettingsFileName,TEncoding.UTF8);
+  try
+    Ini.WriteDateTime(SYSTEM_SECTION,'ProgramUpdateLastCheckUTC',FProgramUpdateLastCheckUTC);
+    SaveMemIniFileAtomically(Ini);
+  finally Ini.Free; end;
 end;
 
 procedure TMHLSettings.SaveSettingsWithScripts(var EditedScripts: TScripts;
