@@ -314,9 +314,12 @@ def main():
     for key, field in nested_keys.items():
         legacy = baseline[key]
         assert archive_name(legacy) != replacement[key]['archive']
+        current = tuple(map(int, replacement[key]['version'].split('.')))
+        if key in reader_keys:
+            outer = tuple(map(int, legacy['version'].split('.')))
+            assert current >= outer, 'Minimal Reader version cannot precede the outer version: ' + str(key)
         if field in legacy:
             previous = tuple(map(int, legacy[field]['version'].split('.')))
-            current = tuple(map(int, replacement[key]['version'].split('.')))
             assert current > previous, 'Nested component version must advance: ' + str(key)
         merged[key] = {**legacy, field: replacement[key]}
     unchanged = set(baseline) - expected
