@@ -676,8 +676,9 @@ type
     OptInMetadataMatches, SawMetadataOptionUnchecked: Boolean;
     OpenedCopy: TBookRecord;
     PriorityFirst, AlsoShown: string;
-    MarkRule, MarkRuleShown: Boolean;
+    MarkRule, MarkRuleShown, InspectSavedRule, SavedRuleShown: Boolean;
     RuleKind, RuleSizeOrder: Integer;
+    RuleExtensions, RuleMin, RuleMax, ReviewText: string;
     procedure Tick(Sender: TObject);
     procedure OpenCopy(const Book: TBookRecord);
   end;
@@ -697,12 +698,24 @@ begin
     begin
       var Kind:=TComboBox(Dialog.FindComponent('DuplicateRuleKind'));
       var SizeOrder:=TComboBox(Dialog.FindComponent('DuplicateRuleRelativeSize'));
-      Require((TEdit(Dialog.FindComponent('DuplicateRuleMinSize')).Text='') and
-        (TEdit(Dialog.FindComponent('DuplicateRuleMaxSize')).Text=''),
-        'The optional size filters do not start empty');
+      var Extensions:=TEdit(Dialog.FindComponent('DuplicateRuleExtension'));
+      var Lower:=TEdit(Dialog.FindComponent('DuplicateRuleMinSize'));
+      var Upper:=TEdit(Dialog.FindComponent('DuplicateRuleMaxSize'));
+      var Metadata:=TCheckBox(Dialog.FindComponent('DuplicateRuleMetadata'));
+      if InspectSavedRule then
+      begin
+        SavedRuleShown:=(Kind.ItemIndex=RuleKind) and (SizeOrder.ItemIndex=RuleSizeOrder) and
+          (Extensions.Text=RuleExtensions) and (Lower.Text=RuleMin) and (Upper.Text=RuleMax) and Metadata.Checked;
+        MarkRule:=False;
+        Dialog.ModalResult:=mrCancel;
+        Exit;
+      end;
       Kind.ItemIndex:=RuleKind;
       SizeOrder.ItemIndex:=RuleSizeOrder;
-      TCheckBox(Dialog.FindComponent('DuplicateRuleMetadata')).Checked:=True;
+      Extensions.Text:=RuleExtensions;
+      Lower.Text:=RuleMin;
+      Upper.Text:=RuleMax;
+      Metadata.Checked:=True;
       Kind.OnChange(Kind);
       var Preview:=TButton(Dialog.FindComponent('PreviewDuplicateRule'));
       MarkRuleShown:=Preview.Enabled;
@@ -730,6 +743,7 @@ begin
     if Dialog.Name='DuplicateSelectionConfirmation' then
     begin
       Inc(Count);
+      ReviewText:=TMemo(Dialog.FindComponent('DuplicateReviewPairs')).Lines.Text;
       var CancelButton:=TButton(Dialog.FindComponent('DuplicateCancelAction'));
       DefaultNo:=CancelButton.Default and (Dialog.ActiveControl=CancelButton);
       if Accept then TButton(Dialog.FindComponent('DuplicateConfirmAction')).Click
@@ -1628,6 +1642,12 @@ var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: 
     finally Timer.Enabled:=False; end;
     Require(Probe.MarkRuleShown and TCheckBox(Form.FindComponent('cbMarkedDuplicateGroups')).Checked and
       (Form.Plan.SelectedRemovedCount=Expected),'File rule did not show or correctly mark the result');
+    Probe.MarkRule:=True; Probe.InspectSavedRule:=True; Probe.SavedRuleShown:=False;
+    Timer.Enabled:=True;
+    try TButton(Form.FindComponent('btnMarkDuplicateRule')).Click;
+    finally Timer.Enabled:=False; Probe.InspectSavedRule:=False; end;
+    Require(Probe.SavedRuleShown and (Form.Plan.SelectedRemovedCount=Expected),
+      'Reopening the rule lost its settings or changed the preview');
     TButton(Form.FindComponent('btnClearDuplicateSelection')).Click;
     Require(Copies.Items.Count=4,'Clearing the rule left its filter active');
   end;
@@ -1643,20 +1663,20 @@ var Catalog: IBookCollection; ID: Integer; Root: string; FB2, PDF, EPUB, Extra: 
 
   procedure ConfirmRemoval(const Kind: string; FromKeyboard: Boolean);
   begin
-    Probe.Count:=0;
+    Probe.Count:=0; Probe.ReviewText:='';
     Timer.Enabled:=True;
     try
       if FromKeyboard then
       begin
         var Key: Word:=VK_DELETE;
         Copies.OnKeyDown(Copies,Key,[]);
-        Require(Key=0,'Delete did not dispatch to the selected copy');
+        Require(Key=0,'Delete did not dispatch to the selected copies');
       end
       else TMenuItem(Copies.PopupMenu.FindComponent('miDeleteDuplicateCopy')).Click;
     finally Timer.Enabled:=False; end;
     Require((Probe.Count=1) and Probe.DefaultNo and Form.Visible and Form.Enabled and
       not Assigned(Form.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal')),
-      'Single copy confirmation closed the window or queued a batch: '+Kind);
+      'Scoped copy confirmation closed the window or queued a batch: '+Kind);
   end;
 
 begin
@@ -1692,15 +1712,20 @@ begin
       'The mixed formats were not explained');
     Require(not TButton(Form.FindComponent('btnSelectDuplicateSource')).Enabled,
       'One source was split into multiple priorities');
+    Probe.RuleExtensions:='PDF, .DJVU; epub';
+    Probe.RuleMin:='0,0001'; Probe.RuleMax:='0,001';
+    RunRule(drkExactFormat,dsoKeepSmaller,1);
+    Probe.RuleExtensions:=''; Probe.RuleMin:=''; Probe.RuleMax:='';
     RunRule(drkUSR,dsoCurrent,2);
     RunRule(drkAnyFormat,dsoKeepSmaller,1);
     Require(Copies.MultiSelect,'The copy list does not support Ctrl and Shift');
     SelectCopy('selected.pdf');
     SelectCopy('another.epub.epub',True);
-    var MarkKey: Word:=VK_DELETE;
-    Copies.OnKeyDown(Copies,MarkKey,[]);
-    Require((MarkKey=0) and (Form.Plan.SelectedRemovedCount=2),
-      'Delete did not mark the two selected copies');
+    ConfirmRemoval('cancel selection of two USR copies',True);
+    Require(Probe.ReviewText.Contains('selected.pdf') and Probe.ReviewText.Contains('another.epub.epub') and
+      (Form.Plan.SelectedRemovedCount=0),'Delete did not review exactly the highlighted copies');
+    TMenuItem(Copies.PopupMenu.FindComponent('miMarkDuplicateCopies')).Click;
+    Require(Form.Plan.SelectedRemovedCount=2,'Explicit marking did not select both copies');
     SelectCopy('another.epub.epub');
     TMenuItem(Copies.PopupMenu.FindComponent('miUnmarkDuplicateCopies')).Click;
     Require(Form.Plan.SelectedRemovedCount=1,'Unmarking one copy changed other marks');
@@ -1726,16 +1751,22 @@ begin
     Require((Copies.Items.Count=3) and (Form.Plan.SelectedRemovedCount=1),
       'Removing one copy refreshed the wrong rows or discarded another mark');
     SelectCopy('keep.fb2');
-    ConfirmRemoval('replace the primary of a linked card',False);
+    SelectCopy('another.epub.epub',True);
+    ConfirmRemoval('remove two highlighted files and keep a promoted copy',True);
+    Require(Probe.ReviewText.Contains('keep.fb2') and Probe.ReviewText.Contains('another.epub.epub') and
+      Probe.ReviewText.Contains('replacement.fb2'),'Mixed selection omitted a file from its confirmation');
     Catalog.GetBookRecord(FB2.BookKey,FB2,False);
     Require(SameFileName(FB2.GetBookFileName,Extra.GetBookFileName) and FileExists(Extra.GetBookFileName),
       'Selecting a primary file for removal did not preserve its card with the alternative');
-    Require(Copies.Items.Count=2,'Promoted source did not refresh the visible family');
-    SelectCopy('another.epub.epub');
-    ConfirmRemoval('remove the last extra copy',False);
     Require(Copies.Items.Count=0,'Family without duplicates was left in the results');
+    Zip:=TZipFile.Create;
+    try
+      Zip.Open(Root+USRArchive,zmRead);
+      Require((Zip.FileCount=1) and (Zip.IndexOf('neighbour.txt')>=0),
+        'The multi-copy command did not remove the selected USR member');
+    finally Zip.Free; end;
   finally Form.Free; Timer.Free; Probe.Free; end;
-  Writeln('PASS USR and size rules, manual multiselect, scoped ZIP removal and retained linked-card primary');
+  Writeln('PASS extension list and saved rule, multi-copy confirmation and deletion, scoped ZIP removal and linked-card promotion');
 end;
 
 procedure TestLinkedDuplicateMassRemoval;
