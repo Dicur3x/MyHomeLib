@@ -50,7 +50,7 @@ type
 
 const
   ConverterFlagName = '[-/]{1,2}[A-Za-z0-9][A-Za-z0-9_.-]*';
-  ConverterFlagPrefix = '(?:('+ConverterFlagName+'(?:[:=]|[ \t]+)))?';
+  ConverterFlagPrefix = '((?:'+ConverterFlagName+'(?:[:=]|[ \t]+))?)';
 
 function DialogButton(Owner: TForm; const Name, Text: string; X,Y,W: Integer): TButton;
 begin
@@ -131,7 +131,7 @@ function TConverterEditor.LoadArgumentFields(const Command: string): Boolean;
 var Match: TMatch;
 begin
   Match:=TRegEx.Match(Trim(Command),'^'+ConverterFlagPrefix+'(?:"\{input\}"|\{input\})[ \t]+'+
-    ConverterFlagPrefix+'(?:"\{output\}"|\{output\})(?:[ \t]+(.+))?$');
+    ConverterFlagPrefix+'(?:"\{output\}"|\{output\})((?:[ \t]+.+)?)$');
   Result:=Match.Success;
   if not Result then Exit;
   FInputFlag.Text:=Trim(Match.Groups[1].Value);

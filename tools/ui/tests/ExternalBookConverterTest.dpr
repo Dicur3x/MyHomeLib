@@ -81,13 +81,10 @@ end;
 
 procedure TExternalSaveProbe.TickGuides(Sender: TObject);
 var Popup: TForm;
-  procedure CheckGuide(Parent: TCustomForm);
+  procedure CheckGuide(Parent: TCustomForm; Help: TContextToolGuide);
   begin
-    for var I:=0 to Screen.FormCount-1 do
-      if Screen.Forms[I].Visible and
-        (Screen.Forms[I].Name='ToolGuidePopupexternalconverters') then
-      begin Popup:=TForm(Screen.Forms[I]); Break; end;
-    Require(Assigned(Popup),'External converter guide did not open');
+    Popup:=Help.FindComponent('ToolGuidePopupexternalconverters') as TForm;
+    Require(Assigned(Popup) and Popup.Visible,'External converter guide did not open');
     Require(Popup.PopupParent=Parent,'The guide is attached to a different window');
     var Guide:=Popup.FindComponent('ToolFirstUseGuide');
     var Instructions:=string(TLabel(Guide.FindComponent('GuideDetails')).Caption);
@@ -107,16 +104,18 @@ begin
       Popup:=nil;
       if GuideStage=0 then
       begin
-        CheckGuide(Dialog);
+        Popup:=Help.FindComponent('ToolGuidePopupexternalconverters') as TForm;
+        if not Assigned(Popup) or not Popup.Visible then Exit;
+        CheckGuide(Dialog,Help);
         Help.HelpButton.Click;
-        Popup:=nil; CheckGuide(Dialog);
+        CheckGuide(Dialog,Help);
         GuideStage:=1;
         TButton(Dialog.FindComponent('AddConverter')).Click;
       end
       else if (GuideStage=1) and Assigned(Dialog.FindComponent('ConverterArguments')) then
       begin
         Help.HelpButton.Click;
-        CheckGuide(Dialog);
+        CheckGuide(Dialog,Help);
         var Toggle:=TButton(Dialog.FindComponent('ToggleConverterArguments'));
         var InputFlag:=TEdit(Dialog.FindComponent('ConverterInputFlag'));
         var OutputFlag:=TEdit(Dialog.FindComponent('ConverterOutputFlag'));
@@ -145,14 +144,16 @@ begin
 end;
 
 procedure TestExternalConverterGuides;
-var Probe: TExternalSaveProbe; Profiles: TExternalBookConverters; SelectedID: string;
+var Probe: TExternalSaveProbe; Profiles: TExternalBookConverters; SelectedID: string; Owner: TForm;
 begin
   Probe:=TExternalSaveProbe.Create;
   Probe.Timer:=TTimer.Create(nil);
+  Owner:=TForm.CreateNew(nil);
   try
+    Owner.Show;
     Probe.Timer.Interval:=70; Probe.Timer.OnTimer:=Probe.TickGuides;
     Probe.Deadline:=GetTickCount64+10000; Probe.Timer.Enabled:=True;
-    Require(EditExternalBookConverters(nil,Settings.DataPath+'guide-test.json',Profiles,SelectedID),
+    Require(EditExternalBookConverters(Owner,Settings.DataPath+'guide-test.json',Profiles,SelectedID),
       'Could not save the test profile. '+Probe.Failure);
     Require((Probe.Failure='') and (Probe.GuideStage=3),'External converter guide test: '+Probe.Failure);
     Require((Length(Profiles)=1) and (Profiles[0].ID=SelectedID),'Selected profile was lost after saving');
@@ -160,7 +161,7 @@ begin
     Require((Length(Args)=5) and (Args[0]='-i') and (Args[1]='C:\input file.fb2') and
       (Args[2]='--output=C:\output file.epub') and (Args[3]='--profile') and (Args[4]='test book'),
       'Saved short fields did not produce the expected process arguments');
-  finally Probe.Timer.Free; Probe.Free; end;
+  finally Probe.Timer.Free; Owner.Free; Probe.Free; end;
   Writeln('PASS external converter help, optional fields and full command round trip');
 end;
 
