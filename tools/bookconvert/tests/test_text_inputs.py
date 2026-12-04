@@ -17,6 +17,9 @@ import zlib
 
 spec = importlib.util.spec_from_file_location('convert_book', Path(__file__).resolve().parents[1] / 'convert_book.py')
 c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+TOOLS = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
+DOC_HELPER = c.runtime_file(TOOLS / 'doc/HomeLibreDoc.exe')
+
 def chunk(kind, data):
     return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
 PNG = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\0\x12\x34\x56\xff')) + chunk(b'IEND', b'')
@@ -247,7 +250,7 @@ class TextInputs(unittest.TestCase):
                     self.assertFalse(c.damaged_content_warnings(report['warnings']))
                     self.assertEqual(text.count('•'), 3)
     def test_word_drawing_preserves_character_width_and_height(self):
-        helper = Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools/doc/HomeLibDoc.exe'
+        helper = DOC_HELPER
         if os.name != 'nt' or not helper.is_file():
             self.skipTest('The Windows Word drawing renderer is not built')
         try:
@@ -280,8 +283,7 @@ class TextInputs(unittest.TestCase):
             self.assertAlmostEqual(heights[percent], heights[100], delta=2)
 
     def test_word_shape_aligns_right_tabs_and_keeps_expanded_text(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        helper = tools / 'doc' / 'HomeLibDoc.exe'
+        helper = DOC_HELPER
         if os.name != 'nt' or not helper.is_file():
             self.skipTest('The Windows Word drawing renderer is not built')
         try:
@@ -315,8 +317,8 @@ class TextInputs(unittest.TestCase):
         self.assertAlmostEqual(right[0] - expanded[0], 60, delta=3)
 
     def test_docx_textbox_renders_its_bullet_and_keeps_repeated_paragraphs(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         source = self.root / 'boxed-bullets.docx'
         properties = ('<w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs>'
@@ -360,8 +362,8 @@ class TextInputs(unittest.TestCase):
             from PIL import Image
         except ImportError:
             self.skipTest('Pillow is required to compare rendered pages')
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
 
         def frame(label, x, y):
@@ -451,8 +453,7 @@ class TextInputs(unittest.TestCase):
             self.assertEqual(len(list(body.iter(f'{{{c.XH}}}img'))), 3)
 
     def test_word_vml_freeform_matches_equivalent_absolute_geometry(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        helper = tools / 'doc' / 'HomeLibDoc.exe'
+        helper = DOC_HELPER
         if os.name != 'nt' or not helper.is_file():
             self.skipTest('Windows Word drawing renderer required')
         drawing = '''<figure xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -932,8 +933,8 @@ class TextInputs(unittest.TestCase):
                                  ['Before 12 after.', '† Custom marker is literal.', 'i Endnote.'])
 
     def test_docx_inline_canvas_preserves_shape_positions_and_surrounding_text(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         import io
         from PIL import Image
@@ -1930,8 +1931,8 @@ class TextInputs(unittest.TestCase):
         self.assertEqual(source.read_bytes(), before)
 
     def test_docx_grouped_vml_caption_remains_available_to_reader_after_export(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         source = self.root / 'word-group.docx'
         label = 'Подпись схемы'
@@ -1960,8 +1961,8 @@ class TextInputs(unittest.TestCase):
         self.assertEqual(diagram.get('alt'), label)
 
     def test_docx_vml_oval_stays_in_the_source_paragraph(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         source = self.root / 'word-oval.docx'
         with zipfile.ZipFile(source, 'w') as archive:
@@ -2019,8 +2020,8 @@ class TextInputs(unittest.TestCase):
             self.assertEqual(warnings, ['Не перенесён объект DOCX № 1 (рисунок или диаграмма).'])
 
     def test_docx_standalone_vml_textbox_keeps_outline_location_and_caption(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         label = 'Текст в рамке'
         for name, box_attributes in [('supported', ''), ('unsupported', ' inset="1cm,1cm,1cm,1cm"')]:
@@ -2052,8 +2053,8 @@ class TextInputs(unittest.TestCase):
                     self.assertTrue(any('Не перенесён объект' in warning for warning in report['warnings']))
 
     def test_docx_group_keeps_vml_photo_and_caption_line_breaks(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         try:
             from PIL import Image, ImageChops
@@ -2110,8 +2111,8 @@ class TextInputs(unittest.TestCase):
         self.assertEqual(base64.b64decode(binary.text), raster)
 
     def test_docx_picture_only_vml_textbox_keeps_the_embedded_picture(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         try:
             from PIL import Image
@@ -2142,8 +2143,8 @@ class TextInputs(unittest.TestCase):
                 self.assertEqual(raster.convert('RGB').getpixel((raster.width // 2, raster.height // 2)), (18, 52, 86))
 
     def test_docx_textbox_keeps_inline_picture_label_and_link(self):
-        tools = Path(os.environ.get('HOMELIB_TEST_TOOLS', Path(__file__).resolve().parents[3] / 'Program/Out/Bin64/tools'))
-        if os.name != 'nt' or not (tools / 'doc' / 'HomeLibDoc.exe').is_file():
+        tools = TOOLS
+        if os.name != 'nt' or not DOC_HELPER.is_file():
             self.skipTest('Windows Word drawing renderer required')
         source = self.root / 'word-textbox.docx'
         address = 'https://example.org/reference'

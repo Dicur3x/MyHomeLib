@@ -9,6 +9,7 @@ import importlib.util
 import json
 import runpy
 from pathlib import Path
+import subprocess
 import zipfile
 
 TAG = 'optional-alreader-2.5.1009.25'
@@ -69,6 +70,25 @@ def select(runtime, component, version_reader, platform):
                 raise ValueError('DocSharp library version differs from the bundle: ' + library.name)
         if sha(payload[prefix + 'HomeLibDoc.exe']) != descriptor['helper_sha256']:
             raise ValueError('DocSharp helper differs from the pinned build')
+        helper = runtime / prefix / 'HomeLibreDoc.exe'
+        if not helper.is_file():
+            helper = runtime / prefix / 'HomeLibDoc.exe'
+        reported = subprocess.run(
+            [str(helper.resolve()), '--version'], cwd=helper.parent,
+            capture_output=True, text=True, timeout=15, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout.strip()
+        expected = (
+            f'; DocSharp {upstream}.0; Common {upstream}.0; '
+            f'PPT {upstream}.0; XLS {upstream}.0'
+        )
+        protocol = descriptor.get('reader_protocol')
+        if protocol is None and tuple(map(int, parts)) <= (0, 21, 0, 16):
+            protocol = 7
+        if type(protocol) is not int or protocol != 7:
+            raise ValueError('The shared DocSharp channel requires reader_protocol 7 in DOC_RUNTIME.json')
+        if reported not in (f'HomeLibDoc {protocol}{expected}', f'HomeLibreDoc {protocol}{expected}'):
+            raise ValueError('DocSharp helper did not report the declared protocol and all four pinned assemblies')
         return version, payload
     if component == 'DjVuLibre':
         prefix = 'tools/djvu/'

@@ -1254,25 +1254,45 @@ begin
           end;
         ccDocSharp:
           begin
-            DownloadPage:=FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.doc/index.json');
-            Changes:=FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.common/index.json');
-            if not ParseOfficeDocSharpVersions(DownloadPage,Changes,
-              FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.ppt/index.json'),
-              FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.xls/index.json'),FReleases[I]) then
-              raise Exception.Create('Не удалось проверить согласованную версию всех четырёх библиотек DocSharp.');
-            GetSize(FReleases[I]);
-            AuthorNotes('https://api.github.com/repos/manfromarce/DocSharp/releases?per_page=30',FReleases[I]);
+            // Install the helper and all four tested assemblies as one release.
             var Bundle: TProgramRelease;
+            var HasBundle:=False;
             try
-              if FetchMirrorRelease(ComponentIDs[I],FReleases[I].ComponentVersion,Bundle) and
-                IsDocSharpBundleRevision(FReleases[I].ComponentVersion,Bundle.ComponentVersion) then
-              begin
-                Bundle.ComponentWarning:='';
-                FReleases[I]:=Bundle;
-              end;
+              HasBundle:=FetchMirrorRelease(ComponentIDs[I],'',Bundle);
             except
-              // An unavailable HomeLibre package leaves the verified author download usable.
               on E: Exception do if Terminated then raise;
+            end;
+            try
+              DownloadPage:=FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.doc/index.json');
+              Changes:=FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.common/index.json');
+              if not ParseOfficeDocSharpVersions(DownloadPage,Changes,
+                FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.ppt/index.json'),
+                FetchText('https://api.nuget.org/v3-flatcontainer/docsharp.binary.xls/index.json'),NotesInfo) then
+                raise Exception.Create('Не удалось проверить согласованную версию всех четырёх библиотек DocSharp.');
+            except
+              on E: Exception do if Terminated or not HasBundle then raise;
+            end;
+            if HasBundle then
+            begin
+              Bundle.ComponentWarning:='';
+              var Comparison: Integer;
+              if CompareComponentVersions(NotesInfo.ComponentVersion,Bundle.ComponentVersion,Comparison) and
+                (Comparison>0) then
+                Bundle.History:=Bundle.History+sLineBreak+sLineBreak+
+                  'У автора DocSharp вышла версия '+NotesInfo.ComponentVersion+
+                  '. Она станет доступна после проверки чтения и конвертации с обёрткой HomeLibre.';
+              FReleases[I]:=Bundle;
+            end
+            else
+            begin
+              FReleases[I]:=Default(TProgramRelease);
+              FReleases[I].ComponentID:=ComponentIDs[I];
+              FReleases[I].ComponentVersion:=NotesInfo.ComponentVersion;
+              FReleases[I].URL:=NotesInfo.URL;
+              FReleases[I].CheckOnly:=True;
+              FReleases[I].ComponentWarning:='Проверенный комплект DocSharp для HomeLibre пока недоступен. '+
+                'Версия у автора: '+NotesInfo.ComponentVersion+'. Установленный модуль можно продолжать использовать.';
+              AuthorNotes('https://api.github.com/repos/manfromarce/DocSharp/releases?per_page=30',FReleases[I]);
             end;
           end;
       end;

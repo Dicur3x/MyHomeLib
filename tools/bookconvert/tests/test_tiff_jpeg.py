@@ -52,7 +52,8 @@ class TiffJpeg(unittest.TestCase):
         self.assertIn(b'\xff\xdd\x00\x04\x00\x01',prepared[0])
         self.assertIn(b'\x3f\xff\xd0\xa0\x1f',prepared[0])
         picture=self.root/'joined.jpg';picture.write_bytes(prepared[0]);output=self.root/'decoded.zip'
-        subprocess.run([str(TOOLS/'xps/HomeLibXps.exe'),'--image-pages',str(picture),str(output)],
+        renderer = fixture.c.runtime_file(TOOLS / 'xps/HomeLibreXps.exe')
+        subprocess.run([str(renderer),'--image-pages',str(picture),str(output)],
                        check=True,capture_output=True,timeout=15,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         with zipfile.ZipFile(output) as archive:png=archive.read('00001.png')
         self.assertEqual(middle_pixel(png,True),(128,128,128))

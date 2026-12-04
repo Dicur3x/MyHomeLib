@@ -70,8 +70,10 @@ const server=http.createServer((req,res)=>{
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const headURL=`http://127.0.0.1:${server.address().port}/head`;
-function fixture(failure){return new Promise((resolve,reject)=>{
- const child=cp.spawn(exe,['--component-check-fixture',headURL,failure],{windowsHide:true,env:childEnv});let out='',err='';
+function fixture(failure,mirror,authorVersion){return new Promise((resolve,reject)=>{
+ const command=['--component-check-fixture',headURL,failure||'none'];
+ if(mirror)command.push(mirror,authorVersion);
+ const child=cp.spawn(exe,command,{windowsHide:true,env:childEnv});let out='',err='';
  const timeout=setTimeout(()=>{child.kill();reject(Error('Controlled component check timed out'));},15000);
  child.stdout.on('data',b=>out+=b.toString('utf8'));child.stderr.on('data',b=>err+=b.toString('utf8'));
  child.on('error',reject);child.on('close',code=>{clearTimeout(timeout);try{assert.equal(code,0,out+err);resolve({rows:JSON.parse(out.split(/\r?\n/)[0]),out});}catch(e){reject(e);}});
@@ -93,12 +95,18 @@ function healthy(rows,failed=''){
    assert(row.details.length<=4096);assert(row.details.includes('Fixture HTTP 503'));
    assert(!row.error.includes('<html>')&&!row.error.includes('secret'),row.error);continue;
   }
+  if(row.id==='DocSharp'){
+   assert.equal(row.version,'99.0.0');assert.equal(row.error,'');assert(row.warning);
+   assert.equal(row.url,'');assert.equal(row.secondary,'');assert.deepEqual(row.additional,[]);
+   assert.equal(row.size,0);assert.equal(row.adapterSize,0);
+   assert.equal(row.official,false);assert.equal(row.checkOnly,true);
+   continue;
+  }
   assert.equal(row.error,'',row.id+': '+row.error);assert.equal(row.warning,'');
   assert.equal(row.official,true,row.id);assert.equal(row.checkOnly,false,row.id);assert(row.size>0,row.id);
   run(['--official-url',row.id,row.version,row.url]);
   if(row.secondary)run(['--official-url',row.id,row.version,row.secondary,'secondary']);
  }
- assert.equal(rows[5].additional.length,failed==='DocSharp'||failed==='all'?0:2);
 }
 try{
  for(const forbidden of ['http://localhost:80/head','https://127.0.0.1:80/head',
@@ -107,23 +115,44 @@ try{
  pass('fixture transport rejects foreign hosts, credentials, alternate schemes and paths before making requests');
  const success=await fixture('');healthy(success.rows);
  assert(!success.out.includes('alreader.com/'),'Pinned AlReader unexpectedly checked its old author site');
- for(const [id,size] of [['DjVuLibre',256],['DocSharp',512]]){
-  const row=success.rows.find(row=>row.id===id);
-  assert.equal(row.size-row.adapterSize,size,id);
- }
- pass('controlled checks retain pinned AlReader and offer architecture-matched direct DjVu, 7-Zip and all four DocSharp packages');
+ const djvu=success.rows.find(row=>row.id==='DjVuLibre');
+ assert.equal(djvu.size-djvu.adapterSize,256);
+ assert(!success.out.includes('.nupkg'));
+ pass('a DocSharp author release without a tested bundle shows its version without offering raw DLLs');
  const unavailable=await fixture('all');healthy(unavailable.rows,'all');
  pass('five unavailable author sources show bounded errors without stale install URLs while pinned AlReader remains available');
  const partial=await fixture('SumatraPDF');healthy(partial.rows,'SumatraPDF');
  pass('one unavailable author does not remove independent verified component updates');
- const incomplete=await fixture('DocSharp-head');healthy(incomplete.rows,'DocSharp');
- assert.equal(incomplete.rows[5].secondary,'');assert.equal(incomplete.rows[5].size,0);assert.equal(incomplete.rows[5].official,false);
- pass('unavailable package HEAD removes the whole incomplete DocSharp package set before it can enter installation');
+ const tag='optional-alreader-2.5.1009.25';
+ const prefix='https://github.com/Dicur3x/MyHomeLib/releases/download/'+tag+'/';
+ const feedName='HomeLibRu.components.json', checksum='a'.repeat(64);
+ const feed=JSON.parse(fs.readFileSync(path.join(__dirname,'../../Installer/Components.json'),'utf8'));
+ const doc=feed.components.find(row=>row.id==='DocSharp'&&row.platform===platform);
+ const mirror=path.join(root,'docsharp-mirror');
+ fs.mkdirSync(mirror);
+ fs.writeFileSync(path.join(mirror,feedName),JSON.stringify({format:1,components:[doc]}));
+ const asset=(name,size)=>({name,size,browser_download_url:prefix+name,digest:'sha256:'+checksum});
+ fs.writeFileSync(path.join(mirror,'local-mirror-release.json'),JSON.stringify({
+  tag_name:tag,draft:false,assets:[asset(feedName,1024),asset(doc.docsharp_bundle.archive,512)]
+ }));
+ for(const [failure,author] of [['','0.21.0'],['','0.22.0'],['DocSharp','0.21.0']]){
+  const result=await fixture(failure,mirror,author);
+  assert.equal(result.rows.length,1);
+  const [office]=result.rows;
+  assert.equal(office.version,doc.docsharp_bundle.version);
+  assert.equal(office.url,prefix+doc.docsharp_bundle.archive);
+  assert.equal(office.sha256,checksum);
+  assert.equal(office.checkOnly,false);assert.equal(office.official,false);
+  assert.equal(office.adapterSize,0);assert.equal(office.secondary,'');assert.deepEqual(office.additional,[]);
+  assert(!result.out.includes('.nupkg'));
+ }
+ pass('matching, newer and unreachable author metadata all retain the tested DocSharp bundle');
  const retried=await fixture('');healthy(retried.rows);
- pass('retry replaces failed metadata and restores the direct package without inheriting the previous error');
+ pass('retry replaces failed metadata and leaves the DocSharp install action unavailable without a bundle');
  redirectHead=true;
  const redirected=await fixture('');
- for(const i of [2,3,5]){assert(redirected.rows[i].error);assert.equal(redirected.rows[i].url,'');}
+ for(const i of [2,3]){assert(redirected.rows[i].error);assert.equal(redirected.rows[i].url,'');}
+ assert.equal(redirected.rows[5].checkOnly,true);
  assert.deepEqual(unexpected,[]);
  pass('direct loopback fixture refuses HEAD redirects and never requests any other host, port or path');
 }finally{await new Promise(resolve=>server.close(resolve));}
@@ -133,6 +162,12 @@ if(live){
  for(const row of rows){
   if(row.id==='AlReader'){assertFixedAlReader(row);continue;}
   if(row.error){assert.equal(row.url,'');console.log('LIVE unavailable '+row.id+': '+row.error);continue;}
+  if(row.id==='DocSharp'){
+   assert(!row.official);
+   if(row.checkOnly)assert.equal(row.url,'');
+   else assert(/^[0-9a-f]{64}$/i.test(row.sha256)&&row.size>0);
+   continue;
+  }
   if(row.warning){assert(!row.official && row.size>0 && /^[0-9a-f]{64}$/i.test(row.sha256),row.id);continue;}
   assert(row.official&&!row.checkOnly&&row.size>0,row.id);run(['--official-url',row.id,row.version,row.url]);
   if(row.secondary)run(['--official-url',row.id,row.version,row.secondary,'secondary']);

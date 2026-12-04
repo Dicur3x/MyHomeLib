@@ -29,6 +29,7 @@ def module(name):
 c, legacy, fixed = module('convert_book'), module('legacy_inputs'), module('fixed_layout')
 text_inputs, office = module('text_inputs'), module('office_inputs')
 TOOLS = Path(os.environ.get('HOMELIB_TEST_TOOLS', ROOT.parents[1] / 'Program/Out/Bin64/tools'))
+DOC_HELPER = c.runtime_file(TOOLS / 'doc/HomeLibreDoc.exe')
 
 
 def pdf_fixture(text=True, ocr=False, pages=1, image_only_last=False, tiled_scan=False, outline=False,
@@ -1590,9 +1591,9 @@ Path(sys.argv[2]).write_bytes(bytes.fromhex(sys.argv[3]))
                     self.assertEqual(process.poll(), 0)
                 self.assertEqual(list(self.root.glob('homelibre-metafiles-*')), [])
 
-    @unittest.skipUnless(os.name == 'nt' and (TOOLS / 'doc/HomeLibDoc.exe').is_file(), 'bundled Office helper')
+    @unittest.skipUnless(os.name == 'nt' and DOC_HELPER.is_file(), 'bundled Office helper')
     def test_large_enhanced_metafiles_fit_canvas_and_require_complete_records(self):
-        tool = TOOLS / 'doc/HomeLibDoc.exe'
+        tool = DOC_HELPER
         for width, height in ((6000, 4000), (25000, 200)):
             with self.subTest(size=(width, height)):
                 records = (struct.pack('<6I', 39, 24, 1, 0, 0x000000ff, 0),

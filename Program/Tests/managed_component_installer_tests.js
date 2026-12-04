@@ -86,6 +86,15 @@ async function main() {
   }
   prepare('DocSharp',alteredArchive('DocSharp',(m,e)=>{const item=e.find(x=>x[0]==='tools/doc/DocSharp.Binary.Common.dll');item[1]=bumpVersion(item[1]);}),1);
   pass('mismatched DocSharp assembly versions rejected');
+  for(const [protocol,status] of [[7,0],[8,1],['7',1]]) {
+    prepare('DocSharp',alteredArchive('DocSharp',(_,entries)=>{
+      const descriptor=entries.find(entry=>entry[0]==='tools/doc/DOC_RUNTIME.json');
+      const value=JSON.parse(descriptor[1].toString('utf8').replace(/^\uFEFF/,''));
+      value.reader_protocol=protocol;
+      descriptor[1]=Buffer.from(JSON.stringify(value));
+    }),status);
+  }
+  pass('DocSharp accepts the supported reader protocol and rejects a different or malformed protocol');
   for(const flags of [2,0x20000]) {
     prepare('DocSharp',alteredArchive('DocSharp',(m,e)=>{const data=e.find(x=>x[0]==='tools/doc/HomeLibDoc.exe')[1];data.writeUInt32LE(1|flags,clrOffset(data)+16);}),1);
   }pass('32-bit-only and prefer-32-bit DOC helpers rejected for both distributions');

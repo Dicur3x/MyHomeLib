@@ -1146,6 +1146,30 @@ begin
     raise Exception.Create('В пакете более старая версия HomeLibre. Проверьте обновления ещё раз.');
 end;
 
+procedure VerifyDocSharpReaderProtocol(const Stage, Version: string);
+const
+  SupportedProtocol = '7';
+  LastBundleWithoutProtocol = '0.21.0.16';
+var Descriptor, Protocol: TJSONValue; Comparison: Integer; FileName: string;
+begin
+  FileName:=ChildPath(Stage,'tools/doc/DOC_RUNTIME.json');
+  if TFile.GetSize(FileName)>65536 then
+    raise Exception.Create('Описание модуля DocSharp слишком велико.');
+  Descriptor:=TJSONObject.ParseJSONValue(TFile.ReadAllText(FileName,TEncoding.UTF8));
+  try
+    if not (Descriptor is TJSONObject) then
+      raise Exception.Create('Не удалось прочитать описание модуля DocSharp.');
+    Protocol:=TJSONObject(Descriptor).GetValue('reader_protocol');
+    if Protocol=nil then
+    begin
+      // Older packages were released before the descriptor included the protocol.
+      if CompareComponentVersions(Version,LastBundleWithoutProtocol,Comparison) and (Comparison<=0) then Exit;
+    end
+    else if (Protocol is TJSONNumber) and (Protocol.Value=SupportedProtocol) then Exit;
+    raise Exception.Create('Этот комплект DocSharp несовместим с вашей версией HomeLibre. Установленные файлы сохранены.');
+  finally Descriptor.Free; end;
+end;
+
 procedure VerifyPreparedProgramUpdateIdentity(Manifest: TJSONObject;
   const Stage, Tag, Platform: string);
 var Component, Version, Architecture, ApplicationFile, LibraryVersion: string;
@@ -1246,6 +1270,7 @@ begin
         if Name='HomeLibDoc.exe' then VerifyUpdateExecutable(FileName,'',Architecture,True)
         else VerifyUpdateExecutable(FileName,LibraryVersion,Architecture,True);
       end;
+      VerifyDocSharpReaderProtocol(Stage,Version);
     end;
     if Component='7-Zip' then
       VerifyUpdateExecutable(ChildPath(Stage,'tools/7zip/7z.dll'),Version,Architecture,True);

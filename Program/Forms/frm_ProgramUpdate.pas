@@ -928,7 +928,8 @@ begin
   if FRelease.CheckOnly then
   begin
     FPrimary.Caption:='Проверить у автора';
-    FStatus.Caption:='У автора доступна версия '+ComponentDisplayVersion(FRelease.ComponentID,FRelease.ComponentVersion)+'. Официальный Windows-архив пока не удалось подтвердить.';
+    if FRelease.ComponentID='DocSharp' then FStatus.Caption:=FRelease.ComponentWarning
+    else FStatus.Caption:='У автора доступна версия '+ComponentDisplayVersion(FRelease.ComponentID,FRelease.ComponentVersion)+'. Официальный Windows-архив пока не удалось подтвердить.';
   end;
   // A cached row selection updates its summary once in ComponentSelected.
   if FSelectionDepth=0 then UpdateSummary;
@@ -1082,6 +1083,7 @@ begin
       Version := InstalledVersion(UPDATE_COMPONENTS[I].ID);
       State:='Не проверено'; Available:='—';
       if (FComponents[I].ComponentError<>'') or (FComponentError<>'') then State:='Не удалось проверить'
+      else if (FComponents[I].ComponentID='DocSharp') and FComponents[I].CheckOnly then State:='Нет проверенного комплекта'
       else if (FComponents[I].ComponentWarning<>'') and (FComponents[I].DownloadURL='') then State:='Версия не подтверждена'
       else if FComponents[I].DownloadURL<>'' then
       begin
@@ -1297,7 +1299,7 @@ begin
       FStatus.Caption:=FRequestReason+sLineBreak+sLineBreak+FStatus.Caption;
     if (FRequestedComponent <> '') or (FComponents[I].ComponentError <> '') then
       FPrimary.Caption := 'Повторить проверку';
-    if FComponents[I].CheckOnly then
+    if FComponents[I].CheckOnly and (FComponents[I].ComponentID<>'DocSharp') then
       FStatus.Caption:=FStatus.Caption+sLineBreak+'Проверяется официальный Windows-выпуск автора.';
   end;
   if (FComponents[I].ComponentWarning<>'') and not string(FStatus.Caption).Contains(FComponents[I].ComponentWarning) then
