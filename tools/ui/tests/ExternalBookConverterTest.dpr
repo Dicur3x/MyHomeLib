@@ -240,7 +240,8 @@ var Root, Source, SourceHash: string; Profile: TExternalBookConverter;
   Options: TBookSendOptions; Required: TArray<string>; Results: TBookExportResults;
   Probe: TExternalSaveProbe;
 
-  function Convert(const InputFile, InputExtension, OutputExtension, Title: string): string;
+  function Convert(const InputFile, InputExtension, OutputExtension, Title: string;
+    CheckReader: Boolean = True): string;
   var Book: TBookRecord; Document: TReaderDocument;
   begin
     Book:=FileBook(InputFile); Book.Title:=Title;
@@ -253,6 +254,7 @@ var Root, Source, SourceHash: string; Profile: TExternalBookConverter;
     Require(Length(Results)=1,'calibre did not return an export result');
     Require(Results[0].State=besSucceeded,Results[0].ErrorText+sLineBreak+Probe.Messages.Text);
     Result:=Results[0].OutputFile;
+    if not CheckReader then Exit;
     Document:=TReaderDocument.Create;
     try
       Document.Load(Result);
@@ -286,11 +288,12 @@ begin
     var EPub:=Convert(Source,'.fb2','.epub','Сохранённая книга');
     var EPubHash:=UpdateSHA256(EPub);
     Convert(EPub,'.epub','.fb2','Повторная конвертация');
-    Convert(EPub,'.epub','.azw3','Издание для Kindle');
+    var AZW3:=Convert(EPub,'.epub','.azw3','Издание для Kindle',False);
+    Convert(AZW3,'.azw3','.epub','Проверка издания для Kindle');
     Require((UpdateSHA256(Source)=SourceHash) and (UpdateSHA256(EPub)=EPubHash),
       'calibre export changed its input');
   finally Application.OnModalBegin:=Probe.SavedModal; Probe.Messages.Free; Probe.Free; end;
-  Writeln('PASS calibre FB2 -> EPUB -> FB2 and AZW3, both paragraphs reopened and originals preserved');
+  Writeln('PASS calibre FB2 -> EPUB -> FB2 and EPUB -> AZW3 -> EPUB, books reopened and originals preserved');
 end;
 
 procedure Run;
