@@ -80,17 +80,17 @@ begin
 end;
 
 procedure TExternalSaveProbe.TickGuides(Sender: TObject);
-var Popup: TCustomForm;
+var Popup: TForm;
   procedure CheckGuide(Parent: TCustomForm);
   begin
     for var I:=0 to Screen.FormCount-1 do
       if Screen.Forms[I].Visible and
         (Screen.Forms[I].Name='ToolGuidePopupexternalconverters') then
-      begin Popup:=Screen.Forms[I]; Break; end;
+      begin Popup:=TForm(Screen.Forms[I]); Break; end;
     Require(Assigned(Popup),'External converter guide did not open');
     Require(Popup.PopupParent=Parent,'The guide is attached to a different window');
     var Guide:=Popup.FindComponent('ToolFirstUseGuide');
-    var Instructions:=TLabel(Guide.FindComponent('GuideDetails')).Caption;
+    var Instructions:=string(TLabel(Guide.FindComponent('GuideDetails')).Caption);
     Require(Instructions.Contains('ebook-convert.exe') and Instructions.Contains('-i {input} -o {output}'),
       'External converter guide did not explain both setup methods');
     Require(TCheckBox(Guide.FindComponent('GuideNever')).Visible,'The first-use guide cannot be dismissed permanently');
@@ -117,10 +117,25 @@ begin
       begin
         Help.HelpButton.Click;
         CheckGuide(Dialog);
-        GuideStage:=2; Dialog.ModalResult:=mrCancel;
+        var Toggle:=TButton(Dialog.FindComponent('ToggleConverterArguments'));
+        var InputFlag:=TEdit(Dialog.FindComponent('ConverterInputFlag'));
+        var OutputFlag:=TEdit(Dialog.FindComponent('ConverterOutputFlag'));
+        var Extra:=TEdit(Dialog.FindComponent('ConverterExtraArguments'));
+        var Command:=TEdit(Dialog.FindComponent('ConverterArguments'));
+        Require(InputFlag.Showing and not Command.Showing,'New profiles should start with the short fields');
+        InputFlag.Text:='-i'; OutputFlag.Text:='--output='; Extra.Text:='--profile "test book"';
+        Toggle.Click;
+        Require(Command.Showing and (Command.Text='-i {input} --output={output} --profile "test book"'),
+          'The full command did not preserve the flags and quoted argument');
+        Toggle.Click;
+        Require(InputFlag.Showing and (InputFlag.Text='-i') and (OutputFlag.Text='--output=') and
+          (Extra.Text='--profile "test book"'),'The short fields did not restore their values');
+        TEdit(Dialog.FindComponent('ConverterName')).Text:='Short fields';
+        TEdit(Dialog.FindComponent('ConverterExecutable')).Text:=ParamStr(0);
+        GuideStage:=2; TButton(Dialog.FindComponent('SaveConverter')).Click;
       end
       else if (GuideStage=2) and Assigned(Dialog.FindComponent('ExternalConverterList')) then
-      begin GuideStage:=3; Dialog.ModalResult:=mrCancel; end;
+      begin GuideStage:=3; TButton(Dialog.FindComponent('SaveConverters')).Click; end;
     except
       on E: Exception do
       begin Failure:=E.Message; if Assigned(Popup) then Popup.Close; Dialog.ModalResult:=mrCancel; end;
@@ -137,11 +152,16 @@ begin
   try
     Probe.Timer.Interval:=70; Probe.Timer.OnTimer:=Probe.TickGuides;
     Probe.Deadline:=GetTickCount64+10000; Probe.Timer.Enabled:=True;
-    Require(not EditExternalBookConverters(nil,Settings.DataPath+'guide-test.json',Profiles,SelectedID),
-      'Canceled guide test saved a profile');
+    Require(EditExternalBookConverters(nil,Settings.DataPath+'guide-test.json',Profiles,SelectedID),
+      'Could not save the test profile. '+Probe.Failure);
     Require((Probe.Failure='') and (Probe.GuideStage=3),'External converter guide test: '+Probe.Failure);
+    Require((Length(Profiles)=1) and (Profiles[0].ID=SelectedID),'Selected profile was lost after saving');
+    var Args:=ExternalBookArguments(Profiles[0].Arguments,'C:\input file.fb2','C:\output file.epub');
+    Require((Length(Args)=5) and (Args[0]='-i') and (Args[1]='C:\input file.fb2') and
+      (Args[2]='--output=C:\output file.epub') and (Args[3]='--profile') and (Args[4]='test book'),
+      'Saved short fields did not produce the expected process arguments');
   finally Probe.Timer.Free; Probe.Free; end;
-  Writeln('PASS automatic and on-click external converter help in the profiles list and editor');
+  Writeln('PASS external converter help, optional fields and full command round trip');
 end;
 
 procedure ExternalConverterFixture;

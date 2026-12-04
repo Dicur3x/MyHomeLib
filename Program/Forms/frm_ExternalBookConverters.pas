@@ -9,14 +9,21 @@ function EditExternalBookConverters(Owner: TForm; const FileName: string;
 
 implementation
 
-uses System.Classes, System.SysUtils, Vcl.Controls, Vcl.StdCtrls, Vcl.Dialogs,
-  unit_MHLTheme, unit_ContextToolGuide;
+uses System.Classes, System.SysUtils, System.RegularExpressions, Vcl.Controls, Vcl.StdCtrls,
+  Vcl.Dialogs, Vcl.ExtCtrls, unit_MHLTheme, unit_ContextToolGuide;
 
 type
   TConverterEditor = class(TForm)
   private
     FProfile: TExternalBookConverter;
     FName, FExecutable, FInputs, FOutput, FArguments: TEdit;
+    FInputFlag, FOutputFlag, FExtraArguments: TEdit;
+    FBasicFields, FCommandFields: TPanel;
+    FArgumentMode: TButton;
+    function LoadArgumentFields(const Command: string): Boolean;
+    function ArgumentsFromFields(ValidateFlags: Boolean): string;
+    procedure ShowFullCommand(Value: Boolean);
+    procedure ChangeArgumentMode(Sender: TObject);
     procedure Browse(Sender: TObject);
     procedure Save(Sender: TObject);
   public
@@ -41,6 +48,10 @@ type
     constructor CreateForProfiles(Owner: TComponent; const Profiles: TExternalBookConverters);
   end;
 
+const
+  ConverterFlagName = '[-/]{1,2}[A-Za-z0-9][A-Za-z0-9_.-]*';
+  ConverterFlagPrefix = '(?:('+ConverterFlagName+'(?:[:=]|[ \t]+)))?';
+
 function DialogButton(Owner: TForm; const Name, Text: string; X,Y,W: Integer): TButton;
 begin
   Result:=TButton.Create(Owner); Result.Parent:=Owner; Result.Name:=Name; Result.Caption:=Text;
@@ -58,10 +69,13 @@ function ConverterGuide(Owner: TForm): TContextToolGuide;
 begin
   Result:=TContextToolGuide.CreateForTool(Owner,Owner,'external-converters','Как добавить конвертер',
     'Нажмите «Добавить…» и выберите файл программы (.exe), которая умеет конвертировать через командную строку.',
-    'Для calibre выберите ebook-convert.exe, укажите, например, epub и оставьте аргументы {input} {output}.'+
+    'Для calibre выберите ebook-convert.exe, укажите, например, epub и оставьте поля флагов пустыми.'+
     sLineBreak+sLineBreak+
-    'Для других программ возьмите команду из их справки. Вместо пути к книге впишите {input}, вместо пути к результату — {output}. '+
-    'Если нужны флаги, добавьте их, например -i {input} -o {output}. HomeLibre сама обработает пробелы в путях.'+
+    'Если программа требует флаги, впишите их в два поля. Например, -i для книги и -o для результата. '+
+    'Остальные настройки можно вписать в «Дополнительные параметры».'+
+    sLineBreak+sLineBreak+
+    'Если программе важен другой порядок аргументов, нажмите «Ввести команду целиком». '+
+    'Пример команды с двумя флагами — -i {input} -o {output}. HomeLibre сама подставит оба пути.'+
     sLineBreak+sLineBreak+
     'В поле «Исходные форматы» можно указать, например, fb2, epub. Пустое поле оставляет профиль доступным для любых книг. '+
     'После сохранения выберите профиль в списке форматов «Сохранить как».',0,'');
@@ -71,11 +85,13 @@ end;
 constructor TConverterEditor.CreateForProfile(Owner: TComponent; const Profile: TExternalBookConverter);
 var Button: TButton;
 
-  function Field(const Name, Caption, Value, Hint: string; X,Y,W: Integer): TEdit;
+  function Field(const Name, Caption, Value, Hint: string; X,Y,W: Integer; Container: TWinControl = nil): TEdit;
   var LabelControl: TLabel;
   begin
+    if not Assigned(Container) then Container:=Self;
     LabelControl:=ConverterLabel(Self,Caption,X,Y,W,18);
-    Result:=TEdit.Create(Self); Result.Parent:=Self; Result.Name:=Name;
+    LabelControl.Parent:=Container;
+    Result:=TEdit.Create(Self); Result.Parent:=Container; Result.Name:=Name;
     Result.Text:=Value; Result.TextHint:=Hint; Result.SetBounds(X,Y+19,W,25);
     LabelControl.FocusControl:=Result;
   end;
@@ -84,7 +100,7 @@ begin
   inherited CreateNew(Owner);
   FProfile:=Profile; Caption:='Профиль конвертера'; BorderStyle:=bsDialog;
   Position:=poOwnerFormCenter; Font.Name:='Segoe UI'; Font.Size:=9;
-  ClientWidth:=608; ClientHeight:=310;
+  ClientWidth:=608; ClientHeight:=358;
   FName:=Field('ConverterName','Название',Profile.Name,'Например, calibre',14,12,540);
   FExecutable:=Field('ConverterExecutable','Программа (.exe)',Profile.Executable,
     'Для calibre выберите ebook-convert.exe',14,64,465);
@@ -92,13 +108,77 @@ begin
   FInputs:=Field('ConverterInputs','Исходные форматы',Profile.InputExtensions,
     'Любые, если пусто',14,116,380);
   FOutput:=Field('ConverterOutput','Формат результата',Profile.OutputExtension,'Например, epub',408,116,186);
-  FArguments:=Field('ConverterArguments','Аргументы запуска',Profile.Arguments,EXTERNAL_BOOK_DEFAULT_ARGUMENTS,14,168,580);
+  FBasicFields:=TPanel.Create(Self); FBasicFields.Parent:=Self; FBasicFields.BevelOuter:=bvNone;
+  FBasicFields.SetBounds(14,167,580,110);
+  FInputFlag:=Field('ConverterInputFlag','Флаг перед путём к книге','','Например, -i',0,0,274,FBasicFields);
+  FOutputFlag:=Field('ConverterOutputFlag','Флаг перед путём к результату','','Например, -o',306,0,274,FBasicFields);
+  FExtraArguments:=Field('ConverterExtraArguments','Дополнительные параметры','','Необязательно',0,47,580,FBasicFields);
+  ConverterLabel(Self,'Оставьте флаги пустыми, если программе достаточно двух путей.',0,93,580,16).Parent:=FBasicFields;
+  FCommandFields:=TPanel.Create(Self); FCommandFields.Parent:=Self; FCommandFields.BevelOuter:=bvNone;
+  FCommandFields.SetBounds(14,167,580,110);
+  FArguments:=Field('ConverterArguments','Аргументы запуска',Profile.Arguments,EXTERNAL_BOOK_DEFAULT_ARGUMENTS,0,0,580,FCommandFields);
   ConverterLabel(Self,'{input} — путь к книге, {output} — путь к результату.'+sLineBreak+
-    'Можно добавить флаги из справки программы, например -i {input} -o {output}.',14,222,580,40);
-  Button:=DialogButton(Self,'SaveConverter','Сохранить',365,271,110); Button.Default:=True; Button.OnClick:=Save;
-  Button:=DialogButton(Self,'CancelConverter','Отмена',484,271,110); Button.Cancel:=True; Button.ModalResult:=mrCancel;
+    'Пример с флагами — -i {input} -o {output}.',0,51,580,41).Parent:=FCommandFields;
+  FArgumentMode:=DialogButton(Self,'ToggleConverterArguments','',14,282,224); FArgumentMode.OnClick:=ChangeArgumentMode;
+  ShowFullCommand(not LoadArgumentFields(Profile.Arguments));
+  Button:=DialogButton(Self,'SaveConverter','Сохранить',365,318,110); Button.Default:=True; Button.OnClick:=Save;
+  Button:=DialogButton(Self,'CancelConverter','Отмена',484,318,110); Button.Cancel:=True; Button.ModalResult:=mrCancel;
   ConverterGuide(Self);
   ApplyMHLControlTheme(Self);
+end;
+
+function TConverterEditor.LoadArgumentFields(const Command: string): Boolean;
+var Match: TMatch;
+begin
+  Match:=TRegEx.Match(Trim(Command),'^'+ConverterFlagPrefix+'(?:"\{input\}"|\{input\})[ \t]+'+
+    ConverterFlagPrefix+'(?:"\{output\}"|\{output\})(?:[ \t]+(.+))?$');
+  Result:=Match.Success;
+  if not Result then Exit;
+  FInputFlag.Text:=Trim(Match.Groups[1].Value);
+  FOutputFlag.Text:=Trim(Match.Groups[2].Value);
+  FExtraArguments.Text:=Trim(Match.Groups[3].Value);
+end;
+
+function TConverterEditor.ArgumentsFromFields(ValidateFlags: Boolean): string;
+  function WithPath(Field: TEdit; const PathPlaceholder: string): string;
+  var Flag: string;
+  begin
+    Flag:=Trim(Field.Text);
+    if Flag='' then Exit(PathPlaceholder);
+    if ValidateFlags and not TRegEx.IsMatch(Flag,'^'+ConverterFlagName+'[:=]?$') then
+    begin
+      Field.SetFocus;
+      raise EArgumentException.Create('Введите один флаг, например -i или --input=. Для других команд выберите «Ввести команду целиком».');
+    end;
+    if not CharInSet(Flag[Length(Flag)],['=',':']) then Flag:=Flag+' ';
+    Result:=Flag+PathPlaceholder;
+  end;
+begin
+  Result:=Trim(WithPath(FInputFlag,'{input}')+' '+WithPath(FOutputFlag,'{output}')+' '+Trim(FExtraArguments.Text));
+end;
+
+procedure TConverterEditor.ShowFullCommand(Value: Boolean);
+begin
+  FBasicFields.Visible:=not Value; FCommandFields.Visible:=Value;
+  if Value then FArgumentMode.Caption:='Показать отдельные поля'
+  else FArgumentMode.Caption:='Ввести команду целиком';
+end;
+
+procedure TConverterEditor.ChangeArgumentMode(Sender: TObject);
+begin
+  try
+    if FCommandFields.Visible then
+    begin
+      if not LoadArgumentFields(FArguments.Text) then
+        raise EArgumentException.Create('Здесь нестандартная команда. Её можно редактировать целиком в текущем поле.');
+      ShowFullCommand(False);
+    end
+    else
+    begin
+      FArguments.Text:=ArgumentsFromFields(False);
+      ShowFullCommand(True);
+    end;
+  except on E:EArgumentException do MessageDlg(E.Message,mtInformation,[mbOK],0); end;
 end;
 
 procedure TConverterEditor.Browse(Sender: TObject);
@@ -124,8 +204,10 @@ end;
 procedure TConverterEditor.Save(Sender: TObject);
 begin
   FProfile.Name:=FName.Text; FProfile.Executable:=FExecutable.Text; FProfile.InputExtensions:=FInputs.Text;
-  FProfile.OutputExtension:=FOutput.Text; FProfile.Arguments:=FArguments.Text;
+  FProfile.OutputExtension:=FOutput.Text;
   try
+    if FCommandFields.Visible then FProfile.Arguments:=FArguments.Text
+    else FProfile.Arguments:=ArgumentsFromFields(True);
     NormalizeExternalBookConverter(FProfile);
     if not FileExists(FProfile.Executable) then
       raise EFileNotFoundException.Create('Выберите установленную программу для конвертации.');
