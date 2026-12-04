@@ -43,6 +43,24 @@ def staged_feed(directory):
     return path if path.is_file() else directory / LEGACY_FEED
 
 
+def verify_docsharp_sources(archive, version):
+    descriptor = json.loads(archive.read('tools/doc/DOC_RUNTIME.json'))
+    pinned = json.loads((ROOT / 'Installer/DOC_RUNTIME.json').read_bytes())
+    assert descriptor == pinned and pinned['bundle_version'] == version, 'DocSharp release pin mismatch'
+    for filename, key in (('HomeLibreDoc.cs', 'source_sha256'),
+                          ('DocVmlFigures.cs', 'vml_source_sha256'),
+                          ('DrawingMlFigures.cs', 'drawingml_source_sha256')):
+        source = (ROOT / 'Utils/HomeLibreDoc' / filename).read_bytes().replace(b'\r\n', b'\n')
+        assert digest(source) == pinned[key], filename
+    helpers = [name for name in ('HomeLibreDoc.exe', 'HomeLibDoc.exe') if 'tools/doc/' + name in archive.namelist()]
+    assert len(helpers) == 1, 'Expected one HomeLibre DOC helper'
+    helper = archive.read('tools/doc/' + helpers[0])
+    assert len(helper) == pinned['helper_bytes'] and digest(helper) == pinned['helper_sha256'], helpers[0]
+    for package in pinned['packages']:
+        library = archive.read('tools/doc/' + package['file'])
+        assert len(library) == package['bytes'] and digest(library) == package['sha256'], package['file']
+
+
 def portable_reader_asset(directory, entry, compatible_payload, compatible_manifest):
     """Verify the public standalone ZIP against the same tested Reader payload."""
     name = f"HomeLibreReader-{entry['version']}-{entry['platform']}.zip"
@@ -219,9 +237,7 @@ def main():
                     descriptor = json.loads(archive.read(packaging['DESCRIPTORS']['BookProcessing']))
                     packaging['verify_book_processing_sources'](manifest, descriptor)
                 if key in docsharp_keys:
-                    descriptor = json.loads(archive.read('tools/doc/DOC_RUNTIME.json'))
-                    assert descriptor['bundle_version'] == entry['version']
-                    assert digest(archive.read('tools/doc/HomeLibDoc.exe')) == descriptor['helper_sha256']
+                    verify_docsharp_sources(archive, entry['version'])
                 if key[0] == 'EpubPdfExport':
                     packaging = runpy.run_path(str(ROOT / 'scripts/package-format-components.py'))
                     packaging['verify_epub_pdf_source'](manifest)
