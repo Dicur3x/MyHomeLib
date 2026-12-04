@@ -234,6 +234,65 @@ begin
   Writeln('PASS external CLI profiles, Save As, local and catalogue archive exports, failure, cancellation and original protection');
 end;
 
+procedure TestCalibreConversion(const Executable: string);
+const Sample = 'Книга с кириллицей и двумя абзацами.';
+var Root, Source, SourceHash: string; Profile: TExternalBookConverter;
+  Options: TBookSendOptions; Required: TArray<string>; Results: TBookExportResults;
+  Probe: TExternalSaveProbe;
+
+  function Convert(const InputFile, InputExtension, OutputExtension, Title: string): string;
+  var Book: TBookRecord; Document: TReaderDocument;
+  begin
+    Book:=FileBook(InputFile); Book.Title:=Title;
+    Profile.InputExtensions:=InputExtension;
+    Profile.OutputExtension:=OutputExtension;
+    NormalizeExternalBookConverter(Profile);
+    Options.ExternalConverter:=Profile;
+    Probe.Messages.Clear;
+    Results:=SaveFileBooks([Book],Options,Required);
+    Require(Length(Results)=1,'calibre did not return an export result');
+    Require(Results[0].State=besSucceeded,Results[0].ErrorText+sLineBreak+Probe.Messages.Text);
+    Result:=Results[0].OutputFile;
+    Document:=TReaderDocument.Create;
+    try
+      Document.Load(Result);
+      Require(Document.PlainText.Contains(Sample),'The converted '+OutputExtension+' lost readable text');
+      Require(Document.PlainText.Contains('Второй абзац с длинным тире — здесь.'),'The second paragraph is missing');
+    finally Document.Free; end;
+  end;
+
+begin
+  Root:=TPath.Combine(Settings.TempPath,'calibre внешний экспорт');
+  ForceDirectories(Root);
+  Source:=TPath.Combine(Root,'Тест & книга.fb2');
+  TFile.WriteAllText(Source,'<?xml version="1.0" encoding="utf-8"?>'+
+    '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description>'+
+    '<title-info><genre>prose_contemporary</genre><author><first-name>Анна</first-name>'+
+    '<last-name>Петрова</last-name></author><book-title>Тестовая книга</book-title>'+
+    '<lang>ru</lang></title-info></description><body><section><title><p>Глава</p></title>'+
+    '<p>'+Sample+'</p><p>Второй абзац с длинным тире — здесь.</p></section></body></FictionBook>',TEncoding.UTF8);
+  SourceHash:=UpdateSHA256(Source);
+  Profile:=Default(TExternalBookConverter);
+  Profile.ID:=TGUID.NewGuid.ToString;
+  Profile.Name:='calibre'; Profile.Executable:=Executable;
+  Profile.Arguments:=EXTERNAL_BOOK_DEFAULT_ARGUMENTS;
+  Options:=Default(TBookSendOptions); Options.Folder:=TPath.Combine(Root,'результат с пробелами');
+  Options.FileNameTemplate:='%t'; Options.NameCollision:=bncKeepBoth; Options.ImageQuality:='original';
+  Probe:=TExternalSaveProbe.Create;
+  Probe.Messages:=TStringList.Create;
+  Probe.SavedModal:=Application.OnModalBegin;
+  Application.OnModalBegin:=Probe.ModalBegin;
+  try
+    var EPub:=Convert(Source,'.fb2','.epub','Сохранённая книга');
+    var EPubHash:=UpdateSHA256(EPub);
+    Convert(EPub,'.epub','.fb2','Повторная конвертация');
+    Convert(EPub,'.epub','.azw3','Издание для Kindle');
+    Require((UpdateSHA256(Source)=SourceHash) and (UpdateSHA256(EPub)=EPubHash),
+      'calibre export changed its input');
+  finally Application.OnModalBegin:=Probe.SavedModal; Probe.Messages.Free; Probe.Free; end;
+  Writeln('PASS calibre FB2 -> EPUB -> FB2 and AZW3, both paragraphs reopened and originals preserved');
+end;
+
 procedure Run;
 var Collection: IBookCollection; ID: Integer;
 begin
@@ -248,6 +307,7 @@ begin
     Collection:=SystemDB.GetCollection(ID);
     try
       TestExternalBookConverters(Collection,ID);
+      if ParamStr(1)<>'' then TestCalibreConversion(ParamStr(1));
     finally Collection:=nil; end;
   finally
     FreeAndNil(DMUser);

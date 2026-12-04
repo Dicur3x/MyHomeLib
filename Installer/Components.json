@@ -196,9 +196,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win32",
-      "version": "3.0.0.24",
-      "archive": "HomeLibreReader-3.0.0.24-Win32.zip",
+      "version": "3.0.0.25",
+      "archive": "HomeLibreReader-3.0.0.25-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.25",
+          "date": "2026-12-04",
+          "notes": "В «Сохранить как» можно подключить calibre и другие внешние программы с командной строкой. Путь книги и путь результата HomeLibre подставляет автоматически."
+        },
         {
           "version": "3.0.0.24",
           "date": "2026-12-04",
@@ -330,9 +335,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win64",
-      "version": "3.0.0.24",
-      "archive": "HomeLibreReader-3.0.0.24-Win64.zip",
+      "version": "3.0.0.25",
+      "archive": "HomeLibreReader-3.0.0.25-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.25",
+          "date": "2026-12-04",
+          "notes": "В «Сохранить как» можно подключить calibre и другие внешние программы с командной строкой. Путь книги и путь результата HomeLibre подставляет автоматически."
+        },
         {
           "version": "3.0.0.24",
           "date": "2026-12-04",
