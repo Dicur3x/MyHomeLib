@@ -158,6 +158,7 @@ uses
   Windows,
   ComCtrls,
   SysUtils,
+  System.StrUtils,
   IOUtils,
   unit_Consts,
   unit_Settings,
@@ -382,9 +383,18 @@ begin
       else if not Assigned(FFileOprecord.Stream) then
       begin
         PreparedSource:=R.GetBookFileName;
-        var Detected:=BookSaveFileExtension(PreparedSource,SourceExtension);
-        if (Detected<>'.txt') or (SourceExtension='') then SourceExtension:=Detected;
+        SourceExtension:=BookSaveFileExtension(PreparedSource,SourceExtension);
       end;
+      // These signatures identify a family. External tools can choose the
+      // input plugin by extension, so retain the known member of that family.
+      var Declared:=LowerCase(R.FileExt);
+      if (Declared<>'') and ((SourceExtension='.txt') or
+        ((SourceExtension='.mobi') and (IndexText(Declared,['.azw','.azw3','.azw4','.prc'])>=0)) or
+        ((SourceExtension='.djvu') and (IndexText(Declared,['.djv','.dju','.djm','.djvm'])>=0)) or
+        ((SourceExtension='.html') and (IndexText(Declared,['.htm','.xhtml','.shtml'])>=0)) or
+        ((SourceExtension='.mht') and (Declared='.mhtml')) or
+        ((SourceExtension='.xps') and (Declared='.oxps'))) then
+        SourceExtension:=Declared;
     end
     else
     begin

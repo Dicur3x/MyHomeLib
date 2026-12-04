@@ -234,15 +234,16 @@ begin
   Writeln('PASS external CLI profiles, Save As, local and catalogue archive exports, failure, cancellation and original protection');
 end;
 
-procedure TestCalibreConversion(const Executable: string);
+procedure TestCalibreConversion(const Executable: string; const Collection: IBookCollection; CollectionID: Integer);
 const Sample = 'Книга с кириллицей и двумя абзацами.';
 var Root, Source, SourceHash: string; Profile: TExternalBookConverter;
   Options: TBookSendOptions; Required: TArray<string>; Results: TBookExportResults;
   Probe: TExternalSaveProbe;
 
   function Convert(const InputFile, InputExtension, OutputExtension, Title: string;
-    CheckReader: Boolean = True): string;
-  var Book: TBookRecord; Document: TReaderDocument;
+    CheckReader: Boolean = True; FromArchive: Boolean = False): string;
+  var Book: TBookRecord; Document: TReaderDocument; Zip: TZipFile;
+    ArchivePath, ArchiveHash, Processed: string; Keys: TBookIdList;
   begin
     Book:=FileBook(InputFile); Book.Title:=Title;
     Profile.InputExtensions:=InputExtension;
@@ -250,7 +251,25 @@ var Root, Source, SourceHash: string; Profile: TExternalBookConverter;
     NormalizeExternalBookConverter(Profile);
     Options.ExternalConverter:=Profile;
     Probe.Messages.Clear;
-    Results:=SaveFileBooks([Book],Options,Required);
+    if FromArchive then
+    begin
+      ArchivePath:=Settings.AppPath+'calibre-kindle-fixture.zip';
+      Zip:=TZipFile.Create;
+      try
+        Zip.Open(ArchivePath,zmWrite); Zip.Add(InputFile,'kindle'+InputExtension);
+      finally Zip.Free; end;
+      ArchiveHash:=UpdateSHA256(ArchivePath);
+      Book:=Default(TBookRecord); Book.Title:=Title; Book.FileName:='kindle';
+      Book.FileExt:=InputExtension; Book.Lang:='ru'; Book.Date:=Date;
+      Book.Size:=TFile.GetSize(InputFile); Book.Folder:=ExtractFileName(ArchivePath);
+      Book.LibID:='calibre-archive-fixture';
+      SetLength(Keys,1); Keys[0].BookKey:=CreateBookKey(Collection.InsertBook(Book,False,False),CollectionID);
+      Require(Keys[0].BookKey.BookID>0,'Could not register the Kindle archive fixture');
+      ExportToDevice(Options.Folder,Keys,emFB2,False,Processed,Results,nil,False,True,nil,'original',
+        False,False,False,nil,bncKeepBoth,False,False,False,@Profile);
+      Require(UpdateSHA256(ArchivePath)=ArchiveHash,'calibre export changed the source ZIP');
+    end
+    else Results:=SaveFileBooks([Book],Options,Required);
     Require(Length(Results)=1,'calibre did not return an export result');
     Require(Results[0].State=besSucceeded,Results[0].ErrorText+sLineBreak+Probe.Messages.Text);
     Result:=Results[0].OutputFile;
@@ -290,10 +309,11 @@ begin
     Convert(EPub,'.epub','.fb2','Повторная конвертация');
     var AZW3:=Convert(EPub,'.epub','.azw3','Издание для Kindle',False);
     Convert(AZW3,'.azw3','.epub','Проверка издания для Kindle');
+    Convert(AZW3,'.azw3','.epub','Книга Kindle из архива',True,True);
     Require((UpdateSHA256(Source)=SourceHash) and (UpdateSHA256(EPub)=EPubHash),
       'calibre export changed its input');
   finally Application.OnModalBegin:=Probe.SavedModal; Probe.Messages.Free; Probe.Free; end;
-  Writeln('PASS calibre FB2 -> EPUB -> FB2 and EPUB -> AZW3 -> EPUB, books reopened and originals preserved');
+  Writeln('PASS calibre FB2 -> EPUB -> FB2, loose and archived AZW3 -> EPUB, books reopened and originals preserved');
 end;
 
 procedure Run;
@@ -310,7 +330,7 @@ begin
     Collection:=SystemDB.GetCollection(ID);
     try
       TestExternalBookConverters(Collection,ID);
-      if ParamStr(1)<>'' then TestCalibreConversion(ParamStr(1));
+      if ParamStr(1)<>'' then TestCalibreConversion(ParamStr(1),Collection,ID);
     finally Collection:=nil; end;
   finally
     FreeAndNil(DMUser);
