@@ -12,7 +12,7 @@ uses
   frm_ExportToDeviceProgressForm, unit_Globals, unit_Consts, unit_Settings, unit_Localization,
   unit_Interfaces, unit_ExternalBookConverters, unit_BookSendOptions, unit_BookOutput,
   unit_BookExportResults, unit_ExportToDevice, unit_ExportToDeviceThread, unit_ReaderDocument,
-  unit_FileBooks, unit_ProgramUpdateInstaller;
+  unit_FileBooks, unit_ProgramUpdateInstaller, unit_ContextToolGuide, frm_ExternalBookConverters;
 
 type
   TExternalSaveProbe = class
@@ -23,9 +23,11 @@ type
     Messages: TStringList;
     Worker: TExportToDeviceThread;
     InspectOptions: TProc<TBookSendOptionsForm>;
+    GuideStage: Integer;
     procedure ModalBegin(Sender: TObject);
     procedure Shown(Sender: TObject);
     procedure Tick(Sender: TObject);
+    procedure TickGuides(Sender: TObject);
     function Message(const Text: string; Flags: Longint): Integer;
   end;
 
@@ -75,6 +77,71 @@ begin
       on E: Exception do
       begin Failure:=E.Message; Screen.ActiveForm.ModalResult:=mrCancel; end;
     end;
+end;
+
+procedure TExternalSaveProbe.TickGuides(Sender: TObject);
+var Popup: TCustomForm;
+  procedure CheckGuide(Parent: TCustomForm);
+  begin
+    for var I:=0 to Screen.FormCount-1 do
+      if Screen.Forms[I].Visible and
+        (Screen.Forms[I].Name='ToolGuidePopupexternalconverters') then
+      begin Popup:=Screen.Forms[I]; Break; end;
+    Require(Assigned(Popup),'External converter guide did not open');
+    Require(Popup.PopupParent=Parent,'The guide is attached to a different window');
+    var Guide:=Popup.FindComponent('ToolFirstUseGuide');
+    var Instructions:=TLabel(Guide.FindComponent('GuideDetails')).Caption;
+    Require(Instructions.Contains('ebook-convert.exe') and Instructions.Contains('-i {input} -o {output}'),
+      'External converter guide did not explain both setup methods');
+    Require(TCheckBox(Guide.FindComponent('GuideNever')).Visible,'The first-use guide cannot be dismissed permanently');
+    Popup.Close;
+  end;
+begin
+  for var I:=0 to Screen.FormCount-1 do
+  begin
+    var Dialog:=Screen.Forms[I];
+    var Help:=TContextToolGuide(Dialog.FindComponent('ExternalConverterHelp'));
+    if not Assigned(Help) or not Dialog.Visible or not IsWindowEnabled(Dialog.Handle) then Continue;
+    try
+      Require(GetTickCount64<Deadline,'External converter help did not complete');
+      Popup:=nil;
+      if GuideStage=0 then
+      begin
+        CheckGuide(Dialog);
+        Help.HelpButton.Click;
+        Popup:=nil; CheckGuide(Dialog);
+        GuideStage:=1;
+        TButton(Dialog.FindComponent('AddConverter')).Click;
+      end
+      else if (GuideStage=1) and Assigned(Dialog.FindComponent('ConverterArguments')) then
+      begin
+        Help.HelpButton.Click;
+        CheckGuide(Dialog);
+        GuideStage:=2; Dialog.ModalResult:=mrCancel;
+      end
+      else if (GuideStage=2) and Assigned(Dialog.FindComponent('ExternalConverterList')) then
+      begin GuideStage:=3; Dialog.ModalResult:=mrCancel; end;
+    except
+      on E: Exception do
+      begin Failure:=E.Message; if Assigned(Popup) then Popup.Close; Dialog.ModalResult:=mrCancel; end;
+    end;
+    Exit;
+  end;
+end;
+
+procedure TestExternalConverterGuides;
+var Probe: TExternalSaveProbe; Profiles: TExternalBookConverters; SelectedID: string;
+begin
+  Probe:=TExternalSaveProbe.Create;
+  Probe.Timer:=TTimer.Create(nil);
+  try
+    Probe.Timer.Interval:=70; Probe.Timer.OnTimer:=Probe.TickGuides;
+    Probe.Deadline:=GetTickCount64+10000; Probe.Timer.Enabled:=True;
+    Require(not EditExternalBookConverters(nil,Settings.DataPath+'guide-test.json',Profiles,SelectedID),
+      'Canceled guide test saved a profile');
+    Require((Probe.Failure='') and (Probe.GuideStage=3),'External converter guide test: '+Probe.Failure);
+  finally Probe.Timer.Free; Probe.Free; end;
+  Writeln('PASS automatic and on-click external converter help in the profiles list and editor');
 end;
 
 procedure ExternalConverterFixture;
@@ -330,6 +397,7 @@ begin
     Collection:=SystemDB.GetCollection(ID);
     try
       TestExternalBookConverters(Collection,ID);
+      TestExternalConverterGuides;
       if ParamStr(1)<>'' then TestCalibreConversion(ParamStr(1),Collection,ID);
     finally Collection:=nil; end;
   finally

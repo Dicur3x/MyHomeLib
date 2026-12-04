@@ -9,7 +9,8 @@ function EditExternalBookConverters(Owner: TForm; const FileName: string;
 
 implementation
 
-uses System.Classes, System.SysUtils, Vcl.Controls, Vcl.StdCtrls, Vcl.Dialogs, unit_MHLTheme;
+uses System.Classes, System.SysUtils, Vcl.Controls, Vcl.StdCtrls, Vcl.Dialogs,
+  unit_MHLTheme, unit_ContextToolGuide;
 
 type
   TConverterEditor = class(TForm)
@@ -27,11 +28,15 @@ type
     FProfiles: TExternalBookConverters;
     FList: TListBox;
     FEdit, FRemove: TButton;
+    FGuide: TContextToolGuide;
     procedure Fill(Index: Integer);
     procedure SelectItem(Sender: TObject);
     procedure Add(Sender: TObject);
     procedure Edit(Sender: TObject);
     procedure Remove(Sender: TObject);
+  protected
+    procedure DoShow; override;
+    procedure DoHide; override;
   public
     constructor CreateForProfiles(Owner: TComponent; const Profiles: TExternalBookConverters);
   end;
@@ -47,6 +52,20 @@ begin
   Result:=TLabel.Create(Owner); Result.Parent:=Owner; Result.Caption:=Text;
   Result.AutoSize:=False; Result.WordWrap:=True; Result.ShowAccelChar:=False;
   Result.SetBounds(X,Y,W,H);
+end;
+
+function ConverterGuide(Owner: TForm): TContextToolGuide;
+begin
+  Result:=TContextToolGuide.CreateForTool(Owner,Owner,'external-converters','Как добавить конвертер',
+    'Нажмите «Добавить…» и выберите файл программы (.exe), которая умеет конвертировать через командную строку.',
+    'Для calibre выберите ebook-convert.exe, укажите, например, epub и оставьте аргументы {input} {output}.'+
+    sLineBreak+sLineBreak+
+    'Для других программ возьмите команду из их справки. Вместо пути к книге впишите {input}, вместо пути к результату — {output}. '+
+    'Если нужны флаги, добавьте их, например -i {input} -o {output}. HomeLibre сама обработает пробелы в путях.'+
+    sLineBreak+sLineBreak+
+    'В поле «Исходные форматы» можно указать, например, fb2, epub. Пустое поле оставляет профиль доступным для любых книг. '+
+    'После сохранения выберите профиль в списке форматов «Сохранить как».',0,'');
+  Result.Name:='ExternalConverterHelp';
 end;
 
 constructor TConverterEditor.CreateForProfile(Owner: TComponent; const Profile: TExternalBookConverter);
@@ -66,18 +85,19 @@ begin
   FProfile:=Profile; Caption:='Профиль конвертера'; BorderStyle:=bsDialog;
   Position:=poOwnerFormCenter; Font.Name:='Segoe UI'; Font.Size:=9;
   ClientWidth:=608; ClientHeight:=310;
-  FName:=Field('ConverterName','Название',Profile.Name,'Например, calibre',14,12,580);
+  FName:=Field('ConverterName','Название',Profile.Name,'Например, calibre',14,12,540);
   FExecutable:=Field('ConverterExecutable','Программа (.exe)',Profile.Executable,
     'Для calibre выберите ebook-convert.exe',14,64,465);
   Button:=DialogButton(Self,'BrowseConverter','Выбрать…',488,82,106); Button.OnClick:=Browse;
   FInputs:=Field('ConverterInputs','Исходные форматы',Profile.InputExtensions,
     'Любые, если пусто',14,116,380);
-  FOutput:=Field('ConverterOutput','Выходной формат',Profile.OutputExtension,'epub',408,116,186);
-  FArguments:=Field('ConverterArguments','Аргументы команды',Profile.Arguments,EXTERNAL_BOOK_DEFAULT_ARGUMENTS,14,168,580);
-  ConverterLabel(Self,'Через запятую можно указать несколько исходных расширений. '+sLineBreak+
-    'HomeLibre подставит путь книги вместо {input}, путь результата вместо {output}.',14,222,580,40);
+  FOutput:=Field('ConverterOutput','Формат результата',Profile.OutputExtension,'Например, epub',408,116,186);
+  FArguments:=Field('ConverterArguments','Аргументы запуска',Profile.Arguments,EXTERNAL_BOOK_DEFAULT_ARGUMENTS,14,168,580);
+  ConverterLabel(Self,'{input} — путь к книге, {output} — путь к результату.'+sLineBreak+
+    'Можно добавить флаги из справки программы, например -i {input} -o {output}.',14,222,580,40);
   Button:=DialogButton(Self,'SaveConverter','Сохранить',365,271,110); Button.Default:=True; Button.OnClick:=Save;
   Button:=DialogButton(Self,'CancelConverter','Отмена',484,271,110); Button.Cancel:=True; Button.ModalResult:=mrCancel;
+  ConverterGuide(Self);
   ApplyMHLControlTheme(Self);
 end;
 
@@ -119,7 +139,7 @@ begin
   inherited CreateNew(Owner); FProfiles:=Copy(Profiles);
   Caption:='Внешние конвертеры'; BorderStyle:=bsDialog; Position:=poOwnerFormCenter;
   Font.Name:='Segoe UI'; Font.Size:=9; ClientWidth:=550; ClientHeight:=290;
-  ConverterLabel(Self,'Добавьте установленную программу. Её профиль появится в списке форматов «Сохранить как».',14,12,520,36);
+  ConverterLabel(Self,'Нажмите «Добавить…». После настройки конвертер появится в списке форматов «Сохранить как».',14,12,480,36);
   FList:=TListBox.Create(Self); FList.Parent:=Self; FList.Name:='ExternalConverterList';
   FList.SetBounds(14,53,393,182); FList.OnClick:=SelectItem; FList.OnDblClick:=Edit;
   Button:=DialogButton(Self,'AddConverter','Добавить…',417,53,119); Button.OnClick:=Add;
@@ -128,7 +148,20 @@ begin
   FRemove:=DialogButton(Self,'RemoveConverter','Удалить',417,125,119); FRemove.OnClick:=Remove;
   Button:=DialogButton(Self,'SaveConverters','Готово',306,249,110); Button.Default:=True; Button.ModalResult:=mrOk;
   Button:=DialogButton(Self,'CancelConverters','Отмена',426,249,110); Button.Cancel:=True; Button.ModalResult:=mrCancel;
+  FGuide:=ConverterGuide(Self);
   Fill(0); ApplyMHLControlTheme(Self);
+end;
+
+procedure TConverterList.DoShow;
+begin
+  inherited;
+  FGuide.FirstUse;
+end;
+
+procedure TConverterList.DoHide;
+begin
+  if Assigned(FGuide) then FGuide.Hide;
+  inherited;
 end;
 
 procedure TConverterList.Fill(Index: Integer);
@@ -153,6 +186,7 @@ end;
 procedure TConverterList.Add(Sender: TObject);
 var Profile: TExternalBookConverter; Dialog: TConverterEditor;
 begin
+  FGuide.Hide;
   Profile:=Default(TExternalBookConverter); Profile.ID:=TGUID.NewGuid.ToString;
   Profile.OutputExtension:='epub'; Profile.Arguments:=EXTERNAL_BOOK_DEFAULT_ARGUMENTS;
   Dialog:=TConverterEditor.CreateForProfile(Self,Profile);
@@ -168,6 +202,7 @@ var Index: Integer; Dialog: TConverterEditor;
 begin
   Index:=FList.ItemIndex;
   if Index<0 then Exit;
+  FGuide.Hide;
   Dialog:=TConverterEditor.CreateForProfile(Self,FProfiles[Index]);
   try
     if Dialog.ShowModal<>mrOk then Exit;
