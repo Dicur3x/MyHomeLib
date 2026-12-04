@@ -175,6 +175,7 @@ begin
       Root.AddPair('images',Options.ImageQuality); Root.AddPair('grayscale',TJSONBool.Create(Options.Grayscale)); Root.AddPair('mask',Options.FileNameTemplate);
       if Options.StopOnDamage then Root.AddPair('stopOnDamage',TJSONBool.Create(True));
       Root.AddPair('fillCatalogueMetadata',TJSONBool.Create(Options.FillCatalogueMetadata));
+      if Options.ExternalConverter.ID<>'' then Root.AddPair('external_converter',Options.ExternalConverter.ID);
       Root.AddPair('subfolders',Options.FolderTemplate);
       WriteLine(Root);
     finally Root.Free; end;
@@ -269,6 +270,8 @@ begin
         else if (Root.GetValue('overwrite')<>nil) and Flag(Root,'overwrite') then
           Value.Options.NameCollision:=bncReplace;
         Value.Options.FileNameTemplate:=Text(Root,'mask',2048); Value.Options.ScriptIndex:=-1;
+        if Root.GetValue('external_converter')<>nil then
+          Value.Options.ExternalConverter.ID:=Text(Root,'external_converter',64);
         Value.Options.FolderTemplate:=Text(Root,'subfolders',2048,True);
         Value.Options.ExplicitFormat:=not Value.Options.KeepSourceFormat;
         Value.Options.UseMTP:=IsShellPath(Value.Options.Folder); CheckOptions(Value.Options);

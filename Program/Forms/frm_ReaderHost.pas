@@ -764,6 +764,7 @@ begin
     if Length(FOpenedMembers)>0 then Member:=FOpenedMembers[High(FOpenedMembers)];
     Options.SourceFileTitle:=ExtractFileName(FBook.FileName.Replace('/','\'));
     if Member<>'' then Options.SourceFileTitle:=ChangeFileExt(ExtractFileName(Member.Replace('/','\')),'');
+    Options.ProtectedSourceFile:=FCurrentFile;
     Results:=SaveFileBook(FExportBook,Options,Required,BookSaveProgressClass);
     if Length(Required)>0 then
     begin

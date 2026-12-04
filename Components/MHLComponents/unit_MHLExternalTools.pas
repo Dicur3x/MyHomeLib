@@ -36,7 +36,8 @@ function QuoteCommandLineArgument(const Value: string): string;
 procedure RunExternalToolToStream(const ToolPath: string;
   const Arguments: array of string; const Output: TStream;
   const IsCanceled: TFunc<Boolean> = nil; const PrefixBytes: Integer = 0;
-  const ContainProcessTree: Boolean = False; const MemoryLimitBytes: NativeUInt = 0);
+  const ContainProcessTree: Boolean = False; const MemoryLimitBytes: NativeUInt = 0;
+  const MergeErrorOutput: Boolean = False; const WorkingDirectory: string = '');
 
 // Optional UI heartbeat, scoped to the thread that initiated the decoder.
 threadvar MHLExternalToolHeartbeat: TProc;
@@ -220,7 +221,8 @@ end;
 procedure RunExternalToolToStream(const ToolPath: string;
   const Arguments: array of string; const Output: TStream;
   const IsCanceled: TFunc<Boolean>; const PrefixBytes: Integer;
-  const ContainProcessTree: Boolean; const MemoryLimitBytes: NativeUInt);
+  const ContainProcessTree: Boolean; const MemoryLimitBytes: NativeUInt;
+  const MergeErrorOutput: Boolean; const WorkingDirectory: string);
 const
   BUFFER_SIZE = 64 * 1024;
 var
@@ -229,7 +231,7 @@ var
   BytesAvailable: DWORD;
   ProcessFinished: Boolean;
   ProcessExited: Boolean;
-  CommandLine: string;
+  CommandLine, Directory: string;
   ExitCode: Cardinal;
   I: Integer;
   NullInput: THandle;
@@ -279,12 +281,15 @@ begin
         StartInfo.hStdInput := NullInput;
         StartInfo.hStdOutput := PipeWrite;
         StartInfo.hStdError := NullError;
+        if MergeErrorOutput then StartInfo.hStdError := PipeWrite;
 
         CommandLine := QuoteCommandLineArgument(ToolPath);
         for I := Low(Arguments) to High(Arguments) do
           CommandLine := CommandLine + ' ' +
             QuoteCommandLineArgument(Arguments[I]);
         UniqueString(CommandLine);
+        Directory:=WorkingDirectory;
+        if Directory='' then Directory:=ExtractFilePath(ToolPath);
 
         Job := 0;
         CreationFlags := CREATE_NO_WINDOW or NORMAL_PRIORITY_CLASS;
@@ -307,7 +312,7 @@ begin
         FillChar(ProcessInfo, SizeOf(ProcessInfo), 0);
         if not CreateProcess(PChar(ToolPath), PChar(CommandLine), nil, nil,
           True, CreationFlags, nil,
-          PChar(ExtractFilePath(ToolPath)), StartInfo, ProcessInfo) then
+          PChar(Directory), StartInfo, ProcessInfo) then
           RaiseLastOSError;
 
         CloseHandle(PipeWrite);
@@ -356,7 +361,15 @@ begin
               ProcessExited := WaitForSingleObject(ProcessInfo.hProcess, 1) = WAIT_OBJECT_0;
           end;
 
-          WaitForSingleObject(ProcessInfo.hProcess, INFINITE);
+          while not ProcessExited do
+          begin
+            case WaitForSingleObject(ProcessInfo.hProcess,25) of
+              WAIT_OBJECT_0: ProcessExited:=True;
+              WAIT_FAILED: RaiseLastOSError;
+            end;
+            if Assigned(MHLExternalToolHeartbeat) then MHLExternalToolHeartbeat();
+            if Assigned(IsCanceled) and IsCanceled() then Abort;
+          end;
           ProcessFinished := True;
           if not GetExitCodeProcess(ProcessInfo.hProcess, ExitCode) then
             RaiseLastOSError;

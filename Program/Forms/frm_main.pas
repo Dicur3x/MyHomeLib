@@ -8472,7 +8472,8 @@ begin
         procedure(ID: string) begin Required:=ID; end, ImageQuality,
         KeepSourceFormat, KeepFB2EPUB, ZipEachBook,
         procedure(IDs:TArray<string>) begin RequiredIDs:=IDs; if Length(IDs)>0 then Required:=IDs[0]; end,
-        NameCollision,SendOptions.Grayscale,SendOptions.StopOnDamage,SendOptions.FillCatalogueMetadata);
+        NameCollision,SendOptions.Grayscale,SendOptions.StopOnDamage,SendOptions.FillCatalogueMetadata,
+        @SendOptions.ExternalConverter);
       StatusMessage := Format('Экспортировано книг: %d из %d. Остальные отметки сохранены.',
         [SuccessfulBookExportCount(Results), Length(BookIDList)]);
     end;

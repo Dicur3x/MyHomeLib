@@ -2,13 +2,14 @@
 
 interface
 
-uses System.SysUtils, System.Classes, unit_Globals, unit_Interfaces;
+uses System.SysUtils, System.Classes, unit_Globals, unit_Interfaces, unit_ExternalBookConverters;
 
 type
   TBookSaveChoice = record
     Caption: string;
     Mode: TExportMode;
     KeepOriginal, KeepFB2EPUB: Boolean;
+    ExternalConverter: TExternalBookConverter;
   end;
 
 const BOOK_SAVE_DEVICE_MODES: array[0..5] of TExportMode =
@@ -279,11 +280,11 @@ begin
   // A mixed selection starts with "keep every source" whose placeholder mode
   // is FB2. Prefer the actual conversion, not that unrelated first choice.
   for var I:=0 to High(Choices) do
-    if (Choices[I].Mode=Mode) and not Choices[I].KeepOriginal and
+    if (Choices[I].ExternalConverter.ID='') and (Choices[I].Mode=Mode) and not Choices[I].KeepOriginal and
       not Choices[I].KeepFB2EPUB then Exit(I);
   // Homogeneous source selections intentionally omit same-format conversion.
   for var I:=0 to High(Choices) do
-    if (Choices[I].Mode=Mode) and not Choices[I].KeepFB2EPUB then Exit(I);
+    if (Choices[I].ExternalConverter.ID='') and (Choices[I].Mode=Mode) and not Choices[I].KeepFB2EPUB then Exit(I);
 end;
 
 function BookSaveChoices(const Extensions: TArray<string>; ShowAdvanced: Boolean;

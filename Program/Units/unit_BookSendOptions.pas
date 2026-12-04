@@ -4,7 +4,7 @@ interface
 
 uses System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Menus,
   ShlObj, unit_Globals, unit_BookSavePolicy, unit_BookSendEstimates, unit_BookOutput,
-  unit_ContextToolGuide;
+  unit_ContextToolGuide, unit_ExternalBookConverters;
 
 type
   TBookSendOptions = record
@@ -15,9 +15,10 @@ type
     NameCollision: TBookNameCollision;
     Mode: TExportMode;
     ImageQuality, FileNameTemplate, FolderTemplate, RequiredComponent: string;
-    SourceFileTitle: string;
+    SourceFileTitle, ProtectedSourceFile: string;
     RequiredComponents: TArray<string>;
     ScriptIndex: Integer;
+    ExternalConverter: TExternalBookConverter;
   end;
   PBookSendOptions = ^TBookSendOptions;
 
@@ -31,7 +32,7 @@ type
     FSourceInfo, FIntro, FFormatLabel, FImagesLabel, FSummary, FNote, FScanLabel,
       FExceptLabel, FMaskLabel, FMaskHelp, FFolderHelp, FCollisionLabel, FPreview, FStatus: TLabel;
     FCalculate, FSend, FReport, FMaskHelpToggle: TButton;
-    FView, FNamesToggle: TButton;
+    FView, FNamesToggle, FConfigureConverters: TButton;
     FViewMenu: TPopupMenu;
     FTabs: TTabControl;
     FLayout: Integer;
@@ -41,6 +42,7 @@ type
     FToolGuide: TContextToolGuide;
     FBooks: TArray<TBookRecord>;
     FChoices, FFormatChoices: TArray<TBookSaveChoice>;
+    FExternalConverters: TExternalBookConverters;
     FItems, FInitialItems: TBookSaveEstimateItems;
     FEstimate: TBookSendEstimateThread;
     FRevision, FPreviewIndex, FPrimaryChoiceCount: Integer;
@@ -56,6 +58,7 @@ type
     procedure Changed(Sender: TObject);
     procedure Send(Sender: TObject);
     procedure Calculate(Sender: TObject);
+    procedure ConfigureConverters(Sender: TObject);
     procedure Tick(Sender: TObject);
     procedure QueryClose(Sender: TObject; var CanClose: Boolean);
     procedure Reflow(Sender: TObject);
@@ -95,7 +98,7 @@ implementation
 uses System.SysUtils, System.StrUtils, System.IOUtils, System.Math, System.Types, Winapi.Windows, Winapi.Messages, Winapi.ActiveX,
   Vcl.Controls, Vcl.Dialogs, Vcl.Graphics, unit_Helpers, unit_MHLTheme, dm_user,
   unit_Templater, unit_BookConversion, unit_BookEstimateReport, unit_EpubPdfRuntime,
-  unit_BookConversionRequirements, unit_ReaderCache, unit_HelpTopics;
+  unit_BookConversionRequirements, unit_ReaderCache, unit_HelpTopics, frm_ExternalBookConverters;
 
 resourcestring
   rstrSaveNameMaskHint = 'Проверьте параметры и скобки в маске имени. Например, %t подставляет название книги.';
@@ -103,6 +106,7 @@ resourcestring
 
 const
   SaveLayoutCaptions: array[0..2] of string = ('Список и настройки','Большой список','Два раздела');
+  ExternalConvertersFileName = 'ExternalConverters.json';
 
 type
   TSaveBookListView = class(TListView)
@@ -270,6 +274,9 @@ begin
   FNamesToggle.Name:='ToggleSaveNaming'; FNamesToggle.Caption:='Имена и папки ▾'; FNamesToggle.OnClick:=ToggleNames;
   FView:=TButton.Create(Self); FView.Parent:=Footer; FView.Name:='SaveView'; FView.Caption:='Вид ▾';
   FView.SetBounds(20,13,70,30); FView.OnClick:=ShowViewMenu;
+  FConfigureConverters:=TButton.Create(Self); FConfigureConverters.Parent:=Footer;
+  FConfigureConverters.Name:='ConfigureExternalConverters'; FConfigureConverters.Caption:='Внешние конвертеры…';
+  FConfigureConverters.SetBounds(100,13,164,30); FConfigureConverters.OnClick:=ConfigureConverters;
   FView.Hint:='Расположение элементов окна'; FView.ShowHint:=True;
   FViewMenu:=TPopupMenu.Create(Self); FViewMenu.Name:='SaveViewMenu'; FViewMenu.AutoHotkeys:=maManual;
   for var I:=0 to High(SaveLayoutCaptions) do
@@ -353,12 +360,20 @@ end;
 
 procedure TBookSendOptionsForm.ResetEstimates;
 begin
-  FInitialItems:=KnownBookSaveEstimates(FBooks,Choice,FGrayscale.Checked);
+  if Choice.ExternalConverter.ID='' then
+    FInitialItems:=KnownBookSaveEstimates(FBooks,Choice,FGrayscale.Checked)
+  else
+  begin
+    FInitialItems:=nil;
+    SetLength(FInitialItems,Length(FBooks));
+    for var I:=0 to High(FInitialItems) do
+      FInitialItems[I].TargetExtension:=Choice.ExternalConverter.OutputExtension;
+  end;
   FItems:=FInitialItems;
 end;
 
 procedure TBookSendOptionsForm.RefreshFormats(Sender: TObject);
-var Previous: TBookSaveChoice; Selected: Integer; WasInitializing, SameChoice: Boolean;
+var Previous, Option: TBookSaveChoice; Selected: Integer; WasInitializing, SameChoice: Boolean;
 begin
   if FInitializing and Assigned(Sender) then Exit;
   Previous:=Choice; Selected:=-1;
@@ -370,15 +385,37 @@ begin
     for var Item in FChoices do
     begin
       SameChoice:=(Item.Mode=Previous.Mode) and (Item.KeepOriginal=Previous.KeepOriginal) and
-        (Item.KeepFB2EPUB=Previous.KeepFB2EPUB) and (Previous.Caption<>'');
+        (Item.KeepFB2EPUB=Previous.KeepFB2EPUB) and (Previous.Caption<>'') and (Previous.ExternalConverter.ID='');
       if (Item.Mode in BOOK_SAVE_ADVANCED_MODES) and not (FMoreFormats.Checked or SameChoice) then Continue;
       if SameChoice then Selected:=Length(FFormatChoices);
       FFormatChoices:=FFormatChoices+[Item];
       FFormat.Items.Add(Item.Caption);
     end;
+    for var Profile in FExternalConverters do
+    begin
+      Option:=Default(TBookSaveChoice); Option.ExternalConverter:=Profile;
+      Option.Caption:='Через '+Profile.Name+' · '+UpperCase(Profile.OutputExtension.TrimLeft(['.']));
+      if Profile.ID=Previous.ExternalConverter.ID then Selected:=Length(FFormatChoices);
+      FFormatChoices:=FFormatChoices+[Option]; FFormat.Items.Add(Option.Caption);
+    end;
     FFormat.ItemIndex:=Max(0,Selected);
   finally FFormat.Items.EndUpdate; FInitializing:=WasInitializing; end;
   if Selected<0 then Changed(FFormat) else if not FInitializing then Reflow(nil);
+end;
+
+procedure TBookSendOptionsForm.ConfigureConverters(Sender: TObject);
+var SelectedID: string;
+begin
+  if Assigned(FEstimate) then Exit;
+  SelectedID:=Choice.ExternalConverter.ID;
+  try
+    if not EditExternalBookConverters(Self,Settings.DataPath+ExternalConvertersFileName,FExternalConverters,SelectedID) then Exit;
+    RefreshFormats(nil);
+    for var I:=0 to High(FFormatChoices) do
+      if (SelectedID<>'') and (FFormatChoices[I].ExternalConverter.ID=SelectedID) then
+      begin FFormat.ItemIndex:=I; Break; end;
+    Changed(FFormat);
+  except on E: Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
 end;
 
 function TBookSendOptionsForm.Choice: TBookSaveChoice;
@@ -465,6 +502,13 @@ procedure TBookSendOptionsForm.UpdateSummary;
 var Text, Selected: string; Total, TotalMargin, Bytes, Margin: Int64; Unknown, Large: Integer;
   HasRange: Boolean;
 begin
+  if Choice.ExternalConverter.ID<>'' then
+  begin
+    FSummary.Caption:='Размер станет известен после преобразования.';
+    FSummary.Hint:=''; FSummary.ShowHint:=False;
+    FList.Invalidate;
+    Exit;
+  end;
   Text:=''; Selected:=''; HasRange:=False;
   for var Q:=0 to High(BOOK_IMAGE_PROFILES) do
   begin
@@ -524,8 +568,9 @@ begin
     // source book again on every keystroke (possibly on a network share).
     Ext:='';
     if FPreviewIndex<Length(FItems) then Ext:=FItems[FPreviewIndex].TargetExtension;
-    if Ext='' then Ext:=BookSaveTargetExtension(Book.FileExt,Choice.Mode,Choice.KeepOriginal,Choice.KeepFB2EPUB);
-    if BookSaveZipsTarget(Ext,Choice.Mode) then Ext:=Ext+'.zip';
+    if Choice.ExternalConverter.ID<>'' then Ext:=Choice.ExternalConverter.OutputExtension
+    else if Ext='' then Ext:=BookSaveTargetExtension(Book.FileExt,Choice.Mode,Choice.KeepOriginal,Choice.KeepFB2EPUB);
+    if (Choice.ExternalConverter.ID='') and BookSaveZipsTarget(Ext,Choice.Mode) then Ext:=Ext+'.zip';
     FileName:=BookOutputName(FileName,Ext,Book.BookKey.BookID);
     if FileName='' then FPreview.Caption:='Маска даёт пустое имя для этой книги. Добавьте %t или %id.'
     else
@@ -542,12 +587,14 @@ begin
 end;
 
 procedure TBookSendOptionsForm.Changed(Sender: TObject);
-var CanProcess, Opaque: Boolean; Bytes, Margin: Int64;
+var CanProcess, Opaque, External: Boolean; Bytes, Margin: Int64;
 begin
   if FInitializing then Exit;
   // When an extra format is selected, collapsing the list keeps it visible
   // until the user explicitly selects another format.
-  if (Sender=FFormat) and not FMoreFormats.Checked and (Length(FFormatChoices)>FPrimaryChoiceCount) and
+  External:=Choice.ExternalConverter.ID<>'';
+  if (Sender=FFormat) and not External and not FMoreFormats.Checked and
+    (Length(FFormatChoices)>FPrimaryChoiceCount+Length(FExternalConverters)) and
     not (Choice.Mode in BOOK_SAVE_ADVANCED_MODES) then RefreshFormats(nil);
   if (Sender=FFormat) or (Sender=FGrayscale) or (Sender=FRestoreDamaged) or
     (Sender=FFillCatalogueMetadata) then
@@ -568,12 +615,13 @@ begin
   CanProcess:=Length(FBooks)=0; Opaque:=False;
   for var Item in FItems do
     if Item.ImagesUnchanged then Opaque:=True else CanProcess:=True;
+  CanProcess:=CanProcess and not External;
   FImages.Enabled:=CanProcess;
   if not CanProcess then FImages.ItemIndex:=0;
   FGrayscale.Enabled:=CanProcess and (FImages.ItemIndex<>BOOK_QUALITY_NONE) and not Assigned(FEstimate);
   FFillCatalogueMetadata.Enabled:=CanFillCatalogueMetadata and not Assigned(FEstimate);
   FRestoreDamaged.Enabled:=not Assigned(FEstimate);
-  FScans.Enabled:=HasScanConversion;
+  FScans.Enabled:=not External and HasScanConversion;
   FScanLabel.Visible:=FScans.Enabled; FScans.Visible:=FScans.Enabled;
   FExcept.Enabled:=FScans.Enabled and (FScans.ItemIndex>0);
   FExceptLabel.Visible:=FExcept.Enabled; FExcept.Visible:=FExcept.Enabled;
@@ -604,6 +652,7 @@ begin
     if Bytes>20*1024*1024 then Inc(Large);
   end;
   if Large>0 then FNote.Caption:=FNote.Caption+' Крупные файлы можно уменьшить выбором другого режима изображений.';
+  if External then FNote.Caption:='Настройки изображений, восстановление и перенос сведений зависят от внешнего конвертера.';
   FFolderMask.Enabled:=FSubfolders.Checked;
   FFolderMask.Visible:=FSubfolders.Checked;
   FMaskHelp.Visible:=FShowMaskHelp;
@@ -620,7 +669,7 @@ end;
 function TBookSendOptionsForm.CanFillCatalogueMetadata: Boolean;
 begin
   Result:=False;
-  if not FHasCatalogue then Exit;
+  if not FHasCatalogue or (Choice.ExternalConverter.ID<>'') then Exit;
   var Selected:=Choice;
   for var Item in FInitialItems do
     if BookSaveCanFillCatalogueMetadata(Item.SourceExtension,Selected) then Exit(True);
@@ -673,6 +722,7 @@ end;
 
 procedure TBookSendOptionsForm.Calculate(Sender: TObject);
 begin
+  if Choice.ExternalConverter.ID<>'' then Exit;
   if FRequiredComponent<>'' then begin ModalResult:=mrRetry; Exit; end;
   if Assigned(FEstimate) then
   begin FEstimate.Terminate; FStatus.Caption:='Останавливаем оценку…'; Exit; end;
@@ -684,7 +734,8 @@ begin
     FGrayscale.Checked,9500,FInitialItems,not FRestoreDamaged.Checked,
     FFillCatalogueMetadata.Enabled and FFillCatalogueMetadata.Checked);
   FHasEstimateAttempt:=True;
-  FFormat.Enabled:=False; FMoreFormats.Enabled:=False; FGrayscale.Enabled:=False; FSend.Enabled:=False; FCalculate.Caption:='Остановить';
+  FFormat.Enabled:=False; FMoreFormats.Enabled:=False; FConfigureConverters.Enabled:=False;
+  FGrayscale.Enabled:=False; FSend.Enabled:=False; FCalculate.Caption:='Остановить';
   FRestoreDamaged.Enabled:=False;
   FFillCatalogueMetadata.Enabled:=False;
   FStatus.Caption:='Рассчитываем размер · '+FEstimateTime;
@@ -731,7 +782,7 @@ begin
     else if MeasuredScans then FStatus.Caption:='Размер сканов оценён по всем страницам. Итоговый размер может немного отличаться.'
     else FStatus.Caption:='Оценка размера готова. Итоговый размер может отличаться.';
   end;
-  FreeAndNil(FEstimate); FFormat.Enabled:=True; FMoreFormats.Enabled:=True;
+  FreeAndNil(FEstimate); FFormat.Enabled:=True; FMoreFormats.Enabled:=True; FConfigureConverters.Enabled:=True;
   FSend.Enabled:=True; FCalculate.Caption:='Оценить размер';
   if FRequiredComponent<>'' then
     if Length(BookSaveMissingComponents(FItems))>1 then FCalculate.Caption:='Установить модули…'
@@ -748,7 +799,7 @@ end;
 procedure TBookSendOptionsForm.Reflow(Sender: TObject);
 var X, Y, W, TotalWidth, StartY, LeftBottom, RightX, RightWidth,
   Margin, Gap, SavedScroll, RowHeight: Integer;
-  ShowReasons, ShowSettings, ShowResults, ShowNames, Columns: Boolean;
+  ShowReasons, ShowSettings, ShowResults, ShowNames, Columns, External: Boolean;
   function S(Value: Integer): Integer;
   begin Result:=MulDiv(Value,PixelsPerInch,96); end;
   procedure Place(Control: TControl; Height: Integer);
@@ -808,6 +859,7 @@ begin
   if FInitializing or FReflowing or not Assigned(FContent) or not Assigned(FPreview) then Exit;
   FReflowing:=True; SavedScroll:=FContent.VertScrollBar.Position;
   try
+    External:=Choice.ExternalConverter.ID<>'';
     ShowReasons:=FHasEstimateAttempt;
     for var Item in FItems do if Item.ErrorText<>'' then ShowReasons:=True;
     FContent.VertScrollBar.Position:=0; Margin:=S(20); Gap:=S(7); RowHeight:=S(28);
@@ -829,8 +881,8 @@ begin
       FFormatLabel.Visible:=ShowSettings; FFormat.Visible:=ShowSettings;
       FMoreFormats.Visible:=ShowSettings and (FPrimaryChoiceCount<Length(FChoices));
       FFillCatalogueMetadata.Visible:=ShowSettings and CanFillCatalogueMetadata;
-      FImagesLabel.Visible:=ShowSettings; FImages.Visible:=ShowSettings; FGrayscale.Visible:=ShowSettings;
-      FRestoreDamaged.Visible:=ShowSettings;
+      FImagesLabel.Visible:=ShowSettings and not External; FImages.Visible:=FImagesLabel.Visible;
+      FGrayscale.Visible:=FImagesLabel.Visible; FRestoreDamaged.Visible:=FImagesLabel.Visible;
       FNamesToggle.Visible:=ShowSettings and (FLayout<>2);
       FMaskLabel.Visible:=ShowNames; FMaskHelpToggle.Visible:=ShowNames; FNameMask.Visible:=ShowNames;
       FSubfolders.Visible:=ShowNames;
@@ -844,7 +896,7 @@ begin
       FSummary.Visible:=ShowResults; FStatus.Visible:=Trim(FStatus.Caption)<>'';
       FReport.Visible:=FHasEstimateAttempt;
       FList.Visible:=ShowResults and (Length(FBooks)>0);
-      FCalculate.Visible:=True; FPreview.Visible:=True;
+      FCalculate.Visible:=not External; FPreview.Visible:=True;
       StartY:=Y; RightX:=0; RightWidth:=0;
       if Columns then
       begin
@@ -870,14 +922,17 @@ begin
             Bounds,DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
           Place(FRestoreDamaged,Max(S(24),Bounds.Height+S(6)));
         end;
-        FImagesLabel.SetBounds(X,Y,W-S(125),RowHeight);
-        FImagesLabel.Layout:=tlCenter;
-        FGrayscale.SetBounds(X+W-S(125),Y,S(125),RowHeight); Inc(Y,RowHeight+Gap);
-        if Columns then Place(FImages,RowHeight)
-        else
+        if FImages.Visible then
         begin
-          FImages.SetBounds(X,Y,W-S(160),RowHeight);
-          FCalculate.SetBounds(X+W-S(150),Y,S(150),RowHeight); Inc(Y,RowHeight+Gap);
+          FImagesLabel.SetBounds(X,Y,W-S(125),RowHeight);
+          FImagesLabel.Layout:=tlCenter;
+          FGrayscale.SetBounds(X+W-S(125),Y,S(125),RowHeight); Inc(Y,RowHeight+Gap);
+          if Columns then Place(FImages,RowHeight)
+          else
+          begin
+            FImages.SetBounds(X,Y,W-S(160),RowHeight);
+            FCalculate.SetBounds(X+W-S(150),Y,S(150),RowHeight); Inc(Y,RowHeight+Gap);
+          end;
         end;
         Dropdown(FFormat); Dropdown(FImages); Dropdown(FScans);
         Text(FScanLabel); Place(FScans,RowHeight); Text(FExceptLabel); Place(FExcept,RowHeight);
@@ -912,6 +967,7 @@ end;
 
 function TBookSendOptionsForm.CheckOutputRuntime: Boolean;
 begin
+  if Choice.ExternalConverter.ID<>'' then Exit(True);
   if Choice.Mode=emAdvancedPDF then
     for var Book in FBooks do
       if AdvancedWriterComponent(BookSaveKnownExtension(Book),'pdf')='EpubPdfExport' then
@@ -930,6 +986,11 @@ var Templater: TTemplater;
   end;
 begin
   if Assigned(FEstimate) then Exit;
+  if (Choice.ExternalConverter.ID<>'') and not FileExists(Choice.ExternalConverter.Executable) then
+  begin
+    MessageDlg('Программа не найдена. Укажите её новый путь в «Внешние конвертеры…».',mtInformation,[mbOK],0);
+    Exit;
+  end;
   if Trim(FDestination.Text)='' then begin Browse(nil); if Trim(FDestination.Text)='' then Exit; end;
   if ShellDestination then
   begin
@@ -959,7 +1020,7 @@ function ChooseBookSendOptions(BookCount: Integer; const InitialFolder: string;
   DefaultMode: TExportMode; out Options: TBookSendOptions; AllowScripts: Boolean;
   const Books: TArray<TBookRecord>; InitialOptions: PBookSendOptions;
   const SingleBookTitle, SourceDisplayName: string; HasCatalogue: Boolean): Boolean;
-var Dialog: TBookSendOptionsForm; Selected: TBookSaveChoice;
+var Dialog: TBookSendOptionsForm; Selected: TBookSaveChoice; Revision: string;
 begin
   Result:=False; Options:=Default(TBookSendOptions);
   // In the standalone reader the main launcher is hidden while the book is
@@ -983,6 +1044,12 @@ begin
       end;
     end;
     Dialog.FHasCatalogue:=HasCatalogue;
+    try
+      Dialog.FExternalConverters:=LoadExternalBookConverters(Settings.DataPath+ExternalConvertersFileName,Revision);
+    except
+      // The settings button reports malformed profiles without blocking regular Save As.
+      Dialog.FExternalConverters:=nil;
+    end;
     Dialog.SetBooks(Books); Dialog.Caption:=Format('Сохранить как · книг: %d',[BookCount]);
     if not Assigned(InitialOptions) then
     begin
@@ -1014,10 +1081,15 @@ begin
       begin Dialog.FMoreFormats.Checked:=True; Dialog.RefreshFormats(nil); end;
       var Matched:=False;
       for var I:=0 to High(Dialog.FFormatChoices) do
-        if (Dialog.FFormatChoices[I].KeepOriginal=InitialOptions.KeepSourceFormat) and
+        if ((InitialOptions.ExternalConverter.ID<>'') and
+          (Dialog.FFormatChoices[I].ExternalConverter.ID=InitialOptions.ExternalConverter.ID)) or
+          ((InitialOptions.ExternalConverter.ID='') and (Dialog.FFormatChoices[I].ExternalConverter.ID='') and
+          (Dialog.FFormatChoices[I].KeepOriginal=InitialOptions.KeepSourceFormat) and
           (Dialog.FFormatChoices[I].KeepFB2EPUB=InitialOptions.KeepFB2EPUB) and
-          (Dialog.FFormatChoices[I].Mode=InitialMode) then
+          (Dialog.FFormatChoices[I].Mode=InitialMode)) then
         begin Dialog.FFormat.ItemIndex:=I; Matched:=True; Break; end;
+      if (InitialOptions.ExternalConverter.ID<>'') and not Matched then
+        MessageDlg('Профиль внешнего конвертера больше недоступен. Выберите способ сохранения.',mtInformation,[mbOK],0);
       if (InitialMode in BOOK_SAVE_ADVANCED_MODES) and not Matched then
       begin
         MessageDlg('Выбранный формат доступен не для всех книг. Выберите другой формат или сохраните книги в исходных форматах.',mtInformation,[mbOK],0);
@@ -1044,6 +1116,7 @@ begin
     Options.KeepSourceFormat:=Selected.KeepOriginal; Options.KeepFB2EPUB:=Selected.KeepFB2EPUB;
     Options.ExplicitFormat:=not Selected.KeepOriginal; Options.ScriptIndex:=-1;
     Options.Mode:=Selected.Mode; Options.ZipEachBook:=False;
+    Options.ExternalConverter:=Selected.ExternalConverter;
     Options.NameCollision:=TBookNameCollision(Dialog.FCollision.ItemIndex);
     Options.FileNameTemplate:=Dialog.FNameMask.Text;
     if Dialog.FSubfolders.Checked then Options.FolderTemplate:=Dialog.FFolderMask.Text;

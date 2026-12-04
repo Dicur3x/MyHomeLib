@@ -20,7 +20,7 @@ uses
   Windows,
   ShlObj,
   unit_Globals,
-  unit_BookExportResults, unit_BookOutput;
+  unit_BookExportResults, unit_BookOutput, unit_ExternalBookConverters;
 
 procedure ExportToDevice(
   const DeviceDir: string;
@@ -62,7 +62,8 @@ procedure ExportToDevice(
   const NameCollision: TBookNameCollision = bncKeepBoth;
   const Grayscale: Boolean = False;
   const StopOnDamage: Boolean = False;
-  const FillCatalogueMetadata: Boolean = False
+  const FillCatalogueMetadata: Boolean = False;
+  const ExternalConverter: PExternalBookConverter = nil
   ); overload;
 
 procedure DownloadBooks(const IdList: TBookIdList);
@@ -132,7 +133,8 @@ procedure ExportToDevice(
   const ZipEachBook: Boolean;
   const OnMissingComponents: TProc<TArray<string>>;
   const NameCollision: TBookNameCollision;
-  const Grayscale, StopOnDamage, FillCatalogueMetadata: Boolean
+  const Grayscale, StopOnDamage, FillCatalogueMetadata: Boolean;
+  const ExternalConverter: PExternalBookConverter
   );
 var
   worker: TExportToDeviceThread;
@@ -145,7 +147,8 @@ begin
   Results := PendingBookExportResults(IdList);
   // FB2/EPUB используют встроенный конвертер. Старые режимы LRF/PDF/MOBI
   // по-прежнему проверяют наличие своего внешнего инструмента до запуска.
-  if not ExtractOnly then
+  var External:=Assigned(ExternalConverter) and (ExternalConverter^.ID<>'') and not ExtractOnly;
+  if not ExtractOnly and not External then
   begin
     ConverterPath := GetConverterPath(Settings.AppPath, Mode);
     if (ConverterPath <> '') and not FileExists(ConverterPath) then
@@ -170,6 +173,7 @@ begin
     worker.NameCollision:=NameCollision; worker.Grayscale:=Grayscale;
     worker.StopOnDamage:=StopOnDamage;
     worker.FillCatalogueMetadata:=FillCatalogueMetadata;
+    if External then worker.ExternalConverter:=ExternalConverter^;
 
     if AUseMTP and Assigned(ADeviceShellItem) then
     begin
@@ -179,7 +183,9 @@ begin
 
     frmProgress := TExportToDeviceProgressForm.Create(Application);
     try
-      if ExplicitFormat then
+      if External then
+        frmProgress.Caption:=Format(rstrExportAsFormat,[UpperCase(ExternalConverter^.OutputExtension.TrimLeft(['.']))])
+      else if ExplicitFormat then
       begin
         case Mode of
           emFB2: ConverterPath:='FB2'; emFB2Zip: ConverterPath:='FB2 в ZIP';

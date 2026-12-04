@@ -80,6 +80,8 @@ begin
     Worker.StopOnDamage:=Options.StopOnDamage;
     Worker.FillCatalogueMetadata:=Options.FillCatalogueMetadata;
     Worker.SourceFileTitle:=Options.SourceFileTitle;
+    Worker.ProtectedSourceFile:=Options.ProtectedSourceFile;
+    Worker.ExternalConverter:=Options.ExternalConverter;
     Worker.UseMTP:=Options.UseMTP;
     if Options.UseMTP and Assigned(Options.ShellItem) then
     begin

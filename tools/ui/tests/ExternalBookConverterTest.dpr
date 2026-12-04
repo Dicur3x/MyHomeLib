@@ -1,0 +1,268 @@
+﻿program ExternalBookConverterTest;
+
+{$APPTYPE CONSOLE}
+{$R *.res}
+{$R '..\..\..\Program\HomeLibre.res'}
+{$R '..\..\..\Program\HomeLibre.dres'}
+{$R '..\..\..\Program\lang.res'}
+
+uses
+  NativeRegressionGuard, System.SysUtils, System.Classes, System.IOUtils, System.UITypes, System.Zip,
+  Winapi.Windows, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, dm_user, frm_splash,
+  frm_ExportToDeviceProgressForm, unit_Globals, unit_Consts, unit_Settings, unit_Localization,
+  unit_Interfaces, unit_ExternalBookConverters, unit_BookSendOptions, unit_BookOutput,
+  unit_BookExportResults, unit_ExportToDevice, unit_ExportToDeviceThread, unit_ReaderDocument,
+  unit_FileBooks, unit_ProgramUpdateInstaller;
+
+type
+  TExternalSaveProbe = class
+    Timer: TTimer;
+    Deadline: UInt64;
+    SavedModal, SavedShow: TNotifyEvent;
+    Failure: string;
+    Messages: TStringList;
+    Worker: TExportToDeviceThread;
+    InspectOptions: TProc<TBookSendOptionsForm>;
+    procedure ModalBegin(Sender: TObject);
+    procedure Shown(Sender: TObject);
+    procedure Tick(Sender: TObject);
+    function Message(const Text: string; Flags: Longint): Integer;
+  end;
+
+procedure Require(Condition: Boolean; const Error: string);
+begin
+  if not Condition then raise Exception.Create(Error);
+end;
+
+procedure TExternalSaveProbe.ModalBegin(Sender: TObject);
+begin
+  for var I:=0 to Screen.FormCount-1 do
+    if (Screen.Forms[I] is TExportToDeviceProgressForm) and not Screen.Forms[I].Visible then
+    begin
+      var Progress:=TExportToDeviceProgressForm(Screen.Forms[I]);
+      Worker:=TExportToDeviceThread(Progress.WorkerThread);
+      SavedShow:=Progress.OnShow;
+      Progress.OnShow:=Shown;
+      Exit;
+    end;
+end;
+
+procedure TExternalSaveProbe.Shown(Sender: TObject);
+begin
+  if Assigned(SavedShow) then SavedShow(Sender);
+  Worker.OnShowMessage:=Message;
+end;
+
+function TExternalSaveProbe.Message(const Text: string; Flags: Longint): Integer;
+begin
+  Messages.Add(Text);
+  Result:=IDOK;
+end;
+
+procedure TExternalSaveProbe.Tick(Sender: TObject);
+begin
+  if GetTickCount64>Deadline then
+  begin
+    Failure:='External Save As timed out'; Timer.Enabled:=False;
+    if Screen.ActiveForm is TExportToDeviceProgressForm then Worker.Cancel
+    else if Screen.ActiveForm is TBookSendOptionsForm then Screen.ActiveForm.ModalResult:=mrCancel;
+    Exit;
+  end;
+  if Assigned(InspectOptions) and (Screen.ActiveForm is TBookSendOptionsForm) then
+    try
+      InspectOptions(TBookSendOptionsForm(Screen.ActiveForm));
+    except
+      on E: Exception do
+      begin Failure:=E.Message; Screen.ActiveForm.ModalResult:=mrCancel; end;
+    end;
+end;
+
+procedure ExternalConverterFixture;
+var Source, Target, Text: string;
+begin
+  Source:=ParamStr(2); Target:=ParamStr(3);
+  Require(SameFileName(ExtractFileDir(Target),GetCurrentDir) and
+    SameFileName(ExtractFileDir(Source),TPath.Combine(GetCurrentDir,'source')),
+    'External converter received files outside its private working directory');
+  if ParamStr(4)='closed-pipes' then
+  begin
+    CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+    Sleep(15000);
+    Exit;
+  end;
+  if ParamStr(4)='missing' then Exit;
+  if ParamStr(4)='invalid' then
+  begin TFile.WriteAllText(Target,'Pretend FB2',TEncoding.UTF8); Exit; end;
+  if ParamStr(4)='failure' then
+  begin
+    TFile.WriteAllText(Target,'partial',TEncoding.UTF8);
+    Writeln(ErrOutput,'Fixture converter failed'); Flush(ErrOutput);
+    Halt(7);
+  end;
+  Text:=TFile.ReadAllText(Source,TEncoding.UTF8);
+  // Even a converter that writes to its input can only modify a staged copy.
+  TFile.WriteAllText(Source,'External process modified the copy',TEncoding.UTF8);
+  Text:=Text.Replace('&','&amp;').Replace('<','&lt;').Replace('>','&gt;');
+  TFile.WriteAllText(Target,
+    '<?xml version="1.0" encoding="utf-8"?>'+
+    '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'+
+    '<description><title-info><book-title>Converted</book-title><lang>ru</lang></title-info></description>'+
+    '<body><section><p>'+Text+'</p></section></body></FictionBook>',TEncoding.UTF8);
+end;
+
+procedure TestExternalBookConverters(const Collection: IBookCollection; CollectionID: Integer);
+var Root, Config, Revision, Source, Contents, SourceHash, ArchivePath, ArchiveHash, Published, Processed: string;
+  Profile: TExternalBookConverter; Profiles: TExternalBookConverters;
+  Book: TBookRecord; Options, Initial: TBookSendOptions; Results: TBookExportResults;
+  Required: TArray<string>; Probe: TExternalSaveProbe; Zip: TZipFile; Document: TReaderDocument;
+  Started: UInt64; Input: TFileStream; Keys: TBookIdList;
+
+  procedure CheckOutput(const Path: string);
+  begin
+    Document:=TReaderDocument.Create;
+    try
+      Document.Load(Path);
+      Require(Document.PlainText.Contains(Contents),'External converter lost source text');
+    finally Document.Free; end;
+  end;
+
+  procedure ExpectFailure(const TestCase, ErrorText: string);
+  var Failed: Boolean; Original: string;
+  begin
+    Original:=UpdateSHA256(Published); Failed:=False;
+    Profile.Arguments:='external-save-fixture-child {input} {output} '+TestCase;
+    try
+      RunExternalBookConversion(Profile,Input,'.txt','Original',TPath.Combine(Root,TestCase),Published,Source,True,nil);
+    except
+      on E: Exception do
+      begin Failed:=True; Require(E.Message.Contains(ErrorText),E.Message); end;
+    end;
+    Require(Failed and (UpdateSHA256(Published)=Original),'Failed converter replaced an existing result');
+  end;
+
+begin
+  Root:=TPath.Combine(Settings.TempPath,'external-export-'+TGUID.NewGuid.ToString);
+  ForceDirectories(Root);
+  Source:=TPath.Combine(Root,'Тест & книга.txt'); Contents:='Текст & иллюстрации для внешнего конвертера.';
+  TFile.WriteAllText(Source,Contents,TEncoding.UTF8); SourceHash:=UpdateSHA256(Source);
+  Profile.ID:=TGUID.NewGuid.ToString; Profile.Name:='Тестовый конвертер';
+  Profile.Executable:=ParamStr(0); Profile.InputExtensions:='TXT, .txt'; Profile.OutputExtension:='FB2';
+  Profile.Arguments:='external-save-fixture-child "{input}" "{output}" success';
+  NormalizeExternalBookConverter(Profile);
+  Require((Profile.InputExtensions='.txt') and (Profile.OutputExtension='.fb2'),'Extension normalization failed');
+  var Args:=ExternalBookArguments('--source="{input}" "{output}" "--item=spaces & literal"',
+    'C:\книга {output}.txt','G:\выход готов.fb2');
+  Require((Length(Args)=3) and (Args[0]='--source=C:\книга {output}.txt') and
+    (Args[1]='G:\выход готов.fb2') and (Args[2]='--item=spaces & literal'),'Argument expansion changed literal input');
+  Config:=Settings.DataPath+'ExternalConverters.json';
+  Profiles:=LoadExternalBookConverters(Config,Revision);
+  Require(Length(Profiles)=0,'External converter test requires a fresh configuration');
+  SaveExternalBookConverters(Config,Revision,[Profile]);
+  Profiles:=LoadExternalBookConverters(Config,Revision);
+  Require((Length(Profiles)=1) and (Profiles[0].ID=Profile.ID) and
+    (Profiles[0].Arguments=Profile.Arguments),'External converter profile did not round-trip');
+  try
+    SaveExternalBookConverters(Config,'',[]);
+    Require(False,'Concurrent configuration replacement was accepted');
+  except on E:EWriteError do begin end; end;
+
+  Book:=FileBook(Source); Book.Title:='Внешняя книга';
+  Initial:=Default(TBookSendOptions);
+  Initial.Folder:=TPath.Combine(Root,'out'); Initial.FileNameTemplate:='%t';
+  Initial.NameCollision:=bncKeepBoth; Initial.ImageQuality:='original';
+  Initial.ExternalConverter.ID:=Profile.ID;
+  Probe:=TExternalSaveProbe.Create; Probe.Messages:=TStringList.Create;
+  Probe.Timer:=TTimer.Create(nil); Probe.Timer.Enabled:=False; Probe.Timer.Interval:=35; Probe.Timer.OnTimer:=Probe.Tick;
+  Probe.SavedModal:=Application.OnModalBegin; Application.OnModalBegin:=Probe.ModalBegin;
+  try
+    Probe.InspectOptions:=
+      procedure(Dialog:TBookSendOptionsForm)
+      begin
+        Require(string(TComboBox(Dialog.FindComponent('SendFormat')).Text).Contains(Profile.Name),'External format not restored');
+        Require(TButton(Dialog.FindComponent('ConfigureExternalConverters')).Visible,'Converter settings button missing');
+        Require(not TButton(Dialog.FindComponent('EstimateSaveSize')).Visible,'External conversion exposes native estimate');
+        TButton(Dialog.FindComponent('SendBooks')).Click;
+      end;
+    Probe.Deadline:=GetTickCount64+25000; Probe.Timer.Enabled:=True;
+    Require(ChooseBookSendOptions(1,Root,emFB2,Options,False,[Book],@Initial),
+      'Save dialog did not return external profile. '+Probe.Failure);
+    Require(Options.ExternalConverter.ID=Profile.ID,'Save selected a different converter');
+    Probe.InspectOptions:=nil;
+    Results:=SaveFileBooks([Book],Options,Required);
+    Require(Probe.Failure='',Probe.Failure);
+    Require((Length(Results)=1) and (Results[0].State=besSucceeded),Probe.Messages.Text);
+    Published:=Results[0].OutputFile;
+    CheckOutput(Published);
+    Require(UpdateSHA256(Source)=SourceHash,'External conversion changed the local original');
+    Results:=SaveFileBooks([Book],Options,Required);
+    Require((Length(Results)=1) and (Results[0].State=besSucceeded) and (Results[0].OutputFile<>Published),
+      'External conversion did not honor keep-both');
+
+    ArchivePath:=Settings.AppPath+'external-export-fixture.zip';
+    Zip:=TZipFile.Create;
+    try Zip.Open(ArchivePath,zmWrite); Zip.Add(Source,'sample.txt');
+    finally Zip.Free; end;
+    ArchiveHash:=UpdateSHA256(ArchivePath);
+    Book:=Default(TBookRecord); Book.Title:='Из архива'; Book.FileName:='sample';
+    Book.FileExt:='.txt'; Book.Lang:='ru'; Book.Date:=Date; Book.Size:=TFile.GetSize(Source); Book.Folder:=ExtractFileName(ArchivePath); Book.LibID:='external-profile-archive';
+    SetLength(Keys,1); Keys[0].BookKey:=CreateBookKey(Collection.InsertBook(Book,False,False),CollectionID);
+    Require(Keys[0].BookKey.BookID>0,'Could not register archive fixture');
+    Probe.Deadline:=GetTickCount64+25000;
+    ExportToDevice(Options.Folder,Keys,emFB2,False,Processed,Results,nil,False,True,nil,'original',
+      False,False,False,nil,bncKeepBoth,False,False,False,@Profile);
+    Require((Length(Results)=1) and (Results[0].State=besSucceeded),Probe.Messages.Text);
+    CheckOutput(Results[0].OutputFile);
+    Require(UpdateSHA256(ArchivePath)=ArchiveHash,'External conversion changed the source archive');
+  finally
+    Application.OnModalBegin:=Probe.SavedModal;
+    Probe.Timer.Free; Probe.Messages.Free; Probe.Free;
+  end;
+
+  Input:=TFileStream.Create(Source,fmOpenRead or fmShareDenyWrite);
+  try
+    ExpectFailure('failure','Fixture converter failed');
+    ExpectFailure('missing','не создал');
+    ExpectFailure('invalid','повреждён');
+    Profile.Arguments:='external-save-fixture-child {input} {output} closed-pipes';
+    Started:=GetTickCount64;
+    try
+      RunExternalBookConversion(Profile,Input,'.txt','Original',TPath.Combine(Root,'canceled'),Published,Source,True,
+        function: Boolean begin Result:=GetTickCount64-Started>=1000; end);
+      Require(False,'External converter completed after cancellation');
+    except on E:EAbort do Require(GetTickCount64-Started<7000,'Cancellation waited for a child with closed pipes'); end;
+  finally Input.Free; end;
+  Writeln('PASS external CLI profiles, Save As, local and catalogue archive exports, failure, cancellation and original protection');
+end;
+
+procedure Run;
+var Collection: IBookCollection; ID: Integer;
+begin
+  Application.Initialize;
+  InitLocalization;
+  frmSplash:=TfrmSplash.Create(Application);
+  try
+    Application.CreateForm(TDMUser, DMUser);
+    DMUser.Init;
+    ID:=SystemDB.CreateCollection('External book converter',Settings.AppPath,
+      'external.hlc2',CT_EXTERNAL_LOCAL_FB,Settings.AppPath+'genres_fb2.glst');
+    Collection:=SystemDB.GetCollection(ID);
+    try
+      TestExternalBookConverters(Collection,ID);
+    finally Collection:=nil; end;
+  finally
+    FreeAndNil(DMUser);
+    FreeAndNil(frmSplash);
+  end;
+end;
+
+begin
+  SetTextCodePage(Output,65001);
+  SetTextCodePage(ErrOutput,65001);
+  try
+    RequireIsolatedRegression;
+    if ParamStr(1)='external-save-fixture-child' then ExternalConverterFixture else Run;
+  except
+    on E: Exception do
+    begin Writeln(ErrOutput,E.ClassName,': ',E.Message); ExitCode:=1; end;
+  end;
+end.

@@ -23,7 +23,7 @@ uses
   Dialogs,
   unit_Templater,
   unit_Interfaces,
-  unit_BookExportResults, unit_BookOutput;
+  unit_BookExportResults, unit_BookOutput, unit_ExternalBookConverters;
 
 type
   TExportToDeviceThread = class(TWorker)
@@ -83,6 +83,8 @@ type
     FCurrentBookIndex: Integer;
     FShowImageQualityChoice, FGrayscale, FStopOnDamage, FFillCatalogueMetadata: Boolean;
     FSourceFileTitle: string;
+    FProtectedSourceFile: string;
+    FExternalConverter: TExternalBookConverter;
     FImageQuality: string;
 
     FMaxTempPathLength: Integer;
@@ -139,6 +141,8 @@ type
     property StopOnDamage: Boolean read FStopOnDamage write FStopOnDamage;
     property FillCatalogueMetadata: Boolean read FFillCatalogueMetadata write FFillCatalogueMetadata;
     property SourceFileTitle: string read FSourceFileTitle write FSourceFileTitle;
+    property ProtectedSourceFile: string write FProtectedSourceFile;
+    property ExternalConverter: TExternalBookConverter write FExternalConverter;
     property ImageQuality: string read FImageQuality write FImageQuality;
     property FileNameTemplate: string read FFileNameTemplate write FFileNameTemplate;
     property FolderTemplate: string read FFolderTemplate write FFolderTemplate;
@@ -310,7 +314,7 @@ var
   FTargetFullFilePath: string;
   FTempFileName, PreparedSource, SourceExtension: string;
   NameExtension: string;
-  ProcessSourceImages: Boolean;
+  ProcessSourceImages, External: Boolean;
 begin
   Result := False;
   FFileOprecord := Default(TFileOprecord);
@@ -318,7 +322,8 @@ begin
   FLastWarnings := '';
   FPartialExportDeclined := False;
   FConvertBasic := False;
-  FNativeZipCopy:=False; FCurrentKeepSource:=FKeepSourceFormat;
+  External:=FExternalConverter.ID<>'';
+  FNativeZipCopy:=False; FCurrentKeepSource:=FKeepSourceFormat and not External;
   FExportMode:=FRequestedExportMode; FExplicitFormat:=FRequestedExplicitFormat;
   // A retained user card can refer to a book absent from a newer catalogue.
   // Its negative ID is not a catalogue row and must never be guessed/reused.
@@ -344,6 +349,7 @@ begin
     FFileOprecord.FileName:=R.Title;
     FFileOprecord.BookTitle:=R.Title;
     FFileOprecord.OriginalSourceFile:=R.GetBookFileName;
+    if External and (FProtectedSourceFile<>'') then FFileOprecord.OriginalSourceFile:=FProtectedSourceFile;
     if FFileOprecord.FileName='' then FFileOprecord.FileName:=R.FileName+R.FileExt;
     if (Length(FStandaloneBooks)=0) and Assigned(Expected) and Expected^.HasExpectedIdentity and
       not ReaderBookMatchesExpectedIdentity(Expected^.ExpectedLibID, Expected^.ExpectedPhysicalIdentity,
@@ -355,6 +361,33 @@ begin
       Exit;
     end;
     PreparedSource:=''; SourceExtension:=LowerCase(R.FileExt);
+    if External then
+    begin
+      FBookFormat:=R.GetBookFormat;
+      if FBookFormat in [bfFb2Archive,bfRawArchive] then
+      begin
+        FFileOprecord.Stream:=OpenArchivedBookSaveSource(R,SourceExtension,
+          function: Boolean begin Result:=Canceled or Terminated; end);
+        if IsReaderContainer('book'+SourceExtension) then FreeAndNil(FFileOprecord.Stream);
+      end;
+      if not Assigned(FFileOprecord.Stream) and
+        ((FBookFormat in [bfFb2Archive,bfRawArchive,bfFbd]) or IsReaderContainer(R.GetBookFileName)) then
+      begin
+        PreparedSource:=PrepareConversionSource(R,
+          procedure(Stage: string) begin SetComment(Stage); end,'',True,True,
+          function: Boolean begin Result:=Canceled or Terminated; end);
+        if PreparedSource='' then Abort;
+        SourceExtension:=LowerCase(ExtractFileExt(PreparedSource));
+      end
+      else if not Assigned(FFileOprecord.Stream) then
+      begin
+        PreparedSource:=R.GetBookFileName;
+        var Detected:=BookSaveFileExtension(PreparedSource,SourceExtension);
+        if (Detected<>'.txt') or (SourceExtension='') then SourceExtension:=Detected;
+      end;
+    end
+    else
+    begin
     if (R.GetBookFormat in [bfFb2Archive,bfRawArchive]) and
       (FKeepFB2EPUB or BookSaveKeepsSource(SourceExtension,FExportMode,FKeepSourceFormat,FKeepFB2EPUB)) then
       FFileOprecord.Stream:=OpenArchivedBookSaveSource(R,SourceExtension)
@@ -448,6 +481,14 @@ begin
         [R.Title, UpperCase(SourceExtension.TrimLeft(['.'])), FormatName]);
       Exit;
     end;
+    end;
+
+    if External then
+    begin
+      FFileOprecord.SourceExtension:=SourceExtension;
+      FFileOprecord.FileTitle:=R.Title;
+      if FFileOprecord.FileTitle='' then FFileOprecord.FileTitle:=R.FileName;
+    end;
 
     FTargetFolder := '';
     if not FExtractOnly Then
@@ -478,6 +519,7 @@ begin
     end;
 
     NameExtension:=R.FileExt;
+    if External then NameExtension:=FExternalConverter.OutputExtension;
     if FCurrentKeepSource and (SourceExtension<>'') then NameExtension:=SourceExtension;
     if FConvertBasic and (FExportMode in BOOK_SAVE_ADVANCED_MODES) then
       NameExtension:=BookSaveTargetExtension(SourceExtension,FExportMode,False,False);
@@ -499,7 +541,7 @@ begin
         if not FOverwriteExisting then
         begin
         var Ext := ExtractFileExt(FTargetFullFilePath);
-        if FConvertBasic and (FExportMode in BOOK_SAVE_ADVANCED_MODES) then Ext:=NameExtension;
+        if External or (FConvertBasic and (FExportMode in BOOK_SAVE_ADVANCED_MODES)) then Ext:=NameExtension;
         var BaseName := Copy(FTargetFullFilePath,1,Length(FTargetFullFilePath)-Length(Ext));
         var Counter := 1;
         repeat
@@ -518,7 +560,7 @@ begin
     // For MTP: write to temp, then shell-copy to device
     if FUseMTP then
     begin
-      if FConvertBasic or FCurrentKeepSource then
+      if External or FConvertBasic or FCurrentKeepSource then
       begin
         FFileOprecord.ConversionTempFolder := TPath.Combine(FTempPath,
           'homelibre-export-' + TGUID.NewGuid.ToString);
@@ -532,7 +574,7 @@ begin
     else
       FFileOprecord.TargetFile := FTargetFullFilePath;
 
-    if FConvertBasic or (FBookFormat in [bfFb2, bfFb2Archive, bfRawArchive, bfFbd]) then
+    if External or FConvertBasic or (FBookFormat in [bfFb2, bfFb2Archive, bfRawArchive, bfFbd]) then
     begin
       if not FileExists(FFileOprecord.SourceFile) then
       begin
@@ -557,7 +599,7 @@ begin
       if not Assigned(FFileOprecord.Stream) then
         raise Exception.Create('Не удалось извлечь исходную книгу. Проверьте, открывается ли архив и есть ли в нём нужный файл.');
 
-      if (PreparedSource='') and (FBookFormat in [bfFb2, bfFb2Archive]) and FOverwriteFB2Info and not FCurrentKeepSource then
+      if not External and (PreparedSource='') and (FBookFormat in [bfFb2, bfFb2Archive]) and FOverwriteFB2Info and not FCurrentKeepSource then
       begin
         // A loose FB2 is opened read-only. Rewrite an export copy, never the source.
         if not (FFileOprecord.Stream is TMemoryStream) then
@@ -737,6 +779,7 @@ begin
     (FFileOprecord.CreatedOutputFile <> '') then
     Exit(FFileOprecord.CreatedOutputFile);
   Result := FileName;
+  if FExternalConverter.ID<>'' then Exit;
   if FNativeZipCopy then Exit(FileName+ZIP_EXTENSION);
   if FConvertBasic then
   begin
@@ -969,7 +1012,10 @@ begin
       ExtractFileName(Folder).StartsWith('homelibre-export-') and
       DirectoryExists(Folder) and
       ((GetFileAttributes(PChar(Folder)) and FILE_ATTRIBUTE_REPARSE_POINT) = 0) then
-      TDirectory.Delete(Folder, True);
+    begin
+      if FExternalConverter.ID<>'' then RemoveExternalBookWorkspace(Folder)
+      else TDirectory.Delete(Folder, True);
+    end;
   except
     // A failed cleanup must not turn a successfully written book into an error.
   end;
@@ -1155,9 +1201,21 @@ begin
     end;
   end;
 
-  if FConvertBasic then
+  if FConvertBasic or (FExternalConverter.ID<>'') then
   begin
-    Result := ConvertBasicFile;
+    if FExternalConverter.ID<>'' then
+    begin
+      if FFileOprecord.ConversionTempFolder='' then
+        FFileOprecord.ConversionTempFolder:=TPath.Combine(FTempPath,'homelibre-export-'+TGUID.NewGuid.ToString);
+      SetProgressHint(pbstMarquee);
+      SetComment(Format('Книга %d/%d · %s…',[FCurrentBookIndex+1,Length(FBookIdList),FExternalConverter.Name]));
+      RunExternalBookConversion(FExternalConverter,FFileOprecord.Stream,FFileOprecord.SourceExtension,
+        FFileOprecord.FileTitle,TPath.Combine(FFileOprecord.ConversionTempFolder,'converter'),
+        FFileOprecord.TargetFile,FFileOprecord.OriginalSourceFile,FOverwriteExisting,
+        function: Boolean begin Result:=Canceled or Terminated; end);
+      Result:=True;
+    end
+    else Result:=ConvertBasicFile;
     if Result and FUseMTP then
     begin
       if Canceled or Terminated then Result := False
