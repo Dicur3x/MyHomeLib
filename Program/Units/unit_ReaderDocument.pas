@@ -2261,11 +2261,19 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
       Warnings.Add('Восстановлены имена изображений EPUB, записанные в UTF-8 без отметки в ZIP.');
   end;
   procedure ReadZip(const Path: string; out Bytes: TBytes; RecoveredImageName: Boolean = False);
-  var Index: Integer;
+  var Index: Integer; CacheKey: string;
   begin
     Check;
     if RecoveredImageName then Index:=EpubImageIndex(Path) else Index:=Zip.IndexOf(Path);
     if Index<0 then raise EReadError.CreateFmt('В %s не найден элемент «%s».',[UpperCase(E.Substring(1)),Path]);
+    CacheKey:='';
+    if RecoveredImageName and not Assigned(FImageArchiveLock) then
+    begin
+      // The sum of members in this EPUB already fits MAX_DOCUMENT_BYTES.
+      // Share the original bytes between placements and charge each image once.
+      CacheKey:=Zip.FileName[Index];
+      if Resources.TryGetValue(CacheKey,Bytes) then Exit;
+    end;
     if Zip.FileInfo[Index].UncompressedSize>MAX_DOCUMENT_BYTES then
       raise EReadError.CreateFmt('В %s элемент «%s» превышает предел чтения (%d МиБ).',
         [UpperCase(E.Substring(1)),Path,MAX_DOCUMENT_BYTES div (1024*1024)]);
@@ -2273,6 +2281,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
     if UnpackedBytes>UnpackedLimit then
       raise EReadError.CreateFmt('%s слишком велик для встроенной читалки.',[UpperCase(E.Substring(1))]);
     Zip.Read(Index,Bytes);
+    if CacheKey<>'' then Resources.Add(CacheKey,Bytes);
   end;
   function WordChild(const Parent: IXMLDOMNode; const Name: string): IXMLDOMNode;
   begin
