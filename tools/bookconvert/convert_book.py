@@ -912,7 +912,7 @@ def read_fb2(data, maximum, warnings):
     try:
         return xml(data, maximum), None
     except ConversionError as original:
-        if not isinstance(original.__cause__, ET.ParseError) or len(data)>16*1024*1024:
+        if not isinstance(original.__cause__, ET.ParseError) or len(data)>MAX_FILE:
             raise
         # These repairs address ASCII syntax in UTF-8 and single-byte encodings.
         if b'\x00' in data[:4] or data.startswith((b'\xff\xfe', b'\xfe\xff')):
@@ -920,6 +920,20 @@ def read_fb2(data, maximum, warnings):
         if b'\x00' in data:
             raise ConversionError('FB2 повреждён: внутри файла найдены нулевые байты.') from original
         candidate = repair_fb2_encoding(data)
+        if original.__cause__.code in {expat.errors.codes[expat.errors.XML_ERROR_INVALID_TOKEN],
+                                      expat.errors.codes[expat.errors.XML_ERROR_TAG_MISMATCH]}:
+            text_candidate = escape_fb2_text_punctuation(candidate)
+            if text_candidate is not candidate:
+                try:
+                    book = xml(text_candidate, maximum)
+                except ConversionError:
+                    pass
+                else:
+                    if book.tag == '{'+FB+'}FictionBook':
+                        warnings.add('Исправлена разметка FB2 в сохранённой копии. Исходный файл сохранён.')
+                        return book, text_candidate
+        if len(data)>16*1024*1024:
+            raise
         for _ in range(4):
             closed_tail = False
             parser = expat.ParserCreate(namespace_separator='}')
@@ -969,6 +983,36 @@ def read_fb2(data, maximum, warnings):
                 warnings.add('Исправлена разметка FB2 в сохранённой копии. Исходный файл сохранён.')
             return book, candidate
         raise original
+
+
+def escape_fb2_text_punctuation(data):
+    # Work in the declared encoding to distinguish literal Russian editorial
+    # brackets from actual XML elements. Keep comments, CDATA and processing instructions.
+    declaration = re.match(br'^\s*<\?xml\s+[^?]*?\bencoding\s*=\s*["\']([^"\']+)', data[:512])
+    encoding = 'utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else 'utf-8'
+    try:
+        if declaration:
+            encoding = declaration[1].decode('ascii')
+        value = data.decode(encoding)
+        closing = set(re.findall(r'</([А-Яа-яЁё]{1,48})[ \t\r\n]*>', value))
+        pattern = (r'<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?(?:[^\W\d]|:)[\w:.-]*(?=\s|\?>).*?\?>|'
+                   r'<([А-Яа-яЁё]{1,48})(?P<phrase>(?:[ \t]+[А-Яа-яЁё]{1,48}){0,8})>|'
+                   r'<(?=[ \t\r\n.0-9]|\?[ \t\r\n0-9&<]|[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9]{0,15}'
+                   r'(?:[<,+=?()]|\.(?=[ \t\r\n<])|[ \t][^<>\r\n]{0,1024}<))|'
+                   r'&(?![A-Za-z_:][A-Za-z0-9_.:-]*;|#[0-9]+;|#x[0-9A-Fa-f]+;)')
+
+        def escape(match):
+            token = match[0]
+            if match[1] and (match['phrase'] or match[1] not in closing):
+                return '&lt;' + token[1:]
+            return {'<': '&lt;', '&': '&amp;'}.get(token, token)
+
+        repaired = re.sub(pattern, escape, value, flags=re.DOTALL)
+        if repaired != value:
+            return repaired.encode(encoding)
+    except (LookupError, UnicodeError):
+        pass
+    return data
 
 
 def empty_epub_chapter(data):

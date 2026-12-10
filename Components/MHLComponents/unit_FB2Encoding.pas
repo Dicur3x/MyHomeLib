@@ -23,6 +23,7 @@ uses System.Math, System.RegularExpressions, System.Win.ComObj, Winapi.Windows;
 
 const
   MaxFB2RepairBytes = 16*1024*1024;
+  MaxFB2TextRepairSize = 64*1024*1024;
   XMLUnexpectedEnd = $C00CE553;
   XMLUnexpectedSpace = $C00CE513;
   XMLMismatchedTag = $C00CE56D;
@@ -187,12 +188,64 @@ begin
   Result := True;
 end;
 
+function EscapeFB2TextPunctuation(const XML: string): string;
+const Tokens = '<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?[\p{L}_:][\w:.-]*(?=\s|\?>).*?\?>|'+
+  '<([А-Яа-яЁё]{1,48})((?:[ \t]+[А-Яа-яЁё]{1,48}){0,8})>|'+
+  '<(?=[ \t\r\n.0-9]|\?[ \t\r\n0-9&<]|[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9]{0,15}'+
+  '(?:[<,+=?()]|\.(?=[ \t\r\n<])|[ \t][^<>\r\n]{0,1024}<))|'+
+  '&(?![A-Za-z_:][A-Za-z0-9_.:-]*;|#[0-9]+;|#x[0-9A-Fa-f]+;)';
+var Output: TStringBuilder; Start: Integer; Match: TMatch; Token, Replacement, Name: string;
+begin
+  Result:=XML;
+  Start:=1;
+  Output:=nil;
+  try
+    Match:=TRegEx.Match(XML,Tokens,[roSingleLine]);
+    while Match.Success do
+    begin
+      Token:=Match.Value;
+      Replacement:='';
+      if Token='<' then Replacement:='&lt;'
+      else if Token='&' then Replacement:='&amp;'
+      else if Match.Groups.Count>1 then
+      begin
+        Name:=Match.Groups[1].Value;
+        if (Name<>'') and ((Match.Groups[2].Value<>'') or (Pos('</'+Name,XML)=0)) then
+          Replacement:='&lt;'+Copy(Token,2,MaxInt);
+      end;
+      if Replacement<>'' then
+      begin
+        if not Assigned(Output) then Output:=TStringBuilder.Create;
+        Output.Append(Copy(XML,Start,Match.Index-Start)).Append(Replacement);
+        Start:=Match.Index+Match.Length;
+      end;
+      Match:=Match.NextMatch;
+    end;
+    if Assigned(Output) then Result:=Output.Append(Copy(XML,Start,MaxInt)).ToString;
+  finally Output.Free; end;
+end;
+
 function TryRepairFB2Markup(const Document: IXMLDOMDocument3; var XML: string;
   out ClosedTail: Boolean): Boolean;
 begin
   ClosedTail := False;
   Result := False;
-  if (Length(XML)>MaxFB2RepairBytes) or (Pos(#0,XML)>0) then Exit;
+  if (Length(XML)>MaxFB2TextRepairSize) or (Pos(#0,XML)>0) then Exit;
+  if Cardinal(Document.parseError.errorCode)<>XMLUnexpectedEnd then
+  begin
+    var Candidate:=EscapeFB2TextPunctuation(XML);
+    if Candidate<>XML then
+    begin
+      if Document.loadXML(Candidate) and (Document.documentElement.baseName='FictionBook') and
+        (Document.documentElement.namespaceURI=FB2Namespace) then
+      begin
+        XML:=Candidate;
+        Exit(True);
+      end;
+      Document.loadXML(XML);
+    end;
+  end;
+  if Length(XML)>MaxFB2RepairBytes then Exit;
   for var Attempt := 1 to 4 do
   begin
     if Cardinal(Document.parseError.errorCode)=XMLUnexpectedEnd then
@@ -266,7 +319,7 @@ var
 begin
   Result := nil;
   Failure := '';
-  if (Source.Size=0) or (Source.Size>MaxFB2RepairBytes) then Exit;
+  if (Source.Size=0) or (Source.Size>MaxFB2TextRepairSize) then Exit;
   Source.Position := 0;
   SetLength(Bytes,Source.Size);
   Source.ReadBuffer(Bytes,Length(Bytes));

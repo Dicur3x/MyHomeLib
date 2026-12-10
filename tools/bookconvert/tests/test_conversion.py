@@ -2709,6 +2709,20 @@ class ConversionTests(unittest.TestCase):
         with self.assertRaises(c.UnreadableImage):
             c.check_embedded_raster(PNG[:33] + broken_standard + PNG[33:], set())
 
+    def test_fb2_repairs_text_punctuation_without_rewriting_valid_elements(self):
+        text = 'p < 0,1. x<y+1 SN&Y. <Собрание сочинений>. До<полнение>.'
+        original = ('<?xml version="1.0" encoding="windows-1251"?>'
+                    '<FictionBook xmlns="'+c.FB+'"><body><section>'
+                    '<!-- <x<1 & literal --><p>'+text+' <имя>Внутри</имя>'
+                    '<![CDATA[<3 & literal]]></p></section></body></FictionBook>').encode('cp1251')
+        warnings = set()
+        book, output = c.read_fb2(original, c.MAX_FILE, warnings)
+        self.assertIn(text, ''.join(book.itertext()))
+        self.assertIn('<!-- <x<1 & literal -->'.encode('cp1251'), output)
+        self.assertIn('<имя>Внутри</имя>'.encode('cp1251'), output)
+        self.assertIn(b'<![CDATA[<3 & literal]]>', output)
+        self.assertTrue(any(note.startswith('Исправлена разметка FB2') for note in warnings))
+
     def test_fb2_repairs_only_terminal_base64_padding(self):
         complete = base64.b64encode(PNG).decode('ascii')
         self.assertTrue(complete.endswith('='))
