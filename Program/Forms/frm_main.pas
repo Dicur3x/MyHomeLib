@@ -1442,6 +1442,7 @@ uses
   frm_book_info,
   frm_bases,
   frm_add_nonfb2,
+  frm_BookImport,
   frm_about,
   unit_MHLHelpers,
   unit_MHLGenerics,
@@ -6571,16 +6572,19 @@ begin
   FUpdateLibraryButton.SetBounds(tbtnWizard.BoundsRect.Right+1,tbtnWizard.Top,
     FUpdateLibraryButton.Width,FUpdateLibraryButton.Height);
 
-  Section:=AddMenuSection(N39,'Специальный импорт',miPdfdjvu.MenuIndex);
+  Section:=AddMenuSection(N39,'Специальный импорт',miFb2Import.MenuIndex);
   Section.Name:='miSpecialImport';
+  MoveMenuItem(miFb2Import,Section);
   MoveMenuItem(miPdfdjvu,Section);
   MoveMenuItem(miFBDImport,Section);
   MoveMenuItem(miExplorerImportShortcut,Section);
-  miPdfdjvu.Caption:='Из папки: книги других форматов…';
+  acImportSelectedBook.Caption:='Добавить книги…';
+  miFb2Import.Caption:='Упаковать FB2 из папки коллекции…';
+  miPdfdjvu.Caption:='Подготовить книги с описаниями FBD…';
   miFBDImport.Caption:='Из папки: архивы с описаниями FBD…';
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miLiveFolders';
   FilterMenu.Caption:='Живые папки…'; FilterMenu.OnClick:=ShowLiveFolders;
-  N39.Insert(miFb2Import.MenuIndex+1,FilterMenu);
+  N39.Insert(miImportSelectedBook.MenuIndex+1,FilterMenu);
   N6.Caption:='Обслуживание каталога';
   FilterMenu:=TMenuItem.Create(Self); FilterMenu.Name:='miMissingBookRecords';
   FilterMenu.Caption:='Найти записи без файлов…'; FilterMenu.OnClick:=ReviewMissingBooksExecute;
@@ -12382,75 +12386,40 @@ begin
 end;
 
 procedure TfrmMain.SelectFilesForCollectionImport(CollectionID: Integer);
-var Dialog: TOpenDialog;
 begin
   if not Assigned(FCollection) or (FCollection.CollectionID <> CollectionID) then Exit;
-  if IsPackedCollectionCatalog(FCollection.GetProperty(PROP_DATAFILE)) then
-  begin
-    MHLShowInfo('Добавление отдельных файлов доступно для обычных локальных коллекций.');
-    Exit;
-  end;
-
-  Dialog := TOpenDialog.Create(Self);
-  try
-    Dialog.Title := 'Выберите файлы для добавления в коллекцию';
-    Dialog.Filter := 'Книги и документы|*.fb2;*.fb2.zip;*.epub;*.pdf;*.djvu;*.doc;*.docx;*.txt;*.htm;*.html;*.xhtml;*.zip;*.7z|Все файлы|*.*';
-    Dialog.Options := [ofFileMustExist,ofPathMustExist,ofNoChangeDir,ofEnableSizing,ofAllowMultiSelect];
-    if not Dialog.Execute(Handle) then Exit;
-    ImportBooksFromFiles(Dialog.Files.ToStringArray, CollectionID);
-  finally
-    Dialog.Free;
-  end;
+  ImportBooksFromFiles(nil,CollectionID);
 end;
 
 procedure TfrmMain.ImportBooksFromFiles(const FileNames: TArray<string>; CollectionID: Integer);
-var Committed, KeepSource: Boolean;
-  Dialog: TForm;
-  KeepFile: TCheckBox;
-  Prompt, DisplayName: string;
-  ExtraHeight: Integer;
+var
+  Committed, KeepSource: Boolean;
+  Dialog: TfrmBookImport;
+  SelectedFiles: TArray<string>;
 begin
   if CompressionBlocksCatalogChange then Exit;
-  if Length(FileNames)=0 then Exit;
-  DisplayName := FSystemData.GetCollectionInfo(CollectionID).DisplayName;
-  if Length(FileNames)=1 then
-    Prompt := Format('Добавить файл «%s» в коллекцию «%s»?',
-      [ExtractFileName(FileNames[0]), DisplayName])
-  else
-    Prompt := Format('Добавить выбранные файлы (%d) в коллекцию «%s»?',
-      [Length(FileNames), DisplayName]);
-  Dialog := CreateMessageDialog(Prompt, mtConfirmation, [mbYes, mbNo]);
+  if not Assigned(FCollection) or (FCollection.CollectionID<>CollectionID) then Exit;
+  if not isLocalCollection(FCollection.CollectionCode) or
+    IsPackedCollectionCatalog(FCollection.GetProperty(PROP_DATAFILE)) then
+  begin
+    MHLShowInfo('Добавление файлов и папок доступно для обычных локальных коллекций.');
+    Exit;
+  end;
+  Dialog := TfrmBookImport.CreateForCollection(Self,
+    FSystemData.GetCollectionInfo(CollectionID),FileNames);
   try
-    Dialog.Caption := 'Добавление книг';
-    Dialog.Position := poMainFormCenter;
-    ExtraHeight := MulDiv(34, Dialog.CurrentPPI, 96);
-    Dialog.ClientWidth := Max(Dialog.ClientWidth, MulDiv(360, Dialog.CurrentPPI, 96));
-    Dialog.ClientHeight := Dialog.ClientHeight+ExtraHeight;
-    KeepFile := TCheckBox.Create(Dialog);
-    KeepFile.Name := 'ImportKeepSource';
-    KeepFile.Parent := Dialog;
-    for var Control in Dialog do
-      if Control is TButton then
-      begin
-        KeepFile.Top := TButton(Control).Top;
-        TButton(Control).Top := TButton(Control).Top+ExtraHeight;
-      end;
-    KeepFile.SetBounds(MulDiv(16, Dialog.CurrentPPI, 96), KeepFile.Top,
-      Dialog.ClientWidth-MulDiv(32, Dialog.CurrentPPI, 96), ExtraHeight);
-    KeepFile.Caption := 'Оставить файлы на месте';
-    KeepFile.Hint := 'В каталоге сохранятся ссылки на исходные файлы.';
-    KeepFile.ShowHint := True;
-    ApplyMHLControlTheme(Dialog);
-    if Dialog.ShowModal<>mrYes then Exit;
-    KeepSource := KeepFile.Checked;
+    if Dialog.ShowModal<>mrOk then Exit;
+    SelectedFiles := Dialog.SelectedFiles;
+    KeepSource := Dialog.KeepSource;
   finally
     Dialog.Free;
   end;
+  if Length(SelectedFiles)=0 then Exit;
 
   FFormBusy := True;
   try
     UpdatePositions;
-    unit_Import.ImportSelectedBooks(CollectionID, FileNames, Committed, KeepSource);
+    unit_Import.ImportSelectedBooks(CollectionID, SelectedFiles, Committed, KeepSource);
   finally
     FFormBusy := False;
   end;

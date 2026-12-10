@@ -5,7 +5,7 @@ interface
 
 uses
   System.Classes, System.SysUtils, System.Generics.Collections, SQLiteWrap, unit_Globals,
-  unit_LiveFolderScan, unit_ImportFB2Thread;
+  unit_LiveFolderScan, unit_ImportFB2Thread, unit_BookImportScan;
 
 type
   TLiveFolderWatch = record

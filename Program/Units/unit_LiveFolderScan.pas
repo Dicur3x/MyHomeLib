@@ -25,7 +25,8 @@ type
 
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
   const Canceled: TFunc<Boolean> = nil; const MetadataName: string = '';
-  const SupportsDirectory: TFunc<string,Boolean> = nil): TLiveFolderSnapshot;
+  const SupportsDirectory: TFunc<string,Boolean> = nil;
+  const VisitFile: TProc<string,Int64> = nil): TLiveFolderSnapshot;
 function LiveFolderRootIdentity(const Root: string): string;
 function HoldLiveFolderFile(const Expected: TLiveFolderFile): THandle;
 function PlanLiveFolderChanges(const Previous, Current: TLiveFolderSnapshot;
@@ -129,7 +130,8 @@ end;
 
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
   const Canceled: TFunc<Boolean>; const MetadataName: string;
-  const SupportsDirectory: TFunc<string,Boolean>): TLiveFolderSnapshot;
+  const SupportsDirectory: TFunc<string,Boolean>;
+  const VisitFile: TProc<string,Int64>): TLiveFolderSnapshot;
 var
   Paths: TStack<string>;
   Items: TList<TLiveFolderFile>;
@@ -141,7 +143,7 @@ var
   Status: DWORD;
 begin
   Result := Default(TLiveFolderSnapshot);
-  if not Assigned(SupportsFile) then
+  if not Assigned(SupportsFile) and not Assigned(VisitFile) then
     raise EArgumentException.Create('Нужна проверка поддерживаемых типов книг.');
   RootPath := TPath.GetFullPath(Root);
   Folder := RootPath;
@@ -181,6 +183,8 @@ begin
             begin
               if not Assigned(SupportsDirectory) or SupportsDirectory(Path) then Paths.Push(Path);
             end
+            else if Assigned(VisitFile) then
+              VisitFile(Path, (Int64(Search.nFileSizeHigh) shl 32) or Search.nFileSizeLow)
             else if SupportsFile(Path) then
             begin
               if not MetadataChecked then

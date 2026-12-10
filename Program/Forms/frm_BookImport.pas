@@ -1,0 +1,375 @@
+unit frm_BookImport;
+
+interface
+
+uses System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls,
+  unit_Globals, unit_BookImportScan;
+
+type
+  TfrmBookImport = class(TForm)
+  private
+    FCollection: TCollectionInfo;
+    FSources: TListBox;
+    FPreview: TListView;
+    FAddFiles, FAddFolders, FRemove, FScanButton, FImportButton, FProblemButton: TButton;
+    FFilter: TComboBox;
+    FExtensions: TEdit;
+    FRecursive, FSkipDuplicates, FKeepSource: TCheckBox;
+    FStatus: TLabel;
+    FTimer: TTimer;
+    FScan: TBookImportScan;
+    FFiles: TArray<TBookImportFile>;
+    FWarnings: TStringList;
+    FDuplicateCount: Integer;
+    FCanceled, FScanned: Boolean;
+    procedure ChooseSources(Sender: TObject);
+    procedure RemoveSource(Sender: TObject);
+    procedure OptionsChanged(Sender: TObject);
+    procedure RefreshControls(Sender: TObject);
+    procedure ShowProblems(Sender: TObject);
+    procedure StartOrCancel(Sender: TObject);
+    procedure Poll(Sender: TObject);
+    procedure PreviewData(Sender: TObject; Item: TListItem);
+    function GetKeepSource: Boolean;
+  public
+    constructor CreateForCollection(Owner: TComponent; const Collection: TCollectionInfo;
+      const Sources: TArray<string>);
+    destructor Destroy; override;
+    function CloseQuery: Boolean; override;
+    function SelectedFiles: TArray<string>;
+    property KeepSource: Boolean read GetKeepSource;
+  end;
+
+implementation
+
+uses System.SysUtils, System.Generics.Collections, Vcl.Controls, Vcl.Dialogs,
+  unit_MHLTheme, unit_Errors;
+
+constructor TfrmBookImport.CreateForCollection(Owner: TComponent;
+  const Collection: TCollectionInfo; const Sources: TArray<string>);
+var
+  Options, Actions: TPanel;
+  LabelControl: TLabel;
+  Column: TListColumn;
+  CloseButton: TButton;
+
+  function AddButton(Parent: TWinControl; const Title: string; X, Y, Width: Integer;
+    Handler: TNotifyEvent): TButton;
+  begin
+    Result := TButton.Create(Self);
+    Result.Parent := Parent;
+    Result.Caption := Title;
+    Result.SetBounds(X,Y,Width,29);
+    Result.OnClick := Handler;
+  end;
+
+  function AddCheck(Parent: TWinControl; const Title: string; X, Y, Width: Integer;
+    Checked: Boolean; Handler: TNotifyEvent): TCheckBox;
+  begin
+    Result := TCheckBox.Create(Self);
+    Result.Parent := Parent;
+    Result.Caption := Title;
+    Result.SetBounds(X,Y,Width,24);
+    Result.Checked := Checked;
+    Result.OnClick := Handler;
+  end;
+
+begin
+  inherited CreateNew(Owner);
+  FCollection := Collection;
+  FWarnings := TStringList.Create;
+  Caption := 'Добавить книги — '+Collection.DisplayName;
+  Position := poMainFormCenter;
+  Font.Name := 'Segoe UI';
+  Font.Size := 9;
+  ClientWidth := 760;
+  ClientHeight := 520;
+  Constraints.MinWidth := 650;
+  Constraints.MinHeight := 410;
+  Padding.SetBounds(12,10,12,10);
+
+  Options := TPanel.Create(Self);
+  Options.Parent := Self;
+  Options.Align := alTop;
+  Options.BevelOuter := bvNone;
+  Options.Height := 196;
+  LabelControl := TLabel.Create(Self);
+  LabelControl.Parent := Options;
+  LabelControl.Caption := 'Файлы и папки для добавления';
+  LabelControl.SetBounds(0,0,350,18);
+  FAddFiles := AddButton(Options,'Добавить файлы…',0,24,142,ChooseSources);
+  FAddFolders := AddButton(Options,'Добавить папки…',150,24,142,ChooseSources);
+  FRemove := AddButton(Options,'Убрать из списка',300,24,140,RemoveSource);
+  FRecursive := AddCheck(Options,'Включая подпапки',462,27,163,True,OptionsChanged);
+  FSources := TListBox.Create(Self);
+  FSources.Name := 'ImportSources';
+  FSources.Parent := Options;
+  FSources.SetBounds(0,61,Options.ClientWidth,60);
+  FSources.Anchors := [akLeft,akTop,akRight];
+  FSources.OnClick := RefreshControls;
+  for var Source in Sources do
+    if FSources.Items.IndexOf(Source)<0 then FSources.Items.Add(Source);
+
+  FFilter := TComboBox.Create(Self);
+  FFilter.Parent := Options;
+  FFilter.Style := csDropDownList;
+  FFilter.SetBounds(0,130,220,25);
+  FFilter.Items.AddStrings(['Все поддерживаемые форматы','Только указанные форматы','Кроме указанных форматов']);
+  FFilter.ItemIndex := Ord(iffAll);
+  FFilter.OnChange := OptionsChanged;
+  FExtensions := TEdit.Create(Self);
+  FExtensions.Parent := Options;
+  FExtensions.SetBounds(230,130,Options.ClientWidth-230,25);
+  FExtensions.Anchors := [akLeft,akTop,akRight];
+  FExtensions.TextHint := 'Например, epub, fb2.zip, pdf';
+  FExtensions.OnChange := OptionsChanged;
+  FScanButton := AddButton(Options,'Сканировать',0,159,142,StartOrCancel);
+  FScanButton.Name := 'ScanImport';
+  FScanButton.Default := True;
+  FSkipDuplicates := AddCheck(Options,'Пропускать дубли',151,161,154,True,RefreshControls);
+
+  Actions := TPanel.Create(Self);
+  Actions.Parent := Self;
+  Actions.Align := alBottom;
+  Actions.BevelOuter := bvNone;
+  Actions.Height := 90;
+  FStatus := TLabel.Create(Self);
+  FStatus.Parent := Actions;
+  FStatus.AutoSize := False;
+  FStatus.WordWrap := True;
+  FStatus.SetBounds(0,7,Actions.ClientWidth,33);
+  FStatus.Anchors := [akLeft,akTop,akRight];
+  FKeepSource := AddCheck(Actions,'Оставить файлы на месте',0,42,220,False,nil);
+  FKeepSource.Name := 'ImportKeepSource';
+  FKeepSource.ShowHint := True;
+  FKeepSource.Hint := 'Если снять галочку, HomeLibre скопирует файлы в папку коллекции.';
+  FProblemButton := AddButton(Actions,'Пропущенные файлы…',0,65,182,ShowProblems);
+  FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,52,148,nil);
+  FImportButton.Name := 'ApplyImport';
+  FImportButton.ModalResult := mrOk;
+  FImportButton.Anchors := [akTop,akRight];
+  CloseButton := AddButton(Actions,'Закрыть',Actions.ClientWidth-94,52,94,nil);
+  CloseButton.ModalResult := mrCancel;
+  CloseButton.Cancel := True;
+  CloseButton.Anchors := [akTop,akRight];
+
+  FPreview := TListView.Create(Self);
+  FPreview.Parent := Self;
+  FPreview.Align := alClient;
+  FPreview.ViewStyle := vsReport;
+  FPreview.ReadOnly := True;
+  FPreview.RowSelect := True;
+  FPreview.OwnerData := True;
+  FPreview.OnData := PreviewData;
+  Column := FPreview.Columns.Add;
+  Column.Caption := 'Файл';
+  Column.Width := 270;
+  Column := FPreview.Columns.Add;
+  Column.Caption := 'Результат';
+  Column.Width := 155;
+  Column := FPreview.Columns.Add;
+  Column.Caption := 'Папка';
+  Column.Width := 285;
+
+  FTimer := TTimer.Create(Self);
+  FTimer.Enabled := False;
+  FTimer.Interval := 125;
+  FTimer.OnTimer := Poll;
+  OptionsChanged(nil);
+  ActiveControl := FAddFiles;
+  ApplyMHLControlTheme(Self);
+end;
+
+destructor TfrmBookImport.Destroy;
+begin
+  if Assigned(FTimer) then FTimer.Enabled := False;
+  if Assigned(FScan) then
+  begin
+    FScan.Terminate;
+    FScan.Free;
+  end;
+  FWarnings.Free;
+  inherited;
+end;
+
+function TfrmBookImport.CloseQuery: Boolean;
+begin
+  Result := inherited CloseQuery;
+  if Result and Assigned(FScan) then
+  begin
+    if not FCanceled then StartOrCancel(FScanButton);
+    Result := False;
+  end;
+end;
+
+procedure TfrmBookImport.ChooseSources(Sender: TObject);
+var Dialog: TFileOpenDialog;
+begin
+  Dialog := TFileOpenDialog.Create(Self);
+  try
+    Dialog.Options := [fdoAllowMultiSelect,fdoPathMustExist,fdoForceFileSystem,fdoNoChangeDir];
+    if Sender=FAddFolders then
+    begin
+      Dialog.Title := 'Выберите папки с книгами';
+      Dialog.Options := Dialog.Options+[fdoPickFolders];
+    end
+    else
+    begin
+      Dialog.Title := 'Выберите файлы книг';
+      Dialog.Options := Dialog.Options+[fdoFileMustExist];
+    end;
+    if not Dialog.Execute(Handle) then Exit;
+    if (Sender=FAddFolders) and (FSources.Count=0) then FKeepSource.Checked := True;
+    for var Path in Dialog.Files do
+      if FSources.Items.IndexOf(Path)<0 then FSources.Items.Add(Path);
+    OptionsChanged(Sender);
+  finally
+    Dialog.Free;
+  end;
+end;
+
+procedure TfrmBookImport.RemoveSource(Sender: TObject);
+begin
+  if FSources.ItemIndex<0 then Exit;
+  FSources.Items.Delete(FSources.ItemIndex);
+  OptionsChanged(Sender);
+end;
+
+procedure TfrmBookImport.OptionsChanged(Sender: TObject);
+begin
+  FScanned := False;
+  FPreview.Items.Count := 0;
+  FWarnings.Clear;
+  FFiles := nil;
+  FStatus.Caption := 'Выберите файлы или папки и нажмите «Сканировать».';
+  RefreshControls(Sender);
+end;
+
+procedure TfrmBookImport.RefreshControls(Sender: TObject);
+begin
+  var Scanning := Assigned(FScan);
+  FAddFiles.Enabled := not Scanning;
+  FAddFolders.Enabled := not Scanning;
+  FRemove.Enabled := not Scanning and (FSources.ItemIndex>=0);
+  FRecursive.Enabled := not Scanning;
+  FFilter.Enabled := not Scanning;
+  FExtensions.Enabled := not Scanning and (FFilter.ItemIndex<>Ord(iffAll));
+  FProblemButton.Visible := not Scanning and (FWarnings.Count>0);
+  FScanButton.Enabled := (FSources.Count>0) and not FCanceled;
+  FImportButton.Enabled := False;
+  if not FScanned then Exit;
+  var AddCount := Length(FFiles);
+  if FSkipDuplicates.Checked then Dec(AddCount,FDuplicateCount);
+  FImportButton.Enabled := AddCount>0;
+  FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d.',
+    [Length(FFiles),FDuplicateCount,AddCount]);
+  FStatus.Caption := FStatus.Caption+' Архив может содержать несколько книг.';
+  FPreview.Invalidate;
+end;
+
+procedure TfrmBookImport.ShowProblems(Sender: TObject);
+begin
+  MHLShowInfo('Не удалось просканировать эти папки или принять эти файлы. '+
+    'Показано до 30 путей.'+sLineBreak+sLineBreak+FWarnings.Text);
+end;
+
+procedure TfrmBookImport.StartOrCancel(Sender: TObject);
+var Options: TBookImportOptions;
+begin
+  if Assigned(FScan) then
+  begin
+    FScan.Terminate;
+    FCanceled := True;
+    FStatus.Caption := 'Останавливаем сканирование…';
+    RefreshControls(Sender);
+    Exit;
+  end;
+  Options.Sources := FSources.Items.ToStringArray;
+  Options.Recursive := FRecursive.Checked;
+  Options.Filter := TImportFormatFilter(FFilter.ItemIndex);
+  try
+    if Options.Filter<>iffAll then Options.Extensions := ParseImportExtensions(FExtensions.Text);
+  except
+    on E: EArgumentException do
+    begin
+      FStatus.Caption := E.Message;
+      FExtensions.SetFocus;
+      Exit;
+    end;
+  end;
+  OptionsChanged(Sender);
+  FScan := TBookImportScan.Create(FCollection,Options);
+  FScan.Start;
+  FScanButton.Caption := 'Остановить';
+  FStatus.Caption := 'Ищем файлы…';
+  FTimer.Enabled := True;
+  RefreshControls(Sender);
+end;
+
+procedure TfrmBookImport.Poll(Sender: TObject);
+begin
+  if not FScan.Finished then
+  begin
+    if not FCanceled then
+      if FScan.Checking then
+        FStatus.Caption := Format('Проверяем дубли. Проверено файлов: %d из %d.',
+          [FScan.Compared,FScan.Found])
+      else
+        FStatus.Caption := Format('Ищем файлы… Найдено: %d.',[FScan.Found]);
+    Exit;
+  end;
+  FTimer.Enabled := False;
+  FScanned := not FCanceled and (FScan.ErrorMessage='');
+  if FScanned then
+  begin
+    FFiles := FScan.Files;
+    FDuplicateCount := FScan.Duplicates;
+    FWarnings.Assign(FScan.Warnings);
+    FPreview.Items.Count := Length(FFiles);
+  end
+  else if FCanceled then
+    FStatus.Caption := 'Сканирование остановлено.'
+  else
+    FStatus.Caption := 'Не удалось завершить сканирование. '+FScan.ErrorMessage;
+  FreeAndNil(FScan);
+  FCanceled := False;
+  FScanButton.Caption := 'Сканировать';
+  RefreshControls(Sender);
+end;
+
+procedure TfrmBookImport.PreviewData(Sender: TObject; Item: TListItem);
+begin
+  if (Item.Index<0) or (Item.Index>=Length(FFiles)) then Exit;
+  var FileInfo := FFiles[Item.Index];
+  Item.Caption := ExtractFileName(FileInfo.Path);
+  Item.SubItems.Clear;
+  if FileInfo.Duplicate and FSkipDuplicates.Checked then
+    Item.SubItems.Add('Дубль · пропустить')
+  else if FileInfo.Duplicate then
+    Item.SubItems.Add('Дубль · добавить')
+  else
+    Item.SubItems.Add('Добавить');
+  Item.SubItems.Add(ExtractFileDir(FileInfo.Path));
+end;
+
+function TfrmBookImport.SelectedFiles: TArray<string>;
+begin
+  if not FScanned then Exit(nil);
+  var Count := Length(FFiles);
+  if FSkipDuplicates.Checked then Dec(Count,FDuplicateCount);
+  SetLength(Result,Count);
+  Count := 0;
+  for var Item in FFiles do
+    if not FSkipDuplicates.Checked or not Item.Duplicate then
+    begin
+      Result[Count] := Item.Path;
+      Inc(Count);
+    end;
+end;
+
+function TfrmBookImport.GetKeepSource: Boolean;
+begin
+  Result := FKeepSource.Checked;
+end;
+
+end.

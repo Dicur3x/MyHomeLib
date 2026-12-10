@@ -211,6 +211,8 @@
         <DCCReference Include="Units\unit_Consts.pas"/>
         <DCCReference Include="ImportImpl\unit_WorkerThread.pas"/>
         <DCCReference Include="ImportImpl\unit_Import.pas"/>
+        <DCCReference Include="ImportImpl\unit_BookImportScan.pas"/>
+        <DCCReference Include="Forms\frm_BookImport.pas"/>
         <DCCReference Include="ImportImpl\frm_BaseProgressForm.pas">
             <Form>ProgressFormBase</Form>
         </DCCReference>

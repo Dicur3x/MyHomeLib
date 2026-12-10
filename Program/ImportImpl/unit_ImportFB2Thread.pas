@@ -71,8 +71,6 @@ type
       const KeepSource: Boolean = False);
   end;
 
-function IsLocalImportFormat(const Extension: string): Boolean;
-
 implementation
 
 uses
@@ -89,7 +87,8 @@ uses
   dm_user,
   unit_Templater,
   unit_ReaderFormats, unit_ReaderOffice, unit_ReaderCache, unit_CollectionPacking,
-  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap;
+  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap,
+  unit_BookImportScan;
 
 resourcestring
   rstrStructureError         = 'Ошибка структуры FB2 «%s»: %s';
@@ -711,14 +710,6 @@ begin
   FKeepSource := KeepSource;
 end;
 
-function IsLocalImportFormat(const Extension: string): Boolean;
-begin
-  Result := IsBuiltinReaderFormat(Extension) or IsOfficeReaderFormat(Extension) or
-    (Extension='.mobi') or (Extension='.azw') or (Extension='.azw3') or
-    (Extension='.prc') or (Extension='.mp3') or (Extension='.ogg') or
-    (Extension='.wav') or (Extension='.m4b') or IsReaderArchive('book'+Extension);
-end;
-
 function ImportBookOpf(const Source: string): string;
 var Folder, BaseName, Candidate: string; Entry: TSearchRec; Status: Integer;
   function BookBaseName(const Name: string): string;
@@ -884,7 +875,6 @@ end;
 
 function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
 const
-  LocalFolder = 'HomeLibre-local-books\';
   MaxMetadataMember = 256*1024*1024;
 var
   Extension, Detected, Folder, Path, RelativePath, Name, LocalID, Member, MemberExt, ID: string;
@@ -926,15 +916,15 @@ begin
   else
   begin
     Name := Copy(LocalID,Length(LOCAL_BOOK_ID_PREFIX)+1,MaxInt);
-    BookFolder := LocalFolder;
+    BookFolder := ImportedBookFolder;
     StoredExtension := Extension;
-    Folder := TPath.Combine(FCollectionRoot,LocalFolder);
+    Folder := TPath.Combine(FCollectionRoot,ImportedBookFolder);
     if not DirectoryExists(Folder) and not CreateDir(ExcludeTrailingPathDelimiter(Folder)) then
       RaiseLastOSError;
     Attr := GetFileAttributes(PChar(ExcludeTrailingPathDelimiter(Folder)));
     if (Attr=INVALID_FILE_ATTRIBUTES) or ((Attr and FILE_ATTRIBUTE_REPARSE_POINT)<>0) then
       raise EInOutError.Create('Папка для своих книг недоступна или является ссылкой.');
-    RelativePath := LocalFolder+Name+Extension;
+    RelativePath := ImportedBookFolder+Name+Extension;
     Path := TPath.Combine(FCollectionRoot,RelativePath);
     SetComment('Копируем книгу в папку коллекции…');
     if not CopyForImport(SourcePath,Path) then
