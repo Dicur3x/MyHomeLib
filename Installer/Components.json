@@ -196,9 +196,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win32",
-      "version": "3.0.0.25",
-      "archive": "HomeLibreReader-3.0.0.25-Win32.zip",
+      "version": "3.0.0.26",
+      "archive": "HomeLibreReader-3.0.0.26-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.26",
+          "date": "2026-12-10",
+          "notes": "Сборка HomeLibre Reader для HomeLibre 3.0 beta 26."
+        },
         {
           "version": "3.0.0.25",
           "date": "2026-12-04",
@@ -335,9 +340,14 @@
     {
       "id": "HomeLibReader",
       "platform": "Win64",
-      "version": "3.0.0.25",
-      "archive": "HomeLibreReader-3.0.0.25-Win64.zip",
+      "version": "3.0.0.26",
+      "archive": "HomeLibreReader-3.0.0.26-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.26",
+          "date": "2026-12-10",
+          "notes": "Сборка HomeLibre Reader для HomeLibre 3.0 beta 26."
+        },
         {
           "version": "3.0.0.25",
           "date": "2026-12-04",

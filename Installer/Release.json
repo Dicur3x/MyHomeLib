@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "release": "3.0.0_pre1.25",
-  "version": "3.0.0.25",
+  "release": "3.0.0_pre1.26",
+  "version": "3.0.0.26",
   "components_version": "3.0.0.5",
-  "display_version": "3.0 beta 25",
+  "display_version": "3.0 beta 26",
   "component_versions": {
     "BookProcessing": "3.0.0.23",
     "ImageProcessing": "3.0.0.17",
