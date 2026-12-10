@@ -8,4 +8,3 @@
 ## Загрузка
 
 Для обычной установки или обновления подойдут `HomeLibre_x64_compact.zip` на 64-разрядной Windows и `HomeLibre_compact.zip` на 32-разрядной. Для установки без сети есть `HomeLibre_x64_full.zip` и `HomeLibre_full.zip`. Контрольные суммы указаны в `SHA256SUMS.txt`.
-
