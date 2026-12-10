@@ -334,7 +334,7 @@ begin
     Unmarked:=Dialog.FindComponent('cbUnmarkedDuplicateGroups') as TCheckBox;
     GroupsList:=Dialog.FindComponent('lvDuplicateGroups') as TListView;
     Require(ChoosePriority.Enabled and Unmarked.Visible,'Ranked source controls are unavailable');
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       begin
         PriorityForm:=Screen.ActiveForm;
@@ -362,7 +362,7 @@ begin
   try
     Dialog.Plan.Preview; Dialog.RenderPage;
     var TopSource:='';
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       begin
         PriorityForm:=Screen.ActiveForm;

@@ -249,10 +249,10 @@ begin
     Require(Assigned(Button) and Assigned(AddButton) and Assigned(SavedButton),'Reader compact record buttons missing');
     Require((Button.Left<AddButton.Left) and (AddButton.Left<SavedButton.Left),'Reader record button order differs from requested');
     Require(SavedButton.Caption='Закладки и заметки','Combined reader manager caption is ambiguous');
-    TThread.ForceQueue(nil,procedure begin FillFeedback21Note(Snapshot,'Мысль о всей странице.'); end);
+    QueueTestAction(procedure begin FillFeedback21Note(Snapshot,'Мысль о всей странице.'); end);
     AddButton.OnClick(AddButton);
     Require(Reader.PageHasBookmark,'Adding a note hid the bookmark marker until page repaint');
-    TThread.ForceQueue(nil,procedure
+    QueueTestAction(procedure
       var Manager: TForm; List: TListView; Notes, Bookmarks: TCheckBox;
       begin
         Manager:=Screen.ActiveForm; List:=TListView(Manager.FindComponent('NotesList'));

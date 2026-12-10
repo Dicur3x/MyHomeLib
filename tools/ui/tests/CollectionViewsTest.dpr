@@ -86,6 +86,11 @@ begin
     raise Exception.Create(Message);
 end;
 
+procedure QueueTestAction(const Callback: TThreadProcedure; Delay: Integer = 0);
+begin
+  TThread.ForceQueue(nil,Callback,Delay);
+end;
+
 type
   TFBDNavigationFixture = class
     Book: TBookRecord; Moves, Changes: Integer;
@@ -975,7 +980,7 @@ begin
     PreserveComponentHistory(Failed, Previous);
     Require((Failed[0].History = Previous[0].History) and (Failed[0].DownloadURL = '') and
       (Failed[0].ComponentError <> ''), 'Failed check erases history or revives stale download metadata');
-    SaveComponentHistory(Cache, Failed);
+    SaveComponentHistory(Cache, Failed, Previous);
     Failed := Default(TComponentReleases); LoadComponentHistory(Cache, Failed);
     Require(Failed[2].History = Previous[2].History, 'Saved component history not reloaded');
     Popup.RememberHistory(ReleaseInfo);
@@ -1751,7 +1756,7 @@ var Book: TBookRecord; Source, Prepared, Expected, BeforeHash: string;
   end;
   procedure ChooseMember(Index: Integer; Accept: Boolean);
   begin
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Popup: TForm; Component: TComponent;
       begin
@@ -1998,7 +2003,7 @@ begin
   for I in TArray<Integer>.Create(COL_TITLE, COL_AUTHOR, COL_SERIES, COL_TYPE, COL_COLLECTION, COL_DATE, COL_LIBID, COL_LIBRATE, COL_SIZE, COL_NO, COL_RATE) do
   begin
     PopupTag := I;
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Popup: TForm; Component: TComponent; EditCount, ChoiceCount, DateCount: Integer; Checks: TCheckListBox; Values: TVirtualStringTree;
       begin
@@ -2058,7 +2063,7 @@ begin
     Require(not EditBookColumnFilter(frmMain.tvBooksA, I), 'Cancel unexpectedly applied a column filter');
     Require(Filters.Count = 0, 'Cancel changed existing filters');
   end;
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure
     var Popup: TForm; Component: TComponent; Mode, Units: TComboBox; First, Last: TEdit;
     begin
@@ -2081,7 +2086,7 @@ begin
   Require(Filters.Value(COL_SIZE) = 'num;6;524288;1572864;2', 'MB fractions were not converted to bytes');
   Require(Filters.Apply = 1, 'MB range retained the wrong books');
   Filters.SetValue(COL_TITLE, 'Alpha');
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure
     var Component: TComponent; Reset: TButton;
     begin
@@ -2093,7 +2098,7 @@ begin
   Require(EditBookColumnFilter(frmMain.tvBooksA, COL_SIZE), 'Size reset did not apply');
   Require((Filters.Value(COL_SIZE) = '') and (Filters.Value(COL_TITLE) <> ''), 'Reset cleared other columns');
   Filters.SetCaseSensitive(COL_TITLE,True);
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure
     var Manager: TForm; Component: TComponent; TitleButton: TButton;
     begin
@@ -2102,7 +2107,7 @@ begin
         if (Component is TButton) and (TButton(Component).Tag=COL_TITLE) and
           string(TButton(Component).Caption).StartsWith('Название') then TitleButton := TButton(Component);
       Require(Assigned(TitleButton),'All-filters manager lacks title button');
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         var C: TComponent;
         begin
@@ -2141,7 +2146,7 @@ begin
   Filters.Clear; frmMain.ApplyBookColumnFilters(frmMain.tvBooksA);
   // A facet showing only one available value is still an explicit selection.
   Filters.SetValue(COL_RATE,'set;5');
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure
     var Component: TComponent; Select: TButton;
     begin
@@ -2155,7 +2160,7 @@ begin
   Require(Filters.Value(COL_LANG).StartsWith('values:'),'Selecting all current facet values silently removed the filter');
   Filters.SetValue(COL_RATE,''); Require(Filters.Apply=2,'Clearing another column broadened the chosen language');
   Filters.Clear;
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure begin Screen.ActiveForm.ModalResult:=mrOk; end);
   Require(EditBookColumnFilter(frmMain.tvBooksA,COL_LANG),'Empty selection did not apply');
   Require(Filters.Value(COL_LANG)='','No explicit choices should leave all values available');
@@ -2240,7 +2245,7 @@ var Host: TForm; Panel: TInfoPanel; Gallery: TBookGallery; Calls: Integer;
       for var Component in Gallery do if Component is TImage then
       begin CheckDarkGalleryImage(TImage(Component)); Found:=True; end;
       Require(Found,'The thumbnail was not found');
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         begin
           var Preview:=Screen.ActiveForm;
@@ -2341,7 +2346,7 @@ begin
     Require((Calls = 1) and (Gallery.ImageCount = 2), 'Reopening gallery reread the same book');
     Writeln('PASS gallery loads lazily in background, isolates damaged images and reuses memory');
 
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Preview: TForm; Wheel: TCMMouseWheel;
       begin
@@ -2365,7 +2370,7 @@ begin
       end);
     Gallery.OpenImage(0);
     Require(FileExists(Gallery.PreviewSettingsFile), 'Preview preferences were not saved');
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Preview: TForm;
       begin
@@ -2392,7 +2397,7 @@ begin
         function: TStream begin Result := TBytesStream.Create(TEncoding.UTF8.GetBytes(BeforeSource)); end);
       Gallery.Expanded := True; WaitLoaded;
       Require(Gallery.ImageCount = 1, 'Repeated XML image ID produced multiple thumbnails');
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         var Component: TComponent; Found: Boolean;
         begin
@@ -2556,7 +2561,7 @@ begin
     Settings.ShowInfoPanel := False; frmMain.ShowBookInfoPanelExecute(nil);
     Require(frmMain.ipnlAuthors.DetailsButton.Visible and
       (frmMain.ipnlAuthors.DetailsButton.Caption = 'Информация о книге'), 'Card has no common information button');
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Popup: TfrmBookDetails;
       begin
@@ -2579,7 +2584,7 @@ begin
       'Card and editor commands do not share their labels and shortcuts');
     for var Command in TArray<TMenuItem>.Create(frmMain.miBookDetails,frmMain.pmiBookInfo) do
     begin
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         begin
           Require(Screen.ActiveForm is TfrmBookDetails,'Book information menu opened the wrong window');
@@ -2591,7 +2596,7 @@ begin
     var OriginalAnnotation:=BookData^.Annotation;
     for var Command in TArray<TMenuItem>.Create(frmMain.N51,frmMain.miBookEdit) do
     begin
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         var Popup: TfrmBookDetails;
         begin
@@ -2605,7 +2610,7 @@ begin
       Command.Click;
       Require(BookData^.Annotation=OriginalAnnotation,'Cancel saved the temporary description');
     end;
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Popup: TfrmBookDetails;
       begin
@@ -2614,7 +2619,7 @@ begin
         (Popup.FindComponent('btnSaveDescription') as TButton).Click;
       end);
     frmMain.N51.Click;
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       var Popup: TfrmBookDetails;
       begin
@@ -2631,7 +2636,7 @@ begin
       Writeln('PASS external catalogue description is stored locally without editing site metadata');
       Exit;
     end;
-    TThread.ForceQueue(nil,
+    QueueTestAction(
       procedure
       begin
         Require(Screen.ActiveForm.ClassNameIs('TfrmEditBookInfo'),'Edit metadata opened the wrong window');
@@ -2957,7 +2962,7 @@ begin
     'The archived import fixture must also have a website edit link');
   frmMain.acEditBookMetadata.OnUpdate(frmMain.acEditBookMetadata);
   Require(frmMain.acEditBookMetadata.Enabled,'An imported book cannot edit its local catalog card');
-  TThread.ForceQueue(nil,
+  QueueTestAction(
     procedure
     var Editor: TfrmEditBookInfo;
     begin
@@ -2965,7 +2970,7 @@ begin
       Editor:=TfrmEditBookInfo(Screen.ActiveForm);
       Require(Editor.edT.Text=Before.Title,'The editor loaded another book');
       Require(Editor.sgCycles.Cells[0,1]='Alpha series','An existing series is missing from the editor');
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         begin
           Require(Screen.ActiveForm=frmGenreTree,'The editor did not open its genre picker');
@@ -2975,7 +2980,7 @@ begin
         end);
       Editor.btnGenres.Click;
       Require(Pos('Отменённый жанр',Editor.lblGenre.Text)=0,'Cancel changed the genre draft');
-      TThread.ForceQueue(nil,
+      QueueTestAction(
         procedure
         begin
           var Input := TEdit(frmGenreTree.FindComponent('CustomGenreName'));

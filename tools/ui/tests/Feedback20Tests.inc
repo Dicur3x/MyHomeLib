@@ -84,7 +84,7 @@ procedure TestCatalogueDescription(const One: IBookCollection; OneID: Integer); 
 
 procedure ConfirmAllListedNotes(Accept: Boolean; EntryCount: Integer);
 begin
-  TThread.ForceQueue(nil,procedure
+  QueueTestAction(procedure
     begin
       for var I:=0 to Screen.FormCount-1 do
         if Screen.Forms[I].Visible and (Screen.Forms[I].Name='ReaderDeleteAllListedNotesPrompt') then
@@ -105,7 +105,7 @@ end;
 procedure ConfirmCatalogueNotesCleanup(Accept, SelectLegacy: Boolean; ConfirmedCount, LegacyCount: Integer;
   DeleteAll: Boolean = False);
 begin
-  TThread.ForceQueue(nil,procedure
+  QueueTestAction(procedure
     begin
       for var I:=0 to Screen.FormCount-1 do
         if Screen.Forms[I].Visible and (Screen.Forms[I].Name='ReaderDeleteMissingNotesPrompt') then
@@ -208,7 +208,7 @@ begin
   Require(FindReaderNoteBook(SystemDB,Profile,Live,One.CollectionID,Found) and
     Found.BookKey.IsSameAs(LiveBook.BookKey),'The remaining catalogue book could not be resolved');
   Ran:=False; SetMHLTheme(True);
-  TThread.ForceQueue(nil,procedure
+  QueueTestAction(procedure
     begin
       var Dialog: TForm:=nil;
       for var I:=0 to Screen.FormCount-1 do
@@ -343,7 +343,7 @@ begin
   Store:=TReaderAnnotations.Create(Profile);
   try Other.ID:=Store.Put(Other); finally Store.Free; end;
   JSONHash:=THashSHA2.GetHashStringFromFile(TPath.Combine(ExtractFilePath(Profile),'reader-notes.json'));
-  TThread.ForceQueue(nil,procedure
+  QueueTestAction(procedure
     var Manager: TForm; Books: TComboBox; List: TListView;
     begin
       Manager:=Screen.ActiveForm; Books:=TComboBox(Manager.FindComponent('NotesBooks'));

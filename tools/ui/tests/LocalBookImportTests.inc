@@ -429,7 +429,7 @@ end;
 
 procedure TestUnifiedBookImport(const Catalog: IBookCollection);
 var
-  Root, Nested, Other, First, Alias, Edition, Packed, Copied: string;
+  Root, Nested, Other, First, Alias, Edition, PackedFile, Copied: string;
   Options: TBookImportOptions;
   Scan: TBookImportScan;
   Worker: TImportLocalBookThread;
@@ -444,7 +444,7 @@ begin
   First := TPath.Combine(Nested,'first.txt');
   Alias := TPath.Combine(Other,'alias.txt');
   Edition := TPath.Combine(Other,'another edition.txt');
-  Packed := TPath.Combine(Nested,'manual.FB2.ZIP');
+  PackedFile := TPath.Combine(Nested,'manual.FB2.ZIP');
   Copied := TPath.Combine(Root,'book copied earlier.txt');
   TFile.WriteAllText(First,'Identical contents',TEncoding.UTF8);
   TFile.Copy(First,Alias);
@@ -454,7 +454,7 @@ begin
   TFile.WriteAllText(TPath.Combine(TPath.Combine(Root,'.caltrash'),'deleted.txt'),'Do not import');
   var Archive := TZipFile.Create;
   try
-    Archive.Open(Packed,zmWrite);
+    Archive.Open(PackedFile,zmWrite);
     Archive.Add(First,'chapter.txt');
   finally
     Archive.Free;
@@ -488,7 +488,7 @@ begin
   try
     Scan.Start;
     Scan.WaitFor;
-    Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,Packed),
+    Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,PackedFile),
       'Compound extension filter included the wrong files');
   finally
     Scan.Free;
