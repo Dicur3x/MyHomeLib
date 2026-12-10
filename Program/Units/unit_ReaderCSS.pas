@@ -60,13 +60,73 @@ implementation
 
 uses System.Classes, System.StrUtils, System.Math, System.RegularExpressions;
 
-const CSSQuoted = '"(?:\\(?:\r\n|.)|[^"\\\r\n\f])*"|''(?:\\(?:\r\n|.)|[^''\\\r\n\f])*''';
-  CSSCellSide: array[TReaderCellSide] of string = ('top','right','bottom','left');
+const CSSCellSide: array[TReaderCellSide] of string = ('top','right','bottom','left');
   CSSCellLength = '(?:0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|in|cm|mm|pc|em|rem|ex|ch|%))';
   CSSCellBorderWidth = '(?:thin|medium|thick|0|(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|in|cm|mm|pc))';
   CSSBorderPart: array[0..2] of string = ('width','style','color');
   CSSSideToken: array[1..4,TReaderCellSide] of Integer =
     ((0,0,0,0),(0,1,0,1),(0,1,2,1),(0,1,2,3));
+
+function SkipCSSQuotedValue(const Value: string; var Position: Integer): Boolean;
+var Index: Integer; Quote: Char;
+begin
+  Quote:=Value[Position];
+  Index:=Position+1;
+  while Index<=Length(Value) do
+  begin
+    if Value[Index]=Quote then
+    begin
+      Position:=Index+1;
+      Exit(True);
+    end;
+    if CharInSet(Value[Index],[#10,#12,#13]) then Break;
+    if Value[Index]='\' then
+    begin
+      Inc(Index);
+      if (Index<Length(Value)) and (Value[Index]=#13) and (Value[Index+1]=#10) then Inc(Index);
+    end;
+    Inc(Index);
+  end;
+  Result:=False;
+end;
+
+function StripCSSComments(const Value: string; out BalancedValues: Boolean): string;
+var Position, Start, Finish: Integer; Builder: TStringBuilder;
+begin
+  BalancedValues:=True;
+  Position:=1;
+  Start:=1;
+  Builder:=nil;
+  try
+    while Position<=Length(Value) do
+    begin
+      case Value[Position] of
+        #39,'"':
+          begin
+            if SkipCSSQuotedValue(Value,Position) then Continue;
+            BalancedValues:=False;
+          end;
+        '\',#$FFFD: BalancedValues:=False;
+        '/':
+          if (Position<Length(Value)) and (Value[Position+1]='*') then
+          begin
+            Finish:=PosEx('*/',Value,Position+2);
+            if Finish>0 then
+            begin
+              if not Assigned(Builder) then Builder:=TStringBuilder.Create;
+              Builder.Append(Copy(Value,Start,Position-Start)).Append(' ');
+              Position:=Finish+2;
+              Start:=Position;
+              Continue;
+            end;
+          end;
+      end;
+      Inc(Position);
+    end;
+    if not Assigned(Builder) then Exit(Value);
+    Result:=Builder.Append(Copy(Value,Start,MaxInt)).ToString;
+  finally Builder.Free; end;
+end;
 
 function CellBorderColor(const Value: string): string;
 const Names: array[0..15] of string = ('black','silver','gray','white','maroon','red','purple','fuchsia',
@@ -135,7 +195,7 @@ end;
 procedure TReaderCSS.Add(const CSS, Base: string; ListImages: Boolean);
 const SimpleSelector = '(?:\*|[a-zA-Z][a-zA-Z0-9-]*)?(?:[.#][a-zA-Z_][a-zA-Z0-9_-]*)*';
 var Text, Selector, RawSelector, Declarations: string; Start, Open, Finish: Integer;
-  Adjacent: TMatch; Rule: TReaderCSSRule; HasNestedRules: Boolean;
+  Adjacent: TMatch; Rule: TReaderCSSRule; HasNestedRules, BalancedValues: Boolean;
   function ClosingBrace(Opening: Integer; out Nested: Boolean): Integer;
   var Depth, Position: Integer; Quote, C: Char;
   begin
@@ -174,24 +234,12 @@ begin
     FCompleteSvgRules:=False;
     Exit;
   end;
-  // Do not interpret a comment marker inside a quoted value as CSS markup.
-  var UnquotedStart:=1;
-  var Cleaned:=TStringBuilder.Create;
-  try
-    for var Token in TRegEx.Matches(CSS,'/\*.*?\*/|'+CSSQuoted,[roSingleLine]) do
-    begin
-      Cleaned.Append(Copy(CSS,UnquotedStart,Token.Index-UnquotedStart));
-      if Token.Value.StartsWith('/*') then Cleaned.Append(' ') else Cleaned.Append(Token.Value);
-      UnquotedStart:=Token.Index+Token.Length;
-    end;
-    Cleaned.Append(Copy(CSS,UnquotedStart,MaxInt));
-    Text:=Cleaned.ToString;
-  finally Cleaned.Free; end;
+  // Embedded fonts may have thousands of characters in one quoted data URL.
+  Text:=StripCSSComments(CSS,BalancedValues);
   if FCompleteSvgRules then
   begin
     Inc(FSvgStyleLength,Length(CSS));
-    FCompleteSvgRules:=(FSvgStyleLength<=65536) and
-      not TRegEx.IsMatch(TRegEx.Replace(Text,CSSQuoted,' ',[roSingleLine]),'[\\"''\x{fffd}]');
+    FCompleteSvgRules:=(FSvgStyleLength<=65536) and BalancedValues;
   end;
   Start:=1;
   while (Start<=Length(Text)) and (FRules.Count<4096) do
@@ -297,7 +345,9 @@ var Values: TDictionary<string,string>; Priorities: TDictionary<string,Int64>;
   procedure Merge(const Text, Base: string; Specificity, Order: Integer; UseListImages: Boolean);
   var Part, Key, Value, Raw, Candidate: string; Colon: Integer; Priority, Old: Int64; URL: TMatch;
     procedure MergeTableStyle;
-    var Declaration, PropertyName, Fill: string; Start, Depth, Separator: Integer; Rank: Int64;
+    var Declaration, Declarations, PropertyName, Fill: string;
+      Start, Position, Depth, Separator: Integer; Rank: Int64; BalancedValues: Boolean;
+      Delimiter: Char;
       procedure Apply(const Name, Value: string);
       var Previous: Int64;
       begin
@@ -376,15 +426,19 @@ var Values: TDictionary<string,string>; Priorities: TDictionary<string,Int64>;
       if not IsCell then Exit;
       var Lower:=Text.ToLower;
       if (Pos('background',Lower)=0) and (Pos('padding',Lower)=0) and (Pos('border',Lower)=0) then Exit;
-      Start:=1; Depth:=0;
-      for var Token in TRegEx.Matches(Text+';',CSSQuoted+'|/\*.*?\*/|[();]',[roSingleLine]) do
+      Declarations:=Text+';';
+      if Text.Contains('/*') then Declarations:=StripCSSComments(Declarations,BalancedValues);
+      Start:=1; Position:=1; Depth:=0;
+      while Position<=Length(Declarations) do
       begin
-        if Token.Value='(' then Inc(Depth)
-        else if Token.Value=')' then Depth:=Max(0,Depth-1);
-        if (Token.Value<>';') or (Depth<>0) then Continue;
-        Declaration:=Copy(Text,Start,Token.Index-Start);
-        Start:=Token.Index+1;
-        if Declaration.Contains('/*') then Declaration:=TRegEx.Replace(Declaration,'/\*.*?\*/',' ',[roSingleLine]);
+        Delimiter:=Declarations[Position];
+        if CharInSet(Delimiter,[#39,'"']) and SkipCSSQuotedValue(Declarations,Position) then Continue;
+        Inc(Position);
+        if Delimiter='(' then Inc(Depth)
+        else if Delimiter=')' then Depth:=Max(0,Depth-1);
+        if (Delimiter<>';') or (Depth<>0) then Continue;
+        Declaration:=Copy(Declarations,Start,Position-Start-1);
+        Start:=Position;
         Separator:=Pos(':',Declaration);
         if Separator=0 then Continue;
         PropertyName:=Copy(Declaration,1,Separator-1).Trim.ToLower;

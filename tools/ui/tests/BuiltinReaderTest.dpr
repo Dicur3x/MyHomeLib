@@ -3239,6 +3239,15 @@ begin
       (TableCell.Borders[rcRight].Width=30) and (TableCell.Borders[rcRight].Style='dashed') and
       SameText(TableCell.Borders[rcRight].Color,'#135ce0'),
       'EPUB table CSS did not preserve the independent border edges or the important rule');
+    CSS.Clear;
+    Text:=StringOfChar('A',64000);
+    CSS.Add('@font-face{src:url("data:font/woff2;base64,'+Text+'")}'+
+      '/* p {font-weight:normal} */ p{font-weight:bold}');
+    Require(CSS.RTF('p','','','').Contains('\b '),'Long embedded font data interrupted later CSS rules');
+    TableCell:=CSS.CellStyle('td','','','background-image:url("'+Text+'/*;{}*/'+
+      '"); /* padding:99pt */ padding:2pt; background-color:#abc','','','');
+    Require((TableCell.Padding[rcTop]=40) and (TableCell.Background='#abc'),
+      'Long quoted CSS values or comments interrupted table formatting');
   finally CSS.Free; end;
   BeforeHash:=THashSHA2.GetHashStringFromFile('css-style.epub'); Doc:=TReaderDocument.Create;
   try
