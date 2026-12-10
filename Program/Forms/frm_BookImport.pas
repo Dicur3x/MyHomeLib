@@ -264,9 +264,11 @@ begin
   var AddCount := Length(FFiles);
   if FSkipDuplicates.Checked then Dec(AddCount,FDuplicateCount);
   FImportButton.Enabled := AddCount>0;
-  FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d. '+
-    'Архив может содержать несколько книг.',
-    [Length(FFiles),FDuplicateCount,AddCount]);
+  if Length(FFiles)=0 then
+    FStatus.Caption := 'Подходящих файлов не найдено. Проверьте папки и фильтр форматов.'
+  else
+    FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d. '+
+      'Архив может содержать несколько книг.',[Length(FFiles),FDuplicateCount,AddCount]);
   FPreview.Invalidate;
 end;
 
@@ -315,8 +317,13 @@ begin
   begin
     if not FCanceled then
       if FScan.Checking then
-        FStatus.Caption := Format('Проверяем дубли. Проверено файлов: %d из %d.',
-          [FScan.Compared,FScan.Found])
+      begin
+        if FScan.Compared=0 then
+          FStatus.Caption := Format('Сверяем с каталогом… Проверено записей: %d.',[FScan.CatalogRows])
+        else
+          FStatus.Caption := Format('Проверяем дубли. Проверено файлов: %d из %d.',
+            [FScan.Compared,FScan.Found]);
+      end
       else
         FStatus.Caption := Format('Ищем файлы… Найдено: %d.',[FScan.Found]);
     Exit;

@@ -25,6 +25,7 @@ type
     FOptions: TBookImportOptions;
     FFound: Integer;
     FCompared: Integer;
+    FCatalogRows: Integer;
     FChecking: Integer;
     FDuplicates: Integer;
     FFiles: TArray<TBookImportFile>;
@@ -32,6 +33,7 @@ type
     FError: string;
     function GetFound: Integer;
     function GetCompared: Integer;
+    function GetCatalogRows: Integer;
     function GetChecking: Boolean;
     procedure CheckCanceled;
     procedure FindFiles;
@@ -45,6 +47,7 @@ type
     destructor Destroy; override;
     property Found: Integer read GetFound;
     property Compared: Integer read GetCompared;
+    property CatalogRows: Integer read GetCatalogRows;
     property Checking: Boolean read GetChecking;
     property Files: TArray<TBookImportFile> read FFiles;
     property Duplicates: Integer read FDuplicates;
@@ -120,6 +123,11 @@ begin
   Result := TInterlocked.CompareExchange(FCompared,0,0);
 end;
 
+function TBookImportScan.GetCatalogRows: Integer;
+begin
+  Result := TInterlocked.CompareExchange(FCatalogRows,0,0);
+end;
+
 function TBookImportScan.GetChecking: Boolean;
 begin
   Result := TInterlocked.CompareExchange(FChecking,0,0)<>0;
@@ -148,7 +156,8 @@ var
     if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(False);
     if (CalibreRoot<>'') and SameText(Name,CalibreDataName) and
       IsCalibreBookFolder(CalibreRoot,ExtractFileDir(ExcludeTrailingPathDelimiter(Path))) then Exit(False);
-    Result := (FOptions.Recursive or SameText(ExcludeTrailingPathDelimiter(Path),Folder)) and
+    Result := (FOptions.Recursive or SameText(ExcludeTrailingPathDelimiter(Path),
+      ExcludeTrailingPathDelimiter(Folder))) and
       Visited.TryAdd(ImportFileKey(ExcludeTrailingPathDelimiter(Path)),True);
   end;
 
@@ -207,7 +216,7 @@ begin
         Continue;
       end;
       if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY)<>0 then
-        Folder := ExcludeTrailingPathDelimiter(Path)
+        Folder := Path
       else
         Folder := ExtractFileDir(Path);
       CalibreRoot := Folder;
@@ -382,6 +391,7 @@ begin
               Sizes.AddOrSetValue(Size,2);
             end;
           end;
+          TInterlocked.Increment(FCatalogRows);
           Query.Next;
         end;
       finally
