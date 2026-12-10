@@ -141,6 +141,12 @@ type
     property PersonalAuthors: TArray<TAuthorPersonalEntry> read FPersonalAuthors write FPersonalAuthors;
   end;
 
+  TUserDataImportResult = record
+    BookDetails: Integer;
+    GroupMemberships: Integer;
+    UnmatchedEntries: Integer;
+  end;
+
   TOnImportUserDataEvent = procedure(const UserDataSource: TUserData) of object;
 
 implementation
@@ -483,46 +489,45 @@ begin
   FFavoriteAuthors:=nil;
   FPersonalAuthors:=nil;
   xmlDoc := TMSXMLHelper.LoadFromZFile(FileName);
-  xmlRoot := xmlDoc.selectSingleNode(ELEMENT_USERDATA);
+  xmlRoot := xmlDoc.documentElement;
+  if not Assigned(xmlRoot) or (xmlRoot.nodeName <> ELEMENT_USERDATA) then
+    raise EConvertError.Create('В файле нет данных пользователя HomeLibre.');
 
-  if Assigned(xmlRoot) then
-  begin
-    FExtras.Load(xmlRoot);
-    FGroups.Load(xmlRoot);
-    Authors:=TList<TAuthorFavoriteEntry>.Create;
-    try
-      Nodes:=xmlRoot.selectNodes('FavoriteAuthors/Author'); Node:=Nodes.nextNode;
-      while Assigned(Node) do
-      begin
-        if Authors.Count>=4096 then raise Exception.Create('В файле слишком много любимых авторов.');
-        Entry:=Default(TAuthorFavoriteEntry);
-        Entry.LastName:=NamePart('last'); Entry.FirstName:=NamePart('first'); Entry.MiddleName:=NamePart('middle');
-        Entry.Key:=AuthorFavoriteKey(Entry.LastName,Entry.FirstName,Entry.MiddleName);
-        if Entry.Key<>'' then Authors.Add(Entry);
-        Node:=Nodes.nextNode;
-      end;
-      FFavoriteAuthors:=Authors.ToArray;
-    finally Authors.Free; end;
-    Personal:=TList<TAuthorPersonalEntry>.Create;
-    try
-      Nodes:=xmlRoot.selectNodes('PersonalAuthors/Author'); Node:=Nodes.nextNode;
-      while Assigned(Node) do
-      begin
-        if Personal.Count>=4096 then raise Exception.Create('В файле слишком много личных настроек авторов.');
-        Value:=Default(TAuthorPersonalEntry);
-        Value.Author.LastName:=NamePart('last'); Value.Author.FirstName:=NamePart('first');
-        Value.Author.MiddleName:=NamePart('middle');
-        Value.Author.Key:=AuthorFavoriteKey(Value.Author.LastName,Value.Author.FirstName,Value.Author.MiddleName);
-        Hidden:=NamePart('hidden');
-        if (Value.Author.Key='') or not TryStrToInt(NamePart('rating'),Rating) or (Rating<0) or (Rating>5) or
-          ((Hidden<>'0') and (Hidden<>'1')) then
-          raise Exception.Create('В файле некорректные личные настройки автора.');
-        Value.Rating:=Rating; Value.Hidden:=Hidden='1'; Personal.Add(Value);
-        Node:=Nodes.nextNode;
-      end;
-      FPersonalAuthors:=Personal.ToArray;
-    finally Personal.Free; end;
-  end;
+  FExtras.Load(xmlRoot);
+  FGroups.Load(xmlRoot);
+  Authors:=TList<TAuthorFavoriteEntry>.Create;
+  try
+    Nodes:=xmlRoot.selectNodes('FavoriteAuthors/Author'); Node:=Nodes.nextNode;
+    while Assigned(Node) do
+    begin
+      if Authors.Count>=4096 then raise Exception.Create('В файле слишком много любимых авторов.');
+      Entry:=Default(TAuthorFavoriteEntry);
+      Entry.LastName:=NamePart('last'); Entry.FirstName:=NamePart('first'); Entry.MiddleName:=NamePart('middle');
+      Entry.Key:=AuthorFavoriteKey(Entry.LastName,Entry.FirstName,Entry.MiddleName);
+      if Entry.Key<>'' then Authors.Add(Entry);
+      Node:=Nodes.nextNode;
+    end;
+    FFavoriteAuthors:=Authors.ToArray;
+  finally Authors.Free; end;
+  Personal:=TList<TAuthorPersonalEntry>.Create;
+  try
+    Nodes:=xmlRoot.selectNodes('PersonalAuthors/Author'); Node:=Nodes.nextNode;
+    while Assigned(Node) do
+    begin
+      if Personal.Count>=4096 then raise Exception.Create('В файле слишком много личных настроек авторов.');
+      Value:=Default(TAuthorPersonalEntry);
+      Value.Author.LastName:=NamePart('last'); Value.Author.FirstName:=NamePart('first');
+      Value.Author.MiddleName:=NamePart('middle');
+      Value.Author.Key:=AuthorFavoriteKey(Value.Author.LastName,Value.Author.FirstName,Value.Author.MiddleName);
+      Hidden:=NamePart('hidden');
+      if (Value.Author.Key='') or not TryStrToInt(NamePart('rating'),Rating) or (Rating<0) or (Rating>5) or
+        ((Hidden<>'0') and (Hidden<>'1')) then
+        raise Exception.Create('В файле некорректные личные настройки автора.');
+      Value.Rating:=Rating; Value.Hidden:=Hidden='1'; Personal.Add(Value);
+      Node:=Nodes.nextNode;
+    end;
+    FPersonalAuthors:=Personal.ToArray;
+  finally Personal.Free; end;
 end;
 
 procedure TUserData.Save(const FileName: string);

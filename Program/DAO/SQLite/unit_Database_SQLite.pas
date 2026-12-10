@@ -302,7 +302,8 @@ type
     function GetProperty(const PropID: TPropertyID): Variant; override;
     procedure UpdateProperies;
 
-    procedure ImportUserData(data: TUserData; guiUpdateCallback: TGUIUpdateExtraProc);
+    function ImportUserData(data: TUserData;
+      guiUpdateCallback: TGUIUpdateExtraProc): TUserDataImportResult;
     procedure RestoreCatalogUserData(Data: TUserData);
     procedure ExportUserData(data: TUserData);
 
@@ -2462,13 +2463,14 @@ begin
   end;
 end;
 
-procedure TBookCollection_SQLite.ImportUserData(data: TUserData; guiUpdateCallback: TGUIUpdateExtraProc);
+function TBookCollection_SQLite.ImportUserData(data: TUserData;
+  guiUpdateCallback: TGUIUpdateExtraProc): TUserDataImportResult;
 var Importer: IAtomicLegacyUserDataImporter;
 begin
   Assert(Assigned(data));
   if not Supports(FSystemData, IAtomicLegacyUserDataImporter, Importer) then
     raise ENotSupportedException.Create('Хранилище не поддерживает безопасный импорт пользовательских данных.');
-  Importer.ImportLegacyUserData(CollectionID, data, guiUpdateCallback);
+  Result := Importer.ImportLegacyUserData(CollectionID, data, guiUpdateCallback);
 end;
 
 procedure TBookCollection_SQLite.RestoreCatalogUserData(Data: TUserData);

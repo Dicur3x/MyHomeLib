@@ -182,8 +182,8 @@ type
       Source: TSQLiteDatabase; SourceID: Integer;
       const Canceled: TSnapshotCanceled): Integer;
     procedure ImportUserData(data: TUserData);
-    procedure ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
-      const Notify: TGUIUpdateExtraProc);
+    function ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
+      const Notify: TGUIUpdateExtraProc): TUserDataImportResult;
 
     procedure ChangeBookSeriesID(const OldSeriesID: Integer; const NewSeriesID: Integer; const DatabaseID: Integer);
     function HasBookSeriesReferences(DatabaseID: Integer; const SeriesIDs: array of Integer): Boolean;
@@ -2170,25 +2170,43 @@ begin
   finally FDatabase.EndQueryBatch; end;
 end;
 
-procedure TSystemData_SQLite.ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
-  const Notify: TGUIUpdateExtraProc);
+function TSystemData_SQLite.ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
+  const Notify: TGUIUpdateExtraProc): TUserDataImportResult;
 var Catalog: IBookCollection; CatalogFile: string; Query: TSQLiteQuery;
   Extra: TBookExtra; Group: TBookGroup; GroupBook: TGroupBook;
   Key: TBookKey; Book: TBookRecord; I: Integer;
   Notifications: TList<TPair<TBookKey,TBookExtra>>;
   Notification: TPair<TBookKey,TBookExtra>; OldGroupIDs: TArray<Integer>;
   function Resolve(Info: TBookInfo; out BookKey: TBookKey): Boolean;
-  var Q: TSQLiteQuery;
+  var Q: TSQLiteQuery; BookID: Integer; SourceName, OriginalID: string; Unscoped: Boolean;
   begin
-    if Info.LibID='' then
-      Q:=FDatabase.NewQuery('SELECT BookID FROM LegacyImportCatalog.Books WHERE BookID=?',[Info.BookID])
-    else Q:=FDatabase.NewQuery('SELECT BookID FROM LegacyImportCatalog.Books WHERE LibID=?',[Info.LibID]);
+    Result := False;
+    Unscoped := TryParseLibrarySourceID('flibusta:' + Info.LibID, SourceName, OriginalID);
+    if (Info.LibID = '') or (Info.LibID = '0') then
+      Q := FDatabase.NewQuery('SELECT BookID FROM LegacyImportCatalog.Books ' +
+        'WHERE BookID=? AND (LibID IS NULL OR LibID IN (?,?))', [Info.BookID, '', '0'])
+    else if Unscoped then
+      // An older export has no source when the same number occurs in both libraries.
+      Q := FDatabase.NewQuery('SELECT BookID FROM LegacyImportCatalog.Books ' +
+        'WHERE LibID IN (?,?,?) LIMIT 2', [Info.LibID, 'flibusta:' + Info.LibID, 'librusec:' + Info.LibID])
+    else
+      Q := FDatabase.NewQuery('SELECT BookID FROM LegacyImportCatalog.Books ' +
+        'WHERE LibID=? ORDER BY BookID=? DESC LIMIT 2', [Info.LibID, Info.BookID]);
     try
-      Q.Open; Result:=not Q.Eof and (Q.FieldAsInt(0)>0);
-      if Result then BookKey:=CreateBookKey(Q.FieldAsInt(0),CollectionID);
-    finally Q.Free; end;
+      Q.Open;
+      if Q.Eof then Exit;
+      BookID := Q.FieldAsInt(0);
+      if BookID <= 0 then Exit;
+      Q.Next;
+      if not Q.Eof and (Unscoped or (BookID <> Info.BookID)) then Exit;
+      BookKey := CreateBookKey(BookID, CollectionID);
+      Result := True;
+    finally
+      Q.Free;
+    end;
   end;
 begin
+  Result := Default(TUserDataImportResult);
   if not Assigned(Data) then raise EArgumentNilException.Create('Data');
   if FDatabase.InTransaction then
     raise EInvalidOperation.Create('Другая операция меняет данные; повторите импорт позже.');
@@ -2225,7 +2243,10 @@ begin
               end;
               SetExtra(Key,Extra);
               Notifications.Add(TPair<TBookKey,TBookExtra>.Create(Key,Extra));
-            end;
+              Inc(Result.BookDetails);
+            end
+            else
+              Inc(Result.UnmatchedEntries);
           ImportUserData(Data);
           for Group in Data.Groups do
             for GroupBook in Group do
@@ -2238,7 +2259,10 @@ begin
                   Book.Review:=Query.FieldAsBlobString(2);
                 finally Query.Free; end;
                 AddBookToGroup(Key,Group.GroupID,Book);
-              end;
+                Inc(Result.GroupMemberships);
+              end
+              else
+                Inc(Result.UnmatchedEntries);
           FDatabase.Commit;
         except
           if FDatabase.InTransaction then FDatabase.Rollback;

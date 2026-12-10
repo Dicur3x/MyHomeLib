@@ -216,8 +216,8 @@ type
 
   IAtomicLegacyUserDataImporter = interface
     ['{BD4F580E-E305-41C1-A252-CE42717A7493}']
-    procedure ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
-      const Notify: TGUIUpdateExtraProc);
+    function ImportLegacyUserData(CollectionID: Integer; Data: TUserData;
+      const Notify: TGUIUpdateExtraProc): TUserDataImportResult;
   end;
 
   ICatalogUserDataRestorer = interface
@@ -424,7 +424,8 @@ type
     function GetProperty(const PropID: TPropertyID): Variant;
     procedure UpdateProperies;
 
-    procedure ImportUserData(data: TUserData; guiUpdateCallback: TGUIUpdateExtraProc);
+    function ImportUserData(data: TUserData;
+      guiUpdateCallback: TGUIUpdateExtraProc): TUserDataImportResult;
     procedure ExportUserData(data: TUserData);
 
     function CheckFileInCollection(const FileName: string; const FullNameSearch: Boolean; const ZipFolder: Boolean): Boolean;

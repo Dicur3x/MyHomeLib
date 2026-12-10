@@ -53,6 +53,70 @@ var
     Iterator := nil;
   end;
 
+  procedure CheckCompressedUserData;
+  var
+    Exported, Loaded: TUserData;
+    Group: TBookGroup;
+    Summary: TUserDataImportResult;
+    DataFile: string;
+    ScopedID, PlainID, FlibustaID, LibrusecID: Integer;
+    FoundScoped, FoundPlain: Boolean;
+  begin
+    ScopedID := AddBook(One, 'flibusta:90010001', 'Scoped legacy title', 'ru', '', '0.1');
+    PlainID := AddBook(One, '90010002', 'Plain legacy title', 'ru', '', '0.1');
+    FlibustaID := AddBook(One, 'flibusta:90010003', 'Conflicting Flibusta title', 'ru', '', '0.1');
+    LibrusecID := AddBook(One, 'librusec:90010003', 'Conflicting Librusec title', 'ru', '', '0.1');
+    DataFile := TPath.Combine(Settings.AppPath, 'pre5.07.mhlud2');
+    Exported := TUserData.Create;
+    Loaded := TUserData.Create;
+    try
+      // 2.7.0.1074 uses the same zlib-compressed Extras and Groups XML
+      // without favorite author data or mixed-catalogue source prefixes.
+      Exported.Extras.AddExtra(ScopedID + 700, '90010001', 5, 100, 'Старый отзыв');
+      Exported.Extras.AddExtra(PlainID + 700, '90010002', 3, 100, '');
+      Exported.Extras.AddExtra(FlibustaID, '90010003', 4, 100, '');
+      Exported.Extras.AddExtra(PlainID, '99999999', 1, 15, '');
+      Group := Exported.Groups.AddGroup(7, 'К прочтению');
+      Group.AddBook(ScopedID + 700, '90010001');
+      Group.AddBook(LibrusecID, '90010003');
+      Exported.Save(DataFile);
+      Loaded.Load(DataFile);
+      Summary := One.ImportUserData(Loaded, nil);
+      Require((Summary.BookDetails = 2) and (Summary.GroupMemberships = 1) and
+        (Summary.UnmatchedEntries = 3), 'Compressed user data import summary is incorrect');
+      Criteria := Default(TBookSearchCriteria);
+      Criteria.DateIdx := -1;
+      Criteria.Readed := True;
+      Iterator := One.Search(Criteria, False);
+      FoundScoped := False;
+      FoundPlain := False;
+      while Iterator.Next(Book) do
+      begin
+        FoundScoped := FoundScoped or (Book.BookKey.BookID = ScopedID);
+        FoundPlain := FoundPlain or (Book.BookKey.BookID = PlainID);
+        Require((Book.BookKey.BookID <> FlibustaID) and (Book.BookKey.BookID <> LibrusecID),
+          'An ambiguous old ID marked another book as read');
+      end;
+      Iterator := nil;
+      Require(FoundScoped and FoundPlain, 'Read-only search omitted imported marks');
+      Iterator := SystemDB.GetBookIterator(Loaded.Groups[0].GroupID, OneID);
+      Require((Iterator.RecordCount = 1) and Iterator.Next(Book) and
+        (Book.BookKey.BookID = ScopedID) and (Book.Progress = 100) and (Book.Rate = 5) and
+        (SystemDB.GetReview(Book.BookKey) = 'Старый отзыв'),
+        'Compressed import missed the matching book or personal data in the reading group');
+      Iterator := nil;
+      Summary := One.ImportUserData(Loaded, nil);
+      Iterator := SystemDB.GetBookIterator(Loaded.Groups[0].GroupID, OneID);
+      Require((Summary.UnmatchedEntries = 3) and (Iterator.RecordCount = 1),
+        'Repeating a compressed import duplicated group membership');
+      Iterator := nil;
+      Writeln('PASS catalog audit legacy MHLUD2 restores read marks and group with unique source matching');
+    finally
+      Loaded.Free;
+      Exported.Free;
+    end;
+  end;
+
 begin
   RequireIsolatedRegression;
   FileName := TPath.Combine(Settings.AppPath, 'catalog-audit-legacy.mhlud');
@@ -149,6 +213,7 @@ begin
       'User data import changed another collection with the same library ID');
     FreeAndNil(Data);
     Writeln('PASS catalog audit actual legacy import preserves catalog and personal cards, named groups and a second collection');
+    CheckCompressedUserData;
 
     AddBook(One, 'Audit A > B', 'Audit search', 'ru', '', '0.1');
     AddBook(One, 'Audit A = B', 'Audit search', 'ru', '', '0.1');

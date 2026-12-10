@@ -15390,12 +15390,15 @@ end;
 procedure TfrmMain.OnImportUserDataHandler(const UserDataSource: TUserData);
 var
   SavedCursor: TCursor;
+  Imported: TUserDataImportResult;
+  CollectionName, Summary: string;
 begin
   Assert(Assigned(FCollection));
   SavedCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
   try
-    FCollection.ImportUserData(
+    CollectionName := FSystemData.GetCollectionInfo(FCollection.CollectionID).DisplayName;
+    Imported := FCollection.ImportUserData(
       UserDataSource,
       procedure(const BookKey: TBookKey; extra: TBookExtra)
       begin
@@ -15435,9 +15438,22 @@ begin
 
     // Обновим список групп. Побочным эффектом будет перечитывание списка книг на странице "Группы"
     FillGroupsList(tvGroups, FSystemData.GetGroupIterator, FLastGroupID);
+    if (Imported.BookDetails > 0) and FHasAppliedSearch and FSearchCriteria.Readed then
+      ReloadAppliedSearch;
   finally
     Screen.Cursor := SavedCursor;
   end;
+
+  Summary := Format('Коллекция «%s». Записей о книгах обработано: %d. Записей в группах обработано: %d.',
+    [CollectionName, Imported.BookDetails, Imported.GroupMemberships]);
+  StatusMessage := Summary;
+  if (Length(UserDataSource.FavoriteAuthors) > 0) or (Length(UserDataSource.PersonalAuthors) > 0) then
+    StatusMessage := StatusMessage + ' Личные настройки авторов импортированы.';
+  if Imported.UnmatchedEntries > 0 then
+    MHLShowInfo(StatusMessage + sLineBreak + sLineBreak +
+      Format('Пропущено записей: %d. Книга отсутствует в этой коллекции или её нельзя определить однозначно.',
+        [Imported.UnmatchedEntries]) + sLineBreak +
+      'Проверьте выбранную коллекцию. Файл импорта можно использовать повторно.');
 end;
 
 procedure TfrmMain.Export2INPXExecute(Sender: TObject);
