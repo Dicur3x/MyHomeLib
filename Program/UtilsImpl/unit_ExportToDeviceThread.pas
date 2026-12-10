@@ -891,6 +891,7 @@ begin
           else if Stage='finalizing' then StageComment:='Сборка книги…'
           else if Stage='writing-epub' then StageComment:='Запись EPUB…'
           else if Stage='checking-epub' then StageComment:='Проверка EPUB…'
+          else if Stage='preparing-scan-fb2' then StageComment:='Подготовка страниц для FB2…'
           else if (Stage='writing-fb2') or (Stage='writing-fb2-sections') then StageComment:='Запись FB2…'
           else if Stage='checking-fb2-sections' then StageComment:='Проверка FB2…'
           else if Stage='gif-preparation' then StageComment:='Подготовка статичных изображений GIF…'

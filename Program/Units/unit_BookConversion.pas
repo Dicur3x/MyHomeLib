@@ -277,6 +277,7 @@ var Work, InputName, OutputName, ReportName, ProgressName, Tool, Script, TargetT
   WrittenEpubResources, CheckedEpubResources, PreparedGifs, PreparedDocumentChunks, PreparedWordTotal: Integer;
   ReadFb2SourceBytes, PreparedFb2Images, PreparedOfficeImages, PreparedRtfBytes, PreparedDjvuBatches: Integer;
   PreparedChmDocuments, WrittenFb2Resources, WrittenFb2Sections, CheckedFb2Sections: Integer;
+  CheckedScanFb2Bytes: Integer;
   Header: TBytes; MaximumInput: Int64;
   ImageOptionsName, ImageChoiceName: string; ImageChoiceHandled: Boolean;
   EstimateCompleted, OptimizedCompleted: Integer;
@@ -404,7 +405,7 @@ begin
   ReadFb2SourceBytes:=0; PreparedFb2Images:=-1;
   PreparingWordNotes:=False;
   PreparedChmDocuments:=-1; WrittenFb2Resources:=-1;
-  WrittenFb2Sections:=0; CheckedFb2Sections:=0;
+  WrittenFb2Sections:=0; CheckedFb2Sections:=0; CheckedScanFb2Bytes:=0;
   Paged:=False; Finalizing:=False; LastSequence:=0; CompletedPages:=0; PageTotal:=0; LastPercent:=0; RenderedPages:=0;
   ReadProgress:=procedure
   var Value: TJSONValue; Sequence, Completed, Total, Percent: Integer; Stage: string; Advanced: Boolean;
@@ -536,13 +537,15 @@ begin
           else if Pos('|'+Extension+'|','|.xps|.bmp|.tif|.tiff|')>0 then Percent:=90+Completed*5 div Total
           else Percent:=Completed*95 div Total;
         end
-        else if ((TargetExtension='.epub') or (StreamingConversion and (Extension='.chm'))) and
+        else if ((TargetExtension='.epub') or (StreamingConversion and (Extension='.chm')) or
+          (Paged and (TargetExtension='.fb2'))) and
           (Total>0) and (Total<=20000) and (Completed>=0) and (Completed<=Total) and
           (((Stage='writing-epub') and (CheckedEpubResources<0) and (Completed>WrittenEpubResources)) or
            ((Stage='checking-epub') and (Completed>CheckedEpubResources))) then
         begin
           if Stage='writing-epub' then WrittenEpubResources:=Completed else CheckedEpubResources:=Completed;
           Finalizing:=True; Advanced:=True;
+          if Paged and (TargetExtension='.fb2') then Stage:='preparing-scan-fb2';
         end
         else if (Stage='gif-preparation') and (Total=0) and (Completed>PreparedGifs) and (Completed<=20000) then
         begin
@@ -572,6 +575,13 @@ begin
            ((Extension='.epub') and (Completed<=10000000))) then
         begin
           CheckedFb2Sections:=Completed; Advanced:=True; Finalizing:=True;
+        end
+        else if Paged and (TargetExtension='.fb2') and (Stage='checking-scan-fb2') and
+          (Total<=MAX_LARGE_FB2_CONVERSION_SOURCE) and (Completed>CheckedScanFb2Bytes) and
+          (Completed<=Total) then
+        begin
+          CheckedScanFb2Bytes:=Completed; Advanced:=True; Finalizing:=True;
+          Stage:='checking-fb2-sections';
         end
         else if (Stage='finalizing') and not Finalizing and
           (not Paged or ((Total>0) and (Total<=5000) and (Completed=Total) and

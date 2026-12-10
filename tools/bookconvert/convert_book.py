@@ -7618,7 +7618,17 @@ def _convert_book(source, destination, *, allow_missing_fb2_images=False, **meta
                 validate_fb2_output(parse_fb2_file(temporary, MAX_LARGE_FB2_OUTPUT, keep_binary_data=False,
                                                    maximum_nodes=2_000_000))
             elif stream_scan_fb2:
-                validate_fb2_output(parse_fb2_file(temporary, MAX_LARGE_FB2_OUTPUT, keep_binary_data=False))
+                progress = metadata.get('progress')
+                size = temporary.stat().st_size
+
+                def check_scan(completed):
+                    if cancel_check is not None:
+                        cancel_check()
+                    if progress is not None:
+                        progress('checking-scan-fb2', completed, size)
+
+                validate_fb2_output(parse_fb2_file(temporary, MAX_LARGE_FB2_OUTPUT, keep_binary_data=False,
+                                                   read_progress=check_scan))
             elif temporary.stat().st_size > MAX_TOTAL:
                 raise ConversionError('FB2 превышает предел конвертации (256 МБ). Для книги со сканами выберите меньший размер изображений.')
             elif scanned_document:
