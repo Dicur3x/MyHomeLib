@@ -341,12 +341,15 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
     Writeln('PASS Main confirms both catalogue records for one archive member, preserves a neighbor and honors cancellation');
 
     ArchivePath:=Root+'legacy-name.zip';
-    WriteZip(ArchivePath,['nested/book..epub','other/book.epub','notes/ Chapter?.pdf','notes/a '#9'b.pdf']);
+    WriteZip(ArchivePath,['nested/book..epub','other/book.epub','notes/ Chapter?.pdf','notes/a '#9'b.pdf',
+      'serial/Book . часть - 1','serial/Book . Часть-2']);
     ArchiveID:=Insert('INPX trimmed locator','legacy-name.zip','nested/book','.epub');
     AliasID:=Insert('Literal archive locator','legacy-name.zip','nested/book.','.epub');
     OtherID:=Insert('Unrelated EPUB','legacy-name.zip','other/book','.epub');
     var NextID:=Insert('Unrelated old INPX PDF','legacy-name.zip','notes/ Chapter','.pdf');
     var TabID:=Insert('Unrelated old INPX PDF with tab','legacy-name.zip','notes/a b','.pdf');
+    var Segment1:=Insert('First legacy USR part','legacy-name.zip','serial/Book','.часть - 1');
+    var Segment2:=Insert('Second legacy USR part','legacy-name.zip','serial/Book','.Часть-2');
     Rows([ArchiveID]);
     AdditionalReviewed:=False;
     Execute(True,False,1,1,0,nil,20000,
@@ -356,13 +359,14 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
         if string(Details.Caption).Contains('дополнительные записи (1)') then AdditionalReviewed:=True;
       end);
     Require(AdditionalReviewed and not Exists(ArchiveID) and not Exists(AliasID) and Exists(OtherID) and
-      Exists(NextID) and Exists(TabID),
+      Exists(NextID) and Exists(TabID) and Exists(Segment1) and Exists(Segment2),
       'Deletion did not bind the exact and legacy catalogue locators to the same EPUB');
     var Zip:=TZipFile.Create;
     try
       Zip.Open(ArchivePath,zmRead);
-      Require((Zip.FileCount=3) and (Zip.IndexOf('other/book.epub')>=0) and
-        (Zip.IndexOf('notes/ Chapter?.pdf')>=0) and (Zip.IndexOf('notes/a '#9'b.pdf')>=0),
+      Require((Zip.FileCount=5) and (Zip.IndexOf('other/book.epub')>=0) and
+        (Zip.IndexOf('notes/ Chapter?.pdf')>=0) and (Zip.IndexOf('notes/a '#9'b.pdf')>=0) and
+        (Zip.IndexOf('serial/Book . часть - 1')>=0) and (Zip.IndexOf('serial/Book . Часть-2')>=0),
         'Legacy EPUB deletion damaged an unrelated member with the same basename');
     finally Zip.Free; end;
     Writeln('PASS Main removes a legacy EPUB name with a doubled dot and protects an unrelated member');

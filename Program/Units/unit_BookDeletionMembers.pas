@@ -62,7 +62,7 @@ end;
 
 function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string;
   out Ambiguous: Boolean): Boolean;
-var Key, Extension, Stem: string; Match: TPair<string,string>;
+var Key, Extension, Stem, ImportedExtension: string; Match: TPair<string,string>;
 
   procedure AddAlias(const Alias, Path: string);
   var Folded: string; Previous: TPair<string,string>;
@@ -91,7 +91,13 @@ begin
       AddAlias(TrimmedArchiveBookPath(Path),Path);
       // Reconstruct the legacy INPX stem, preserving its archive directories.
       Stem:=Copy(Path,1,Length(Path)-Length(Extension)).Replace('/','\').Replace(#9,'');
-      AddAlias(CheckSymbols(Trim(Stem)).Replace('\','/')+Extension,Path);
+      Stem:=CheckSymbols(Trim(Stem)).Replace('\','/');
+      AddAlias(Stem+Extension,Path);
+      // INPX stores the suffix separately and trims it before adding the dot.
+      // Some old USR entries use part of the title as that suffix.
+      ImportedExtension:=Trim(Copy(Extension,2,MaxInt));
+      if ImportedExtension<>'' then
+        AddAlias(Stem+'.'+ImportedExtension,Path);
     end;
     // The reader checks a case-insensitive full path before using a legacy alias.
     for var Path in FNames.Keys do
