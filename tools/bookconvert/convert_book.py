@@ -4865,6 +4865,19 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
         for resource_id, item in items.items():
             # Preserve the first declaration when several IDs name one file.
             image_types.setdefault(paths[resource_id], item.get('media-type'))
+        folded_archive_names = {}
+        for name in archive.names:
+            key = name.casefold()
+            folded_archive_names[key] = None if key in folded_archive_names else name
+
+        def match_declared_image(name):
+            if name is None or name in archive.names:
+                return name
+            match = folded_archive_names.get(name.casefold())
+            if match is not None and (image_types.get(match) or '').startswith('image/'):
+                warnings.add('Восстановлены ссылки на изображения EPUB с другим регистром имени файла.')
+                return match
+            return name
 
         def add_image(resource, mime, data, preferred='', stored=None):
             name = preferred or 'image_' + str(len(image_ids) + 1)
@@ -4954,6 +4967,7 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
             nonlocal composition_cache
             try:
                 resolved, fragment = archive.resolve(path, reference)
+                resolved = match_declared_image(resolved)
                 if resolved not in archive.names or fragment:
                     return None
                 data = check_embedded_raster(archive.read(resolved), warnings)
@@ -5043,7 +5057,7 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
             if resolved is None:
                 if recover: return None
                 raise ConversionError('Внешнее изображение EPUB не скачивается: ' + reference)
-            return embed_image(resolved, preferred, recover)
+            return embed_image(match_declared_image(resolved), preferred, recover)
 
         def image_label(path, reference, description=''):
             chapter = posixpath.basename(path)[:80]

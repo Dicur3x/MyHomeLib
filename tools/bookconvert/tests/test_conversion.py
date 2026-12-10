@@ -2948,6 +2948,27 @@ class ConversionTests(unittest.TestCase):
         self.assertTrue(any('obsolete/cover.xhtml' in warning for warning in report['warnings']))
         self.assertEqual(digest(source), original)
 
+    def test_epub_recovers_only_unique_declared_images_with_mismatched_case(self):
+        source = self.generic('<p>Before <img src="IMAGE.png" alt="Figure"/> after.</p>')
+        for case in ('one declared match', 'ambiguous archive'):
+            with self.subTest(case=case):
+                editable = self.root/(case+'.epub')
+                with zipfile.ZipFile(source) as original, zipfile.ZipFile(editable, 'w') as archive:
+                    for entry in original.infolist():
+                        archive.writestr(entry, original.read(entry))
+                    if case == 'ambiguous archive':
+                        archive.writestr('OPS/Image.PNG', PNG)
+                output = self.root/(case+'.fb2')
+                report = c.convert_book(editable, output, allow_partial_epub=True)
+                book = c.xml(output.read_bytes())
+                if case == 'one declared match':
+                    [binary] = book.findall('./{*}binary')
+                    self.assertEqual(base64.b64decode(binary.text), PNG)
+                    self.assertTrue(any('другим регистром' in warning for warning in report['warnings']))
+                else:
+                    self.assertFalse(book.findall('./{*}body//{*}image'))
+                    self.assertTrue(any('Изображение 1 недоступно.' in warning for warning in report['warnings']))
+
     def test_epub_recovers_declared_image_with_unmarked_utf8_zip_name(self):
         name = 'схема.png'
         source = self.generic(f'<p>Before <img src="{name}"/> after.</p>')

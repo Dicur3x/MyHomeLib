@@ -11,6 +11,7 @@ function PrepareLegacyReaderFile(const SourceFile, OriginalSource: string;
   const OnStage: TProc<string> = nil; const IsCanceled: TFunc<Boolean> = nil): string;
 
 function RecoverEpubReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
+function RecoverRtfReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
 
 function PrepareEpubMathImages(const Chapter: TBytes; Count: Integer; Deadline: UInt64;
   var Remaining: Int64; const IsCanceled: TFunc<Boolean>): TArray<TBytes>;
@@ -207,14 +208,14 @@ begin
 end;
 
 function PrepareLegacyReflow(const SourceFile, OriginalSource, Extension: string;
-  const OnStage: TProc<string>; const IsCanceled: TFunc<Boolean>; CheckEpubContainer: Boolean = True): string;
+  const OnStage: TProc<string>; const IsCanceled: TFunc<Boolean>; CheckNative: Boolean = True): string;
 var Input: TStream; Writer: TBookCacheWrite; Zip: TZipFile;
   Stamp, StampFile, Temporary, TemporaryStamp, Dependency: string;
   Attributes: TWin32FileAttributeData; Dependencies: TStringList;
   Canceled: TFunc<Boolean>; Archive: TMHLZip; NeedsPreparation: Boolean; CachePrefix: string; MaxInput: Int64;
 begin
   Result:=SourceFile;
-  if (Extension='.epub') and CheckEpubContainer and HasReadableEpubContainer(SourceFile) then Exit;
+  if (Extension='.epub') and CheckNative and HasReadableEpubContainer(SourceFile) then Exit;
   Canceled:=function: Boolean
     begin
       Result:=(Assigned(IsCanceled) and IsCanceled()) or
@@ -234,7 +235,7 @@ begin
   end;
   // A large RTF can carry both a JPEG and a legacy metafile for each figure.
   // Prepare it outside RichEdit and let the EPUB reader load figures on demand.
-  if (Extension='.rtf') and (TFile.GetSize(SourceFile)<=MAX_NATIVE_RTF_SOURCE) then Exit;
+  if (Extension='.rtf') and CheckNative and (TFile.GetSize(SourceFile)<=MAX_NATIVE_RTF_SOURCE) then Exit;
   if (Extension='.cbz') or (Extension='.cbr') or (Extension='.cb7') then
   begin
     // Ordinary comics retain the native path. The preparer expands TIFF frames
@@ -338,6 +339,11 @@ end;
 function RecoverEpubReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
 begin
   Result:=PrepareLegacyReflow(SourceFile,BookCacheSource(SourceFile),'.epub',nil,IsCanceled,False);
+end;
+
+function RecoverRtfReaderFile(const SourceFile: string; const IsCanceled: TFunc<Boolean>): string;
+begin
+  Result:=PrepareLegacyReflow(SourceFile,BookCacheSource(SourceFile),'.rtf',nil,IsCanceled,False);
 end;
 
 function PrepareLegacyReaderFile(const SourceFile, OriginalSource: string;

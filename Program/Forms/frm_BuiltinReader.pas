@@ -10,6 +10,7 @@ uses Winapi.Windows, Winapi.Messages, Winapi.RichEdit, System.SysUtils, System.C
 const
   ReaderFirstNightThemeIndex = 4;
   ReaderCustomThemeIndex = 6;
+  WM_READER_RETRY_RTF = WM_APP + $0543;
   ReaderMinFontSize = 8;
   ReaderMaxFontSize = 48;
 
@@ -57,6 +58,7 @@ type
 
   TReaderLoadThread = class(TThread)
   private FFileName: string; FRasterEdge: Integer; FTextEncoding: TReaderTextEncoding;
+    FRecoverRtf: Boolean;
   protected procedure Execute; override;
   public
     {$IFDEF MHL_SQL_PROFILE}
@@ -66,7 +68,8 @@ type
     Pages: TReaderPDF;
     Error, RequiredComponent: string;
     RecoveredEpub: Boolean;
-    constructor Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding);
+    constructor Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding;
+      RecoverRtf: Boolean=False);
     destructor Destroy; override;
   end;
 
@@ -194,7 +197,7 @@ type
     FLoadStatus: TMHLOperationStatus;
     FLoader: TReaderLoadThread;
     FTextEncoding: TReaderTextEncoding;
-    FChangingEncoding: Boolean;
+    FChangingEncoding, FRecoverRtf: Boolean;
     FPageWorker: TReaderPageThread;
     FUnreadablePages: TDictionary<Integer,Byte>;
     FLastReadableRasterPage: Integer;
@@ -262,6 +265,7 @@ type
     procedure DownloadFontsClick(Sender: TObject);
     procedure DismissFontsClick(Sender: TObject);
     procedure WMReaderFontOffer(var Message: TMessage); message WM_APP + $0542;
+    procedure WMRetryRtf(var Message: TMessage); message WM_READER_RETRY_RTF;
     procedure MakeButton(const Caption: string; Action: TNotifyEvent; Width: Integer);
     procedure LoaderFinished(Sender: TObject);
     procedure RequestPage(Index: Integer; Moved: Boolean = True);
@@ -1069,17 +1073,19 @@ begin
   try inherited; finally FReleasingMouse:=False; end;
 end;
 
-constructor TReaderLoadThread.Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding);
+constructor TReaderLoadThread.Create(const FileName: string; RasterEdge: Integer; TextEncoding: TReaderTextEncoding;
+  RecoverRtf: Boolean);
 begin
   inherited Create(True);
   FreeOnTerminate:=False; FFileName:=FileName; FRasterEdge:=RasterEdge; FTextEncoding:=TextEncoding;
+  FRecoverRtf:=RecoverRtf;
 end;
 
 destructor TReaderLoadThread.Destroy;
 begin inherited; Pages.Free; Document.Free; end;
 
 procedure TReaderLoadThread.Execute;
-var HR: HRESULT; Canceled: TFunc<Boolean>;
+var HR: HRESULT; Canceled: TFunc<Boolean>; Input: string;
 begin
   HR:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED);
   try
@@ -1091,9 +1097,12 @@ begin
       if IsRasterReaderFormat(ExtractFileExt(FFileName)) then Pages:=TReaderRaster.Create(FFileName,FRasterEdge,False,True)
       else
       begin
-        Document:=TReaderDocument.Create;
         Canceled:=function: Boolean begin Result:=Terminated; end;
-        try Document.Load(FFileName,Canceled,FTextEncoding);
+        Input:=FFileName;
+        if FRecoverRtf then Input:=RecoverRtfReaderFile(FFileName,Canceled);
+        if Terminated then Exit;
+        Document:=TReaderDocument.Create;
+        try Document.Load(Input,Canceled,FTextEncoding);
         except
           on E: EReaderInvalidEpub do
           begin
@@ -2019,6 +2028,7 @@ begin
   EndPageJump(nil);
   FPageJumpPanel.Visible:=False;
   FRequiredComponent := '';
+  FRecoverRtf:=False;
   FreeAndNil(FOpeningCoverImage); FOpeningCoverImageLoaded:=False;
   FPastEndNotified:=False;
   FUnreadablePages.Clear; FLastReadableRasterPage:=-1;
@@ -2055,10 +2065,17 @@ end;
 procedure TfrmBuiltinReader.StartTextLoad(TextEncoding: TReaderTextEncoding);
 begin
   FreeAndNil(FLoader);
-  FLoader:=TReaderLoadThread.Create(FFileName,DesiredRasterEdge,TextEncoding);
+  FLoader:=TReaderLoadThread.Create(FFileName,DesiredRasterEdge,TextEncoding,FRecoverRtf);
   FLoadFinished:=False;
   FLoader.OnTerminate:=LoaderFinished;
   FLoader.Start;
+end;
+
+procedure TfrmBuiltinReader.WMRetryRtf(var Message: TMessage);
+begin
+  if FClosing or not FRecoverRtf then Exit;
+  FLoadStatus:=TMHLOperationStatus.Create('Подготовка текста и изображений книги…',False,Self);
+  StartTextLoad(FTextEncoding);
 end;
 
 procedure TfrmBuiltinReader.LoaderFinished(Sender: TObject);
@@ -2116,6 +2133,7 @@ begin
   LoadPresentation(FLoader.Document);
   FDocument.Free; FDocument:=FLoader.Document; FLoader.Document:=nil;
   if FLoader.RecoveredEpub then FSourceWarning:='Исправлена разметка EPUB. Показано доступное содержимое.';
+  if FRecoverRtf then FSourceWarning:='Для чтения подготовлена совместимая копия RTF.';
   var IsEpub:=SameText(ExtractFileExt(FFileName),'.epub');
   for var Warning in FDocument.Warnings do
     if Warning.StartsWith(ReaderWordPageOverlayWarning) or
@@ -2179,6 +2197,14 @@ begin
     on E: Exception do
     begin
       LogDiagnosticError('reader-presentation',E,LowerCase(ExtractFileExt(FFileName)));
+      if (E is EStreamError) and not ChangingEncoding and not FRecoverRtf and
+        SameText(ExtractFileExt(FFileName),'.rtf') and PostMessage(Handle,WM_READER_RETRY_RTF,0,0) then
+      begin
+        // Retry after this thread's termination handler has returned.
+        FRecoverRtf:=True; FLoadFinished:=False; FInitialSearch:=RequestedSearch;
+        FStatus.Caption:='Подготовка совместимой копии RTF…';
+        Exit;
+      end;
       if ChangingEncoding and Assigned(FLoader.Document) then
         FStatus.Caption:='Не удалось применить кодировку. '+E.Message
       else
