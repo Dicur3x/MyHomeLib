@@ -79,9 +79,23 @@ var OriginalTheme:Boolean; Host,Popup:TForm; Tool:TContextToolGuide; Guide:TFirs
     begin
       var SaveButton:=Host.FindComponent('SendBooks') as TButton;
       var ConvertButton:=Host.FindComponent('ConfigureExternalConverters') as TButton;
-      Host.Canvas.Font.Assign(ConvertButton.Font);
-      Require((ConvertButton.Width>=Host.Canvas.TextWidth(ConvertButton.Caption)+MulDiv(12,PPI,96)) and
-        (ConvertButton.BoundsRect.Right<SaveButton.Left), 'Save footer buttons are clipped or overlap');
+      var CancelButton:=Host.FindComponent('CancelSending') as TButton;
+      var ViewButton:=Host.FindComponent('SaveView') as TButton;
+      var FooterButtons:=TArray<TButton>.Create(ViewButton,ConvertButton,SaveButton,CancelButton);
+      for var I:=0 to High(FooterButtons) do
+      begin
+        var Button:=FooterButtons[I];
+        Host.Canvas.Font.Assign(Button.Font);
+        Require((Button.Width>=Host.Canvas.TextWidth(Button.Caption)+MulDiv(12,PPI,96)) and
+          (Button.Left>=0) and (Button.Top>=0) and (Button.BoundsRect.Right<=Button.Parent.ClientWidth) and
+          (Button.BoundsRect.Bottom<=Button.Parent.ClientHeight),'Save footer is clipped: '+Button.Caption);
+        for var J:=0 to I-1 do
+        begin
+          var Overlap: TRect;
+          Require(not IntersectRect(Overlap,Button.BoundsRect,FooterButtons[J].BoundsRect),
+            'Save footer buttons overlap: '+Button.Caption+' / '+FooterButtons[J].Caption);
+        end;
+      end;
     end;
     if Kind=10 then
     begin

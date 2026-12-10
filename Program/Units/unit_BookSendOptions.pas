@@ -33,6 +33,8 @@ type
       FExceptLabel, FMaskLabel, FMaskHelp, FFolderHelp, FCollisionLabel, FPreview, FStatus: TLabel;
     FCalculate, FSend, FReport, FMaskHelpToggle: TButton;
     FView, FNamesToggle, FConfigureConverters: TButton;
+    FFooter: TPanel;
+    FCancel: TButton;
     FViewMenu: TPopupMenu;
     FTabs: TTabControl;
     FLayout: Integer;
@@ -61,6 +63,7 @@ type
     procedure ConfigureConverters(Sender: TObject);
     procedure Tick(Sender: TObject);
     procedure QueryClose(Sender: TObject; var CanClose: Boolean);
+    procedure LayoutFooter;
     procedure Reflow(Sender: TObject);
     procedure MonitorDpiChanged(Sender: TObject; OldDPI, NewDPI: Integer);
     function DisplayTitle(BookIndex: Integer): string;
@@ -172,7 +175,7 @@ begin
 end;
 
 constructor TBookSendOptionsForm.Create(AOwner: TComponent);
-var Footer: TPanel; Button: TButton;
+var Button: TButton;
   function S(Value: Integer): Integer;
   begin Result:=MulDiv(Value,PixelsPerInch,96); end;
   function LabelControl(const Name, Text: string): TLabel;
@@ -196,8 +199,8 @@ begin
   ClientWidth:=S(780); ClientHeight:=S(560);
   FLayout:=EnsureRange(Settings.SaveAsLayout,0,2);
   Constraints.MinWidth:=S(640)+Width-ClientWidth; Constraints.MinHeight:=S(430)+Height-ClientHeight;
-  Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
-  Footer.BevelOuter:=bvNone; Footer.Height:=S(56);
+  FFooter:=TPanel.Create(Self); FFooter.Parent:=Self; FFooter.Align:=alBottom;
+  FFooter.BevelOuter:=bvNone; FFooter.Height:=S(56);
   FContent:=TSaveScrollBox.Create(Self); FContent.Parent:=Self; FContent.Align:=alClient;
   FContent.BorderStyle:=bsNone; FContent.HorzScrollBar.Visible:=False;
   FTabs:=TTabControl.Create(Self); FTabs.Parent:=FContent; FTabs.Name:='SaveSections';
@@ -278,11 +281,11 @@ begin
   FCollision.ItemIndex:=Ord(Settings.SaveAsNameCollision);
   FNamesToggle:=TButton.Create(Self); FNamesToggle.Parent:=FContent;
   FNamesToggle.Name:='ToggleSaveNaming'; FNamesToggle.Caption:='Имена и папки ▾'; FNamesToggle.OnClick:=ToggleNames;
-  FView:=TButton.Create(Self); FView.Parent:=Footer; FView.Name:='SaveView'; FView.Caption:='Вид ▾';
-  FView.SetBounds(S(20),S(13),S(70),S(30)); FView.OnClick:=ShowViewMenu;
-  FConfigureConverters:=TButton.Create(Self); FConfigureConverters.Parent:=Footer;
+  FView:=TButton.Create(Self); FView.Parent:=FFooter; FView.Name:='SaveView'; FView.Caption:='Вид ▾';
+  FView.OnClick:=ShowViewMenu;
+  FConfigureConverters:=TButton.Create(Self); FConfigureConverters.Parent:=FFooter;
   FConfigureConverters.Name:='ConfigureExternalConverters'; FConfigureConverters.Caption:='Внешние конвертеры…';
-  FConfigureConverters.SetBounds(S(100),S(13),S(164),S(30)); FConfigureConverters.OnClick:=ConfigureConverters;
+  FConfigureConverters.OnClick:=ConfigureConverters;
   FView.Hint:='Расположение элементов окна'; FView.ShowHint:=True;
   FViewMenu:=TPopupMenu.Create(Self); FViewMenu.Name:='SaveViewMenu'; FViewMenu.AutoHotkeys:=maManual;
   for var I:=0 to High(SaveLayoutCaptions) do
@@ -291,10 +294,10 @@ begin
     Item.Caption:=SaveLayoutCaptions[I]; Item.RadioItem:=True; Item.GroupIndex:=1;
     Item.Checked:=I=FLayout; Item.OnClick:=ChangeView; FViewMenu.Items.Add(Item);
   end;
-  FSend:=TButton.Create(Self); FSend.Parent:=Footer; FSend.Name:='SendBooks'; FSend.Caption:='Сохранить';
-  FSend.SetBounds(Footer.ClientWidth-S(270),S(13),S(120),S(30)); FSend.Anchors:=[akTop,akRight]; FSend.Default:=True; FSend.OnClick:=Send;
-  Button:=TButton.Create(Self); Button.Parent:=Footer; Button.Name:='CancelSending'; Button.Caption:='Отмена';
-  Button.SetBounds(Footer.ClientWidth-S(140),S(13),S(120),S(30)); Button.Anchors:=[akTop,akRight]; Button.Cancel:=True; Button.ModalResult:=mrCancel;
+  FSend:=TButton.Create(Self); FSend.Parent:=FFooter; FSend.Name:='SendBooks'; FSend.Caption:='Сохранить';
+  FSend.Default:=True; FSend.OnClick:=Send;
+  FCancel:=TButton.Create(Self); FCancel.Parent:=FFooter; FCancel.Name:='CancelSending'; FCancel.Caption:='Отмена';
+  FCancel.Cancel:=True; FCancel.ModalResult:=mrCancel;
   FTimer:=TTimer.Create(Self); FTimer.Enabled:=False; FTimer.Interval:=150; FTimer.OnTimer:=Tick;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,FContent,'book-export','Как сохранить копии книг',
     'Выберите папку и формат копий.',
@@ -335,6 +338,35 @@ end;
 procedure TBookSendOptionsForm.MonitorDpiChanged(Sender: TObject; OldDPI, NewDPI: Integer);
 begin
   Reflow(Sender);
+end;
+
+procedure TBookSendOptionsForm.LayoutFooter;
+var Margin, Gap, Top, ActionTop, ButtonHeight, ViewWidth, ConfigureWidth, SendWidth,
+  CancelWidth, SendLeft, CancelLeft: Integer;
+  function S(Value: Integer): Integer;
+  begin Result:=MulDiv(Value,PixelsPerInch,96); end;
+  function MeasureButton(Button: TButton; MinWidth: Integer): Integer;
+  begin
+    Canvas.Font.Assign(Button.Font);
+    ButtonHeight:=Max(ButtonHeight,Canvas.TextHeight('Mg')+S(12));
+    Result:=Max(S(MinWidth),Canvas.TextWidth(Button.Caption)+S(24));
+  end;
+begin
+  Margin:=S(20); Gap:=S(10); Top:=S(13); ActionTop:=Top;
+  ButtonHeight:=S(30);
+  ViewWidth:=MeasureButton(FView,70);
+  ConfigureWidth:=MeasureButton(FConfigureConverters,164);
+  SendWidth:=MeasureButton(FSend,120);
+  CancelWidth:=MeasureButton(FCancel,120);
+  CancelLeft:=FFooter.ClientWidth-Margin-CancelWidth;
+  SendLeft:=CancelLeft-Gap-SendWidth;
+  if Margin+ViewWidth+Gap+ConfigureWidth+Gap>SendLeft then
+    Inc(ActionTop,ButtonHeight+Gap);
+  FFooter.Height:=ActionTop+ButtonHeight+Top;
+  FView.SetBounds(Margin,Top,ViewWidth,ButtonHeight);
+  FConfigureConverters.SetBounds(Margin+ViewWidth+Gap,Top,ConfigureWidth,ButtonHeight);
+  FSend.SetBounds(SendLeft,ActionTop,SendWidth,ButtonHeight);
+  FCancel.SetBounds(CancelLeft,ActionTop,CancelWidth,ButtonHeight);
 end;
 
 procedure TBookSendOptionsForm.SetBooks(const Books: TArray<TBookRecord>);
@@ -867,6 +899,7 @@ begin
   if FInitializing or FReflowing or not Assigned(FContent) or not Assigned(FPreview) then Exit;
   FReflowing:=True; SavedScroll:=FContent.VertScrollBar.Position;
   try
+    LayoutFooter;
     External:=Choice.ExternalConverter.ID<>'';
     ShowReasons:=FHasEstimateAttempt;
     for var Item in FItems do if Item.ErrorText<>'' then ShowReasons:=True;
