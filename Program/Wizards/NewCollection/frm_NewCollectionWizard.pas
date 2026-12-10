@@ -190,7 +190,8 @@ begin
     'После создания выберите файлы. Живые папки и дополнительные INPX можно подключить из меню «Коллекция». Набор жанров задаёт рубрики каталога.',
     HelpContext,'');
   FToolGuide.Name:='NewCollectionContextGuide';
-  FToolGuide.HelpButton.Left:=12;
+  FToolGuide.HelpButton.SetBounds(MulDiv(12,PixelsPerInch,96),MulDiv(8,PixelsPerInch,96),
+    MulDiv(28,PixelsPerInch,96),MulDiv(28,PixelsPerInch,96));
   FToolGuide.HelpButton.Anchors:=[akLeft,akTop];
 end;
 

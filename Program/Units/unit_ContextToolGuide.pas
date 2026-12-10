@@ -99,15 +99,16 @@ begin
 end;
 
 procedure TContextToolGuide.EnsurePopup;
-var Preferences:string;
+var Preferences:string; PPI: Integer;
 begin
   if Assigned(FPopup) then Exit;
   FPopup:=TContextGuidePopup.CreateNew(Self); FPopup.Name:='ToolGuidePopup'+FTopic.Replace('-','');
   FPopup.Caption:=FTitle; FPopup.BorderStyle:=bsSizeToolWin; FPopup.Position:=poDesigned;
   FPopup.PopupMode:=pmExplicit; FPopup.PopupParent:=FHost;
-  FPopup.PixelsPerInch:=96; FPopup.Font.PixelsPerInch:=96;
+  PPI:=FHost.PixelsPerInch;
+  FPopup.ScaleForPPI(PPI);
   FPopup.Font.Name:='Segoe UI'; FPopup.Font.Size:=10;
-  FPopup.ClientWidth:=520; FPopup.ClientHeight:=260;
+  FPopup.ClientWidth:=MulDiv(520,PPI,96); FPopup.ClientHeight:=MulDiv(260,PPI,96);
   FBody:=TScrollBox.Create(FPopup); FBody.Parent:=FPopup; FBody.Align:=alClient;
   FBody.Name:='ToolGuideBody'; FBody.BorderStyle:=bsNone;
   FBody.HorzScrollBar.Visible:=False; FBody.VertScrollBar.Tracking:=True;
@@ -120,8 +121,6 @@ begin
   FGuide.OnResize:=GuideResized;
   FPopup.OnResize:=PopupResized; FPopup.OnClose:=PopupClose;
   FPopup.KeyPreview:=True; FPopup.OnKeyDown:=PopupKey;
-  FLayout:=True;
-  try FPopup.ScaleForPPI(Max(96,FHost.Font.PixelsPerInch)); finally FLayout:=False; end;
   if FReaderSettingsFile<>'' then
   begin
     var HostForm:=TForm(FHost);
@@ -137,7 +136,7 @@ begin
   if FLayout or FDestroying or not Assigned(FGuide) then Exit;
   FLayout:=True;
   try
-    var PPI:=Max(96,FHost.Font.PixelsPerInch);
+    var PPI:=FHost.PixelsPerInch;
     var Work:=FHost.Monitor.WorkareaRect; var Margin:=MulDiv(12,PPI,96);
     FPopup.ClientWidth:=Min(MulDiv(520,PPI,96),Max(200,Work.Width-2*Margin));
     FGuide.Width:=FBody.ClientWidth;

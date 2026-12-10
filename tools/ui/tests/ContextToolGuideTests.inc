@@ -75,6 +75,22 @@ var OriginalTheme:Boolean; Host,Popup:TForm; Tool:TContextToolGuide; Guide:TFirs
       Host.ClientWidth:=MulDiv(BaseWidth,PPI,BasePPI);
       Host.ClientHeight:=MulDiv(BaseHeight,PPI,BasePPI);
     end;
+    if Kind=6 then
+    begin
+      var SaveButton:=Host.FindComponent('SendBooks') as TButton;
+      var ConvertButton:=Host.FindComponent('ConfigureExternalConverters') as TButton;
+      Host.Canvas.Font.Assign(ConvertButton.Font);
+      Require((ConvertButton.Width>=Host.Canvas.TextWidth(ConvertButton.Caption)+MulDiv(12,PPI,96)) and
+        (ConvertButton.BoundsRect.Right<SaveButton.Left), 'Save footer buttons are clipped or overlap');
+    end;
+    if Kind=10 then
+    begin
+      var ForwardButton:=Host.FindComponent('btnForward') as TButton;
+      var CancelButton:=Host.FindComponent('btnCancel') as TButton;
+      Host.Canvas.Font.Assign(ForwardButton.Font);
+      Require((ForwardButton.Width>=Host.Canvas.TextWidth(ForwardButton.Caption)+MulDiv(12,PPI,96)) and
+        (ForwardButton.BoundsRect.Right<CancelButton.Left), 'Wizard navigation buttons are clipped or overlap');
+    end;
     Host.Show;
     Tool:=Host.FindComponent(Names[Kind]) as TContextToolGuide;
     Require(Assigned(Tool) and Assigned(Tool.HelpButton.OnClick),'Tool-local help button is absent');
@@ -112,6 +128,8 @@ var OriginalTheme:Boolean; Host,Popup:TForm; Tool:TContextToolGuide; Guide:TFirs
       Require((Bounds.Height<=LabelControl.Height) and
         (LabelControl.BoundsRect.Bottom<=Guide.ClientHeight),'Guide text is clipped');
     end;
+    Require((Guide.FindComponent('GuideSummary') as TLabel).Font.Height=
+      (Guide.FindComponent('GuideDetails') as TLabel).Font.Height,'Guide summary and details use different text scales');
     Require(Guide.FindComponent('GuideContextHelp')=nil,'Popup contains a redundant help button');
     Require(TControl(Guide.FindComponent('GuideSummary')).Width=TControl(Guide.FindComponent('GuideDetails')).Width,
       'Popup still reserves a help-button column');

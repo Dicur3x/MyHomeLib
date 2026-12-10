@@ -62,6 +62,7 @@ type
     procedure Tick(Sender: TObject);
     procedure QueryClose(Sender: TObject; var CanClose: Boolean);
     procedure Reflow(Sender: TObject);
+    procedure MonitorDpiChanged(Sender: TObject; OldDPI, NewDPI: Integer);
     function DisplayTitle(BookIndex: Integer): string;
     procedure ListData(Sender: TObject; Item: TListItem);
     procedure ListInfoTip(Sender: TObject; Item: TListItem; var InfoTip: string);
@@ -172,6 +173,8 @@ end;
 
 constructor TBookSendOptionsForm.Create(AOwner: TComponent);
 var Footer: TPanel; Button: TButton;
+  function S(Value: Integer): Integer;
+  begin Result:=MulDiv(Value,PixelsPerInch,96); end;
   function LabelControl(const Name, Text: string): TLabel;
   begin
     Result:=TLabel.Create(Self); Result.Parent:=FContent; Result.Name:=Name;
@@ -187,11 +190,14 @@ begin
   inherited CreateNew(AOwner); FInitializing:=True;
   Name:='BookSendOptions'; Caption:='Сохранить как';
   Position:=poMainFormCenter; BorderStyle:=bsSizeable;
-  Font.Name:='Segoe UI'; Font.Size:=9; ClientWidth:=780; ClientHeight:=560;
+  if AOwner is TCustomForm then ScaleForPPI(TCustomForm(AOwner).PixelsPerInch)
+  else ScaleForPPI(Screen.PixelsPerInch);
+  Font.Name:='Segoe UI'; Font.Size:=9;
+  ClientWidth:=S(780); ClientHeight:=S(560);
   FLayout:=EnsureRange(Settings.SaveAsLayout,0,2);
-  Constraints.MinWidth:=640+Width-ClientWidth; Constraints.MinHeight:=430+Height-ClientHeight;
+  Constraints.MinWidth:=S(640)+Width-ClientWidth; Constraints.MinHeight:=S(430)+Height-ClientHeight;
   Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
-  Footer.BevelOuter:=bvNone; Footer.Height:=56;
+  Footer.BevelOuter:=bvNone; Footer.Height:=S(56);
   FContent:=TSaveScrollBox.Create(Self); FContent.Parent:=Self; FContent.Align:=alClient;
   FContent.BorderStyle:=bsNone; FContent.HorzScrollBar.Visible:=False;
   FTabs:=TTabControl.Create(Self); FTabs.Parent:=FContent; FTabs.Name:='SaveSections';
@@ -273,10 +279,10 @@ begin
   FNamesToggle:=TButton.Create(Self); FNamesToggle.Parent:=FContent;
   FNamesToggle.Name:='ToggleSaveNaming'; FNamesToggle.Caption:='Имена и папки ▾'; FNamesToggle.OnClick:=ToggleNames;
   FView:=TButton.Create(Self); FView.Parent:=Footer; FView.Name:='SaveView'; FView.Caption:='Вид ▾';
-  FView.SetBounds(20,13,70,30); FView.OnClick:=ShowViewMenu;
+  FView.SetBounds(S(20),S(13),S(70),S(30)); FView.OnClick:=ShowViewMenu;
   FConfigureConverters:=TButton.Create(Self); FConfigureConverters.Parent:=Footer;
   FConfigureConverters.Name:='ConfigureExternalConverters'; FConfigureConverters.Caption:='Внешние конвертеры…';
-  FConfigureConverters.SetBounds(100,13,164,30); FConfigureConverters.OnClick:=ConfigureConverters;
+  FConfigureConverters.SetBounds(S(100),S(13),S(164),S(30)); FConfigureConverters.OnClick:=ConfigureConverters;
   FView.Hint:='Расположение элементов окна'; FView.ShowHint:=True;
   FViewMenu:=TPopupMenu.Create(Self); FViewMenu.Name:='SaveViewMenu'; FViewMenu.AutoHotkeys:=maManual;
   for var I:=0 to High(SaveLayoutCaptions) do
@@ -286,18 +292,18 @@ begin
     Item.Checked:=I=FLayout; Item.OnClick:=ChangeView; FViewMenu.Items.Add(Item);
   end;
   FSend:=TButton.Create(Self); FSend.Parent:=Footer; FSend.Name:='SendBooks'; FSend.Caption:='Сохранить';
-  FSend.SetBounds(510,13,120,30); FSend.Anchors:=[akTop,akRight]; FSend.Default:=True; FSend.OnClick:=Send;
+  FSend.SetBounds(Footer.ClientWidth-S(270),S(13),S(120),S(30)); FSend.Anchors:=[akTop,akRight]; FSend.Default:=True; FSend.OnClick:=Send;
   Button:=TButton.Create(Self); Button.Parent:=Footer; Button.Name:='CancelSending'; Button.Caption:='Отмена';
-  Button.SetBounds(640,13,120,30); Button.Anchors:=[akTop,akRight]; Button.Cancel:=True; Button.ModalResult:=mrCancel;
+  Button.SetBounds(Footer.ClientWidth-S(140),S(13),S(120),S(30)); Button.Anchors:=[akTop,akRight]; Button.Cancel:=True; Button.ModalResult:=mrCancel;
   FTimer:=TTimer.Create(Self); FTimer.Enabled:=False; FTimer.Interval:=150; FTimer.OnTimer:=Tick;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,FContent,'book-export','Как сохранить копии книг',
-    'Выберите папку и формат копий. Исходные книги останутся на месте.',
-    '1. Оставьте исходный формат или выберите формат для вашей читалки.'+sLineBreak+
+    'Выберите папку и формат копий.',
+    '1. Выберите формат для читалки. Исходные книги останутся на месте.'+sLineBreak+
     '2. «Оценить размер» проверит параметры без записи. Итоговый размер может отличаться от оценки.'+sLineBreak+
     '3. В «Имена и папки» проверьте имя будущего файла и выберите, что делать, если оно уже занято.',
     HELP_BOOK_EXPORT,'');
   FToolGuide.Name:='BookExportContextGuide';
-  OnResize:=Reflow; OnCloseQuery:=QueryClose;
+  OnResize:=Reflow; OnAfterMonitorDpiChanged:=MonitorDpiChanged; OnCloseQuery:=QueryClose;
   FInitializing:=False; SetBooks(nil); ApplyMHLControlTheme(Self); Changed(FFormat);
 end;
 
@@ -321,12 +327,14 @@ begin
 end;
 
 procedure TBookSendOptionsForm.ScaleForPPI(NewPPI: Integer);
-var OldPPI, W, H: Integer;
 begin
-  OldPPI:=PixelsPerInch; W:=ClientWidth; H:=ClientHeight; inherited;
-  if (OldPPI>0) and (NewPPI<>OldPPI) then
-  begin ClientWidth:=MulDiv(W,NewPPI,OldPPI); ClientHeight:=MulDiv(H,NewPPI,OldPPI); end;
+  inherited;
   Reflow(nil);
+end;
+
+procedure TBookSendOptionsForm.MonitorDpiChanged(Sender: TObject; OldDPI, NewDPI: Integer);
+begin
+  Reflow(Sender);
 end;
 
 procedure TBookSendOptionsForm.SetBooks(const Books: TArray<TBookRecord>);
@@ -798,7 +806,7 @@ end;
 
 procedure TBookSendOptionsForm.Reflow(Sender: TObject);
 var X, Y, W, TotalWidth, StartY, LeftBottom, RightX, RightWidth,
-  Margin, Gap, SavedScroll, RowHeight: Integer;
+  Margin, Gap, SavedScroll, RowHeight, CheckWidth: Integer;
   ShowReasons, ShowSettings, ShowResults, ShowNames, Columns, External: Boolean;
   function S(Value: Integer): Integer;
   begin Result:=MulDiv(Value,PixelsPerInch,96); end;
@@ -862,7 +870,8 @@ begin
     External:=Choice.ExternalConverter.ID<>'';
     ShowReasons:=FHasEstimateAttempt;
     for var Item in FItems do if Item.ErrorText<>'' then ShowReasons:=True;
-    FContent.VertScrollBar.Position:=0; Margin:=S(20); Gap:=S(7); RowHeight:=S(28);
+    FContent.VertScrollBar.Position:=0; Margin:=S(20); Gap:=S(7);
+    Canvas.Font.Assign(Font); RowHeight:=Max(S(28),Canvas.TextHeight('Mg')+S(10));
     for var Pass:=1 to 2 do
     begin
       X:=Margin; Y:=S(16); TotalWidth:=Max(S(300),FContent.ClientWidth-2*Margin); W:=TotalWidth;
@@ -907,9 +916,11 @@ begin
       begin
         if FMoreFormats.Visible then
         begin
-          FFormatLabel.SetBounds(X,Y,W-S(122),RowHeight);
+          Canvas.Font.Assign(FMoreFormats.Font);
+          CheckWidth:=Max(S(118),Canvas.TextWidth(FMoreFormats.Caption)+S(24));
+          FFormatLabel.SetBounds(X,Y,W-CheckWidth-Gap,RowHeight);
           FFormatLabel.Layout:=tlCenter;
-          FMoreFormats.SetBounds(X+W-S(118),Y,S(118),RowHeight); Inc(Y,RowHeight+Gap);
+          FMoreFormats.SetBounds(X+W-CheckWidth,Y,CheckWidth,RowHeight); Inc(Y,RowHeight+Gap);
         end
         else Text(FFormatLabel);
         Place(FFormat,RowHeight);
@@ -924,9 +935,11 @@ begin
         end;
         if FImages.Visible then
         begin
-          FImagesLabel.SetBounds(X,Y,W-S(125),RowHeight);
+          Canvas.Font.Assign(FGrayscale.Font);
+          CheckWidth:=Max(S(125),Canvas.TextWidth(FGrayscale.Caption)+S(24));
+          FImagesLabel.SetBounds(X,Y,W-CheckWidth-Gap,RowHeight);
           FImagesLabel.Layout:=tlCenter;
-          FGrayscale.SetBounds(X+W-S(125),Y,S(125),RowHeight); Inc(Y,RowHeight+Gap);
+          FGrayscale.SetBounds(X+W-CheckWidth,Y,CheckWidth,RowHeight); Inc(Y,RowHeight+Gap);
           if Columns then Place(FImages,RowHeight)
           else
           begin

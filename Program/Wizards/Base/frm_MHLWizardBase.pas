@@ -76,7 +76,7 @@ var
 implementation
 
 uses
-  unit_Localization;
+  System.Math, unit_Localization;
 
 resourcestring
   rstrCaptionCancel = 'Отмена';
@@ -85,6 +85,9 @@ resourcestring
 {$R *.dfm}
 
 procedure TMHLWizardBase.DoCreate;
+var ButtonWidth, ButtonHeight, ButtonLeft, Margin, Gap: Integer;
+  function S(Value: Integer): Integer;
+  begin Result:=MulDiv(Value,PixelsPerInch,96); end;
 begin
   inherited;
   Localize(Self);
@@ -95,9 +98,18 @@ begin
   else
     btnForward.Caption := StringReplace(btnForward.Caption, '>', '→', []);
   btnBackward.Caption := StringReplace(btnBackward.Caption, '<', '←', []);
-  btnForward.Width := 96; btnBackward.Width := 96; btnCancel.Width := 96;
-  btnCancel.Left := ClientWidth - 12 - 96;
-  btnForward.Left := btnCancel.Left - 8 - 96; btnBackward.Left := btnForward.Left - 8 - 96;
+  Margin:=S(12); Gap:=S(8);
+  Canvas.Font.Assign(btnForward.Font);
+  ButtonWidth:=Max(S(96),Max(Canvas.TextWidth(btnForward.Caption),
+    Max(Canvas.TextWidth(btnBackward.Caption),Canvas.TextWidth(btnCancel.Caption)))+S(22));
+  ButtonHeight:=Max(S(25),Canvas.TextHeight('Mg')+S(10));
+  pnButtons.Height:=Max(pnButtons.Height,ButtonHeight+2*Gap);
+  ButtonLeft:=pnButtons.ClientWidth-Margin-ButtonWidth;
+  btnCancel.SetBounds(ButtonLeft,Gap,ButtonWidth,ButtonHeight);
+  Dec(ButtonLeft,ButtonWidth+Gap);
+  btnForward.SetBounds(ButtonLeft,Gap,ButtonWidth,ButtonHeight);
+  Dec(ButtonLeft,ButtonWidth+Gap);
+  btnBackward.SetBounds(ButtonLeft,Gap,ButtonWidth,ButtonHeight);
 end;
 
 function TMHLWizardBase.AddPage(pageClass: TWizardPageClass): TWizardPageBase;

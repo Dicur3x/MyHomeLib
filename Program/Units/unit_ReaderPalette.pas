@@ -31,6 +31,8 @@ type
   private
     FDeferredChoices: string;
     procedure LoadChoices;
+    procedure EnsureItemHeight;
+    procedure CMFontChanged(var Message: TMessage); message CM_FONTCHANGED;
   protected
     procedure DropDown; override;
     procedure KeyDown(var Key: Word; Shift: TShiftState); override;
@@ -320,7 +322,27 @@ begin
 end;
 
 constructor TReaderPaletteCombo.Create(AOwner: TComponent);
-begin inherited; StyleName:='Windows'; StyleElements:=[]; Style:=csOwnerDrawFixed; end;
+begin
+  inherited;
+  StyleName:='Windows'; StyleElements:=[]; Style:=csOwnerDrawFixed;
+  EnsureItemHeight;
+end;
+
+procedure TReaderPaletteCombo.EnsureItemHeight;
+var Required: Integer;
+begin
+  // An owner-drawn combo starts with a 16-pixel item, even if it is
+  // created after its parent has already changed to a larger monitor DPI.
+  Required:=Max(MulDiv(16,Font.PixelsPerInch,96),Abs(Font.Height)+MulDiv(4,Font.PixelsPerInch,96));
+  if ItemHeight<Required then ItemHeight:=Required;
+end;
+
+procedure TReaderPaletteCombo.CMFontChanged(var Message: TMessage);
+begin
+  inherited;
+  if not (csDestroying in ComponentState) and (Style in [csOwnerDrawFixed,csOwnerDrawVariable]) then
+    EnsureItemHeight;
+end;
 
 procedure TReaderPaletteCombo.SetDeferredChoices(const Choices, Current: string);
 begin

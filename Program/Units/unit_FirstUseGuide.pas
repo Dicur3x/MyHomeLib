@@ -92,7 +92,6 @@ begin
     FHelp.Hint := 'Об этом разделе'; FHelp.ShowHint := True; FHelp.OnClick := ShowGuide;
   end;
   Parent := AParent; Align := alTop; Top := 0;
-  if not ShowHelpButton then FSummary.Font.Style := [fsBold];
   Layout;
 end;
 
@@ -121,6 +120,12 @@ begin
     if not Assigned(FHelp) then
     begin
       Margin := S(12); Gap := S(8);
+      if (FSummary.Font.Height<>FDetails.Font.Height) or not (fsBold in FSummary.Font.Style) then
+      begin
+        FSummary.Font.Assign(FDetails.Font);
+        FSummary.Font.Height:=FDetails.Font.Height;
+        FSummary.Font.Style:=[fsBold];
+      end;
     end;
     WidthAvailable := Max(S(100),ClientWidth-2*Margin);
     Y := Margin;
