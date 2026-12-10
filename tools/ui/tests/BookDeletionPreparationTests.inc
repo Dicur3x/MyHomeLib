@@ -130,6 +130,7 @@ begin
     Queue:=TArchiveDeletionQueue.Create(Tasks,Root+'journals',True);
     try
       var Applied:=0; var Submitted:=0;
+      var Timeout:=Max(15000,StrToIntDef(GetEnvironmentVariable('HOMELIBRE_ARCHIVE_REGRESSION_TIMEOUT_MS'),15000));
       Queue.Start; var Started:=GetTickCount64;
       repeat
         Application.ProcessMessages;
@@ -140,11 +141,19 @@ begin
           Inc(Applied,TBookDeletionBinding.Parse(Receipts[Submitted].CatalogueBinding).CommitRecords(User));
           Queue.CatalogueCommitted(Receipts[Submitted].Index); Inc(Submitted);
         end;
-        if GetTickCount64-Started>15000 then
-        begin Queue.StopAfterCurrentArchive; raise Exception.Create('Owned prepared queue exceeded guard'); end;
+        if GetTickCount64-Started>UInt64(Timeout) then
+        begin
+          var State:=Queue.Status;
+          Queue.StopAfterCurrentArchive;
+          raise Exception.CreateFmt('Owned prepared queue exceeded guard at archive %d/%d (%s), '+
+            'stage %s (%d/%d), receipts %d, catalogue confirmations %d',
+            [State.ArchiveIndex,State.ArchiveCount,ExtractFileName(State.Archive),
+             State.Stage,State.Done,State.Total,Length(Receipts),Submitted]);
+        end;
         if not Queue.Status.Finished then Sleep(1);
       until Queue.Status.Finished;
       Queue.WaitFor; Receipts:=Queue.Results;
+      Writeln('TRACE prepared archive queue ms=',GetTickCount64-Started);
       for var Receipt in Receipts do
         Writeln('TRACE owner receipt index=',Receipt.Index,' verified=',Receipt.FilesVerified,
           ' committed=',Receipt.CatalogueCommitted,' acknowledged=',Receipt.Acknowledged,' error=',Receipt.Error);

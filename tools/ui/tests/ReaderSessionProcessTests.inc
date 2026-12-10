@@ -105,7 +105,7 @@ begin
     if (RecentTarget=0) and (VolumeTarget=0) and (GroupMarker='') then
     begin
       Elapsed:=GetTickCount64-PageStarted; MaxPageMS:=Max(MaxPageMS,Elapsed); Inc(TotalPageMS,Elapsed);
-      Require(Elapsed<1500,'Independent reader page turn blocks for seconds');
+      Require(Elapsed<1500,Format('Independent reader page turn %d took %d ms',[Pages,Elapsed]));
       if Pages<5 then
       begin Inc(Pages); PageStarted:=GetTickCount64; View.NextPage; Exit; end;
       Require(View.TextPosition>InitialPosition,'Independent reader did not move through the text');
