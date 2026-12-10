@@ -106,7 +106,7 @@ modes.push('component-removal','component-usage','component-maintenance');
 modes.push('component-inventory-ui');
 // Interactive foreground/idle lifecycle check, opt in through its explicit mode.
 if (viewsMode==='component-monthly-lifecycle') modes.push('component-monthly-lifecycle');
-modes.push('explorer-file-drop');
+modes.push('explorer-file-drop', 'unified-book-import');
 if (process.env.HOMELIB_FORMAT_COMPONENT_PACKAGES || viewsMode === 'component-receipts') modes.push('component-receipts');
 modes.push('ibk-components');
 modes.push('ibk-download-live');
@@ -136,6 +136,7 @@ modes.push('catalog-metadata-editor','selector-counts','export-progress-colors')
 const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source', 'save-catalogue-metadata'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
+  "unified-book-import": ["PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash"],
   "missing-record-selection": ["PASS owner-data missing book preview enables Delete for a native Shift range"],
   "backup-restore": ["PASS snapshot restore creates an isolated catalog"],
   'library-update-apply': [
