@@ -1,9 +1,9 @@
 ﻿type
   TFileDropPromptProbe = class
   public
-    ExpectedPrompt: string;
+    ExpectedSources: TArray<string>;
     Reply: Integer;
-    PromptSeen, KeepSource: Boolean;
+    PromptSeen, KeepSource, SkipDuplicates, StartedScan: Boolean;
     procedure Poll(Sender: TObject);
   end;
 
@@ -69,25 +69,39 @@ begin
       Active.ModalResult := mrOk;
     Exit;
   end;
-  if not Assigned(Active) or (Active = frmMain) then Exit;
-  for var Index := 0 to Active.ComponentCount - 1 do
+  if not (Active is TfrmBookImport) then Exit;
+  if not StartedScan then
   begin
-    var Item := Active.Components[Index];
-    if (Item is TLabel) and (TLabel(Item).Caption = ExpectedPrompt) then
+    var Sources := Active.FindComponent('ImportSources') as TListBox;
+    Require(Assigned(Sources) and (Sources.Count=Length(ExpectedSources)),
+      'The unified import did not receive the dropped sources');
+    for var Path in ExpectedSources do
+      Require(Sources.Items.IndexOf(Path)>=0,'A dropped file was missing from the import sources');
+    var KeepFile := Active.FindComponent('ImportKeepSource') as TCheckBox;
+    Require(Assigned(KeepFile) and not KeepFile.Checked,'Explicit files must default to making a copy');
+    KeepFile.Checked := KeepSource;
+    (Active.FindComponent('SkipImportDuplicates') as TCheckBox).Checked := SkipDuplicates;
+    if Reply=mrYes then
     begin
-      var KeepFile := Active.FindComponent('ImportKeepSource') as TCheckBox;
-      Require(Assigned(KeepFile) and not KeepFile.Checked, 'The import dialog must default to making a copy');
-      KeepFile.Checked := KeepSource;
-      PromptSeen := True;
-      Active.ModalResult := Reply;
+      StartedScan := True;
+      (Active.FindComponent('ScanImport') as TButton).Click;
       Exit;
     end;
+    PromptSeen := True;
+    Active.ModalResult := mrCancel;
+    Exit;
+  end;
+  var ImportButton := Active.FindComponent('ApplyImport') as TButton;
+  if ImportButton.Enabled then
+  begin
+    PromptSeen := True;
+    ImportButton.Click;
   end;
 end;
 
 procedure TestExplorerFileDrop(const Catalog, OtherCatalog: IBookCollection);
 var
-  Folder, First, Second, FirstHash, SecondHash, Name, SavedDirectory, LaunchDirectory, LinkedArchive: string;
+  Folder, First, Second, FirstHash, SecondHash, SavedDirectory, LaunchDirectory, LinkedArchive: string;
   ReaderReport, OldReaderMode, OldReaderReport: string;
   Watch: TTimer;
   Probe: TFileDropPromptProbe;
@@ -132,7 +146,7 @@ var
     end;
   end;
 
-  procedure DropFiles(const Paths: TArray<string>; const Prompt: string; Reply: Integer;
+  procedure DropFiles(const Paths: TArray<string>; Reply: Integer;
     OnBookList: Boolean = False);
   var
     Header: PDropFiles;
@@ -140,9 +154,10 @@ var
     Files: string;
     Deadline: UInt64;
   begin
-    Probe.ExpectedPrompt := Prompt;
+    Probe.ExpectedSources := Paths;
     Probe.Reply := Reply;
     Probe.PromptSeen := False;
+    Probe.StartedScan := False;
     if OnBookList then DropOnBookList(Paths)
     else
     begin
@@ -198,8 +213,8 @@ begin
   CompressionOptions.Profile:='economy'; CompressionOptions.Grayscale:=True;
   CompressionOptions.ReviewResults:=True; CompressionOptions.WorkRoot:=Settings.AppPath+'compression-work';
   RememberCollectionCompressionWork(TPath.Combine(Settings.DataPath,'compression-work.ini'),Catalog,CompressionOptions);
-  Name := VarToStr(Catalog.GetProperty(PROP_DISPLAYNAME));
   Probe := TFileDropPromptProbe.Create;
+  Probe.SkipDuplicates := True;
   Watch := TTimer.Create(nil);
   SavedDialogs := UseLatestCommonDialogs;
   SavedDirectory := GetCurrentDir;
@@ -210,11 +225,9 @@ begin
     UseLatestCommonDialogs := False;
     Watch.Interval := 30;
     Watch.OnTimer := Probe.Poll;
-    DropFiles(TArray<string>.Create(First),
-      Format('Добавить файл «%s» в коллекцию «%s»?', [ExtractFileName(First), Name]), mrNo);
+    DropFiles(TArray<string>.Create(First),mrNo);
     Require(Length(Catalog.CaptureLocalBooks) = 0, 'A declined drop changed the catalogue');
-    DropFiles(TArray<string>.Create(First, Second),
-      Format('Добавить выбранные файлы (2) в коллекцию «%s»?', [Name]), mrYes, True);
+    DropFiles(TArray<string>.Create(First, Second),mrYes,True);
     Require(Length(Catalog.CaptureLocalBooks) = 2, 'The accepted drop did not import both books');
     Require(Length(OtherCatalog.CaptureLocalBooks) = 0, 'The drop changed a different collection');
     var ImportedFolder := TPath.Combine(Catalog.CollectionRoot,'HomeLibre-local-books');
@@ -233,8 +246,8 @@ begin
     finally Zip.Free; end;
     var ArchiveHash := THashSHA2.GetHashStringFromFile(LinkedArchive);
     Probe.KeepSource := True;
-    DropFiles([First, LinkedArchive],
-      Format('Добавить выбранные файлы (2) в коллекцию «%s»?', [Name]), mrYes, True);
+    Probe.SkipDuplicates := False;
+    DropFiles([First, LinkedArchive],mrYes,True);
     var LinkedCount := 0;
     for var Entry in Catalog.CaptureLocalBooks do
       if Entry.Book.IsLinkedSource then
@@ -412,6 +425,87 @@ begin
     Probe.Free;
   end;
   Writeln('PASS Windows file-drop message and book list confirm the destination, support cancellation and import multiple books');
+end;
+
+procedure TestUnifiedBookImport(const Catalog: IBookCollection);
+var
+  Root, Nested, Other, First, Alias, Edition, Packed, Copied: string;
+  Options: TBookImportOptions;
+  Scan: TBookImportScan;
+  Worker: TImportLocalBookThread;
+begin
+  RequireIsolatedRegression;
+  Root := TPath.Combine(Settings.AppPath,'unified-import');
+  Nested := TPath.Combine(Root,'books');
+  Other := TPath.Combine(Root,'other');
+  ForceDirectories(Nested);
+  ForceDirectories(Other);
+  ForceDirectories(TPath.Combine(Root,'.caltrash'));
+  First := TPath.Combine(Nested,'first.txt');
+  Alias := TPath.Combine(Other,'alias.txt');
+  Edition := TPath.Combine(Other,'another edition.txt');
+  Packed := TPath.Combine(Nested,'manual.FB2.ZIP');
+  Copied := TPath.Combine(Root,'book copied earlier.txt');
+  TFile.WriteAllText(First,'Identical contents',TEncoding.UTF8);
+  TFile.Copy(First,Alias);
+  TFile.WriteAllText(Edition,'Different contents',TEncoding.UTF8);
+  TFile.WriteAllText(Copied,'Already in the catalogue',TEncoding.UTF8);
+  TFile.WriteAllText(TPath.Combine(Nested,'metadata.opf'),'<package/>',TEncoding.UTF8);
+  TFile.WriteAllText(TPath.Combine(TPath.Combine(Root,'.caltrash'),'deleted.txt'),'Do not import');
+  var Archive := TZipFile.Create;
+  try
+    Archive.Open(Packed,zmWrite);
+    Archive.Add(First,'chapter.txt');
+  finally
+    Archive.Free;
+  end;
+  Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[Copied]);
+  try
+    Worker.Start;
+    Worker.WaitFor;
+    Require(Worker.CommittedChanges,'Could not seed the managed-copy baseline');
+  finally
+    Worker.Free;
+  end;
+  Options := Default(TBookImportOptions);
+  Options.Sources := [Root,Other,First];
+  Options.Recursive := True;
+  Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require(Scan.ErrorMessage='','Import scan failed: '+Scan.ErrorMessage);
+    Require((Scan.Found=5) and (Scan.Duplicates=2),'Preview must skip identical bytes and the previously copied input');
+    for var BookFile in Scan.Files do
+      if SameFileName(BookFile.Path,Edition) then
+        Require(not BookFile.Duplicate,'The preview discarded an equally sized different edition');
+  finally
+    Scan.Free;
+  end;
+  Options.Filter := iffInclude;
+  Options.Extensions := ParseImportExtensions('*.FB2.ZIP');
+  Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,Packed),
+      'Compound extension filter included the wrong files');
+  finally
+    Scan.Free;
+  end;
+  Options.Filter := iffExclude;
+  Options.Recursive := False;
+  Options.Sources := [Root,Nested];
+  Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require((Scan.ErrorMessage='') and (Scan.Found=2) and (Scan.Duplicates=1),
+      'Non-recursive exclusions did not respect multiple explicitly selected folders');
+  finally
+    Scan.Free;
+  end;
+  Writeln('PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash');
 end;
 
 type

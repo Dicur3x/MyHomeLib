@@ -1,4 +1,4 @@
-unit unit_BookImportScan;
+﻿unit unit_BookImportScan;
 
 interface
 
@@ -61,7 +61,7 @@ implementation
 
 uses Winapi.Windows, System.IOUtils, System.Hash, System.SyncObjs, SQLiteWrap,
   unit_CalibreLibrary, unit_LiveFolderScan, unit_ReaderFormats, unit_ReaderOffice,
-  unit_MHLArchiveHelpers, unit_ZipMemberDeletion;
+  unit_ReaderCache, unit_MHLArchiveHelpers, unit_ZipMemberDeletion;
 
 function IsLocalImportFormat(const Extension: string): Boolean;
 begin
@@ -219,12 +219,18 @@ begin
         else
           CalibreRoot := Parent;
       end;
+      if (CalibreRoot<>'') and
+        (IncludeTrailingPathDelimiter(Path).StartsWith(
+          IncludeTrailingPathDelimiter(TPath.Combine(CalibreRoot,CalibreTrashName)),True) or
+         IncludeTrailingPathDelimiter(Path).StartsWith(
+          IncludeTrailingPathDelimiter(TPath.Combine(CalibreRoot,CalibreNotesName)),True)) then Continue;
       if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY)=0 then
         AddFile(Path,(Int64(Data.nFileSizeHigh) shl 32) or Data.nFileSizeLow,True)
       else if not ScanLiveFolder(Path,nil,
         function: Boolean begin Result := Terminated; end,'',
         function(Directory: string): Boolean begin Result := IncludeDirectory(Directory); end,
-        procedure(FileName: string; Size: Int64) begin AddFile(FileName,Size,False); end).Complete then
+        procedure(FileName: string; Size: Int64) begin AddFile(FileName,Size,False); end,
+        procedure(Directory: string) begin Warn(Directory); end).Complete then
         Warn(Path);
     end;
     FFiles := Files.ToArray;

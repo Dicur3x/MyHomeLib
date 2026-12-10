@@ -1,4 +1,4 @@
-unit frm_BookImport;
+﻿unit frm_BookImport;
 
 interface
 
@@ -127,6 +127,9 @@ begin
   FScanButton.Name := 'ScanImport';
   FScanButton.Default := True;
   FSkipDuplicates := AddCheck(Options,'Пропускать дубли',151,161,154,True,RefreshControls);
+  FSkipDuplicates.Name := 'SkipImportDuplicates';
+  FSkipDuplicates.ShowHint := True;
+  FSkipDuplicates.Hint := 'Пропускает уже добавленные пути и одинаковые файлы в выборке или в папке копий HomeLibre.';
 
   Actions := TPanel.Create(Self);
   Actions.Parent := Self;
@@ -261,9 +264,9 @@ begin
   var AddCount := Length(FFiles);
   if FSkipDuplicates.Checked then Dec(AddCount,FDuplicateCount);
   FImportButton.Enabled := AddCount>0;
-  FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d.',
+  FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d. '+
+    'Архив может содержать несколько книг.',
     [Length(FFiles),FDuplicateCount,AddCount]);
-  FStatus.Caption := FStatus.Caption+' Архив может содержать несколько книг.';
   FPreview.Invalidate;
 end;
 

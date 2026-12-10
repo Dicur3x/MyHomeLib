@@ -26,7 +26,8 @@ type
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
   const Canceled: TFunc<Boolean> = nil; const MetadataName: string = '';
   const SupportsDirectory: TFunc<string,Boolean> = nil;
-  const VisitFile: TProc<string,Int64> = nil): TLiveFolderSnapshot;
+  const VisitFile: TProc<string,Int64> = nil;
+  const OnDirectoryError: TProc<string> = nil): TLiveFolderSnapshot;
 function LiveFolderRootIdentity(const Root: string): string;
 function HoldLiveFolderFile(const Expected: TLiveFolderFile): THandle;
 function PlanLiveFolderChanges(const Previous, Current: TLiveFolderSnapshot;
@@ -131,7 +132,7 @@ end;
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
   const Canceled: TFunc<Boolean>; const MetadataName: string;
   const SupportsDirectory: TFunc<string,Boolean>;
-  const VisitFile: TProc<string,Int64>): TLiveFolderSnapshot;
+  const VisitFile: TProc<string,Int64>; const OnDirectoryError: TProc<string>): TLiveFolderSnapshot;
 var
   Paths: TStack<string>;
   Items: TList<TLiveFolderFile>;
@@ -169,7 +170,9 @@ begin
       if Handle = INVALID_HANDLE_VALUE then
       begin
         if (GetLastError = ERROR_FILE_NOT_FOUND) and DirectoryExists(DeletionNativePath(Folder)) then Continue;
-        Exit;
+        if not Assigned(OnDirectoryError) then Exit;
+        OnDirectoryError(Folder);
+        Continue;
       end;
       try
         repeat
@@ -200,7 +203,11 @@ begin
           if not FindNextFile(Handle,Search) then Break;
         until False;
         Status := GetLastError;
-        if Status <> ERROR_NO_MORE_FILES then Exit;
+        if Status <> ERROR_NO_MORE_FILES then
+        begin
+          if not Assigned(OnDirectoryError) then Exit;
+          OnDirectoryError(Folder);
+        end;
       finally
         Winapi.Windows.FindClose(Handle);
       end;
