@@ -8,7 +8,8 @@ type
   TBookDeletionMemberIndex = class
   private
     FNames: TDictionary<string,string>;
-    FLegacyNames: TDictionary<string,TPair<string,string>>;
+    FFoldedNames: TDictionary<string,string>;
+    FLegacyNames: TDictionary<string,string>;
     FInventory: TArray<string>;
     function Exact(const Name: string): string;
     function TryResolveName(const Name: string; out Member: string; out Ambiguous: Boolean): Boolean;
@@ -43,12 +44,18 @@ begin
   if (Length(Inventory)=0) or (Length(Inventory)>200000) then
     raise EReadError.Create('Неверный список файлов внутри архива.');
   FNames:=TDictionary<string,string>.Create(Length(Inventory));
+  FFoldedNames:=TDictionary<string,string>.Create(Length(Inventory));
   for var Name in Inventory do
   begin
     var Key:=Name.Replace('\','/');
     if (Key='') or FNames.ContainsKey(Key) then
       raise EReadError.Create('В архиве есть неоднозначные имена файлов. Удаление не начато.');
     FNames.Add(Key,Name);
+    if not (Name.EndsWith('/') or Name.EndsWith('\')) then
+    begin
+      var Folded:=Key.ToUpperInvariant;
+      if not FFoldedNames.TryAdd(Folded,Name) then FFoldedNames[Folded]:='';
+    end;
   end;
   FInventory:=Inventory;
 end;
@@ -56,33 +63,40 @@ end;
 destructor TBookDeletionMemberIndex.Destroy;
 begin
   FLegacyNames.Free;
+  FFoldedNames.Free;
   FNames.Free;
   inherited;
 end;
 
 function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string;
   out Ambiguous: Boolean): Boolean;
-var Key, Extension, Stem, ImportedExtension: string; Match: TPair<string,string>;
+var Key, Extension, Stem, ImportedExtension, MatchKey: string;
 
   procedure AddAlias(const Alias, Path: string);
-  var Folded: string; Previous: TPair<string,string>;
+  var Folded, Previous: string;
   begin
     if (Alias='') or SameText(Alias,Path.Replace('\','/')) then Exit;
-    Folded:=LowerCase(Alias);
+    Folded:=Alias.ToUpperInvariant;
     if FLegacyNames.TryGetValue(Folded,Previous) then
     begin
-      if Previous.Value<>Path then FLegacyNames[Folded]:=Default(TPair<string,string>);
+      if Previous<>Path then FLegacyNames[Folded]:='';
     end
-    else FLegacyNames.Add(Folded,TPair<string,string>.Create(Alias,Path));
+    else FLegacyNames.Add(Folded,Path);
   end;
 begin
   Ambiguous:=False;
   Key:=Name.Replace('\','/');
   if FNames.TryGetValue(Key,Member) then
     Exit(not (Member.EndsWith('/') or Member.EndsWith('\')));
+  MatchKey:=Key.ToUpperInvariant;
+  if FFoldedNames.TryGetValue(MatchKey,Member) then
+  begin
+    Ambiguous:=Member='';
+    Exit(not Ambiguous);
+  end;
   if not Assigned(FLegacyNames) then
   begin
-    FLegacyNames:=TDictionary<string,TPair<string,string>>.Create;
+    FLegacyNames:=TDictionary<string,string>.Create;
     for var Path in FInventory do
     begin
       if Path.EndsWith('/') or Path.EndsWith('\') then Continue;
@@ -99,17 +113,10 @@ begin
       if ImportedExtension<>'' then
         AddAlias(Stem+'.'+ImportedExtension,Path);
     end;
-    // The reader checks a case-insensitive full path before using a legacy alias.
-    for var Path in FNames.Keys do
-    begin
-      var Folded:=LowerCase(Path);
-      if FLegacyNames.ContainsKey(Folded) then FLegacyNames[Folded]:=Default(TPair<string,string>);
-    end;
   end;
-  if not FLegacyNames.TryGetValue(LowerCase(Key),Match) then Exit(False);
-  Ambiguous:=Match.Value='';
-  Result:=not Ambiguous and (Match.Key=Key);
-  if Result then Member:=Match.Value;
+  if not FLegacyNames.TryGetValue(MatchKey,Member) then Exit(False);
+  Ambiguous:=Member='';
+  Result:=not Ambiguous;
 end;
 
 function TBookDeletionMemberIndex.TryResolveBookName(const Book: TBookRecord; out Member: string): Boolean;

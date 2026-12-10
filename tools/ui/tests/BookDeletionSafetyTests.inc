@@ -342,7 +342,7 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
 
     ArchivePath:=Root+'legacy-name.zip';
     WriteZip(ArchivePath,['nested/book..epub','other/book.epub','notes/ Chapter?.pdf','notes/a '#9'b.pdf',
-      'serial/Book . часть - 1','serial/Book . Часть-2']);
+      'serial/Book . часть - 1','serial/Book . Часть-2','Case/Book.PDF']);
     ArchiveID:=Insert('INPX trimmed locator','legacy-name.zip','nested/book','.epub');
     AliasID:=Insert('Literal archive locator','legacy-name.zip','nested/book.','.epub');
     OtherID:=Insert('Unrelated EPUB','legacy-name.zip','other/book','.epub');
@@ -350,6 +350,7 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
     var TabID:=Insert('Unrelated old INPX PDF with tab','legacy-name.zip','notes/a b','.pdf');
     var Segment1:=Insert('First legacy USR part','legacy-name.zip','serial/Book','.часть - 1');
     var Segment2:=Insert('Second legacy USR part','legacy-name.zip','serial/Book','.Часть-2');
+    var UpperCaseID:=Insert('Case of old INPX PDF','legacy-name.zip','case/book','.pdf');
     Rows([ArchiveID]);
     AdditionalReviewed:=False;
     Execute(True,False,1,1,0,nil,20000,
@@ -359,16 +360,39 @@ var PrivateID, OnlineID, ExternalID, RawID, ArchiveID, OtherID, PrivateFBD, Fail
         if string(Details.Caption).Contains('дополнительные записи (1)') then AdditionalReviewed:=True;
       end);
     Require(AdditionalReviewed and not Exists(ArchiveID) and not Exists(AliasID) and Exists(OtherID) and
-      Exists(NextID) and Exists(TabID) and Exists(Segment1) and Exists(Segment2),
+      Exists(NextID) and Exists(TabID) and Exists(Segment1) and Exists(Segment2) and Exists(UpperCaseID),
       'Deletion did not bind the exact and legacy catalogue locators to the same EPUB');
     var Zip:=TZipFile.Create;
     try
       Zip.Open(ArchivePath,zmRead);
-      Require((Zip.FileCount=5) and (Zip.IndexOf('other/book.epub')>=0) and
+      Require((Zip.FileCount=6) and (Zip.IndexOf('other/book.epub')>=0) and
         (Zip.IndexOf('notes/ Chapter?.pdf')>=0) and (Zip.IndexOf('notes/a '#9'b.pdf')>=0) and
-        (Zip.IndexOf('serial/Book . часть - 1')>=0) and (Zip.IndexOf('serial/Book . Часть-2')>=0),
+        (Zip.IndexOf('serial/Book . часть - 1')>=0) and (Zip.IndexOf('serial/Book . Часть-2')>=0) and
+        (Zip.IndexOf('Case/Book.PDF')>=0),
         'Legacy EPUB deletion damaged an unrelated member with the same basename');
     finally Zip.Free; end;
+    Rows([Segment1,UpperCaseID]);
+    Execute(True,False,2,2,0,nil,20000);
+    Require(not Exists(Segment1) and not Exists(UpperCaseID) and Exists(Segment2),
+      'Deleting the trimmed USR and differently-cased locators did not preserve the neighbouring record');
+    Zip:=TZipFile.Create;
+    try
+      Zip.Open(ArchivePath,zmRead);
+      Require((Zip.FileCount=4) and (Zip.IndexOf('serial/Book . Часть-2')>=0) and
+        (Zip.IndexOf('other/book.epub')>=0) and (Zip.IndexOf('notes/ Chapter?.pdf')>=0) and
+        (Zip.IndexOf('notes/a '#9'b.pdf')>=0),'Deleting two legacy members damaged a retained file');
+    finally Zip.Free; end;
+    var Ambiguous := TBookDeletionMemberIndex.Create(['Case/Book.PDF','CASE/book.pdf']);
+    try
+      var CaseBook := Default(TBookRecord);
+      CaseBook.FileName := 'case/book';
+      CaseBook.FileExt := '.pdf';
+      var Member: string;
+      Require(not Ambiguous.TryResolveBookName(CaseBook,Member),
+        'Case folding chose between two different names in the same archive');
+    finally
+      Ambiguous.Free;
+    end;
     Writeln('PASS Main removes a legacy EPUB name with a doubled dot and protects an unrelated member');
   end;
 
