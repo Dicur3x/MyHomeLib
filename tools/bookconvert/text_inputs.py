@@ -570,10 +570,10 @@ class Book:
             html.extend([head, part])
             if self.image_store is not None:
                 content = self.image_store / name
-                ET.ElementTree(html).write(content, encoding='utf-8', xml_declaration=True)
+                c.serialize_epub_xhtml(html, content)
                 part.clear()
             else:
-                content = c.serialized(html)
+                content = c.serialize_epub_xhtml(html)
             self.resources[name] = (content, 'application/xhtml+xml')
         css = 'body{line-height:1.35}p{margin:.45em 0}h1,h2,h3,h4,h5,h6{text-align:center}img{max-width:100%;height:auto}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{padding:.2em .4em}'
         css += f'.{c.TEXT_FRAME_STYLE}{{{c.TEXT_FRAME_CSS}}}'
@@ -586,7 +586,7 @@ class Book:
         c.append_navigation_list(nt, [(targets[identity] + '#' + identity, label, depth)
                                       for identity, label, depth in headings] or [(names[0], self.title, 1)],
                                  start_only=not headings)
-        self.resources['nav.xhtml'] = (c.serialized(nav), 'application/xhtml+xml')
+        self.resources['nav.xhtml'] = (c.serialize_epub_xhtml(nav), 'application/xhtml+xml')
         package = c.element(c.OP, 'package', version='3.0', **{'unique-identifier': 'book-id'})
         meta = c.element(c.OP, 'metadata'); package.append(meta)
         if self.publication_metadata is not None:

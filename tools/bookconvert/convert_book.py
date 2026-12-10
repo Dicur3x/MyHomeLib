@@ -1278,6 +1278,19 @@ def serialized(node):
     return ET.tostring(node, encoding='utf-8', xml_declaration=True)
 
 
+def serialize_epub_xhtml(document, destination=None):
+    # KOReader identifies XHTML spine items by the literal HTML tag names.
+    namespaces = ET._namespace_map.copy()
+    try:
+        ET.register_namespace('', XH)
+        if destination is None:
+            return serialized(document)
+        ET.ElementTree(document).write(destination, encoding='utf-8', xml_declaration=True)
+    finally:
+        ET._namespace_map.clear()
+        ET._namespace_map.update(namespaces)
+
+
 def local_foreign_namespaces(root, xhtml_uri):
     """Keep actual QName bindings when the writer replaces the HTML root."""
     xml_uri = 'http://www.w3.org/XML/1998/namespace'
@@ -3769,10 +3782,10 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
             html_body[0].set('data-homelib-fb2-continuation', '1')
         html.append(html_body)
         if working_directory is None:
-            payload = serialized(html)
+            payload = serialize_epub_xhtml(html)
         else:
             payload = working_directory / filename
-            ET.ElementTree(html).write(payload, encoding='utf-8', xml_declaration=True)
+            serialize_epub_xhtml(html, payload)
         resources[filename] = (payload, 'application/xhtml+xml')
         if stored_bodies is not None and progress is not None:
             progress('preparing-fb2', len(stored_bodies) + index, 0)
@@ -3819,7 +3832,7 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
     outline_ids = {key:value for key,value in ids.items() if key not in duplicate_ids} if duplicate_ids else ids
     navigation = restore_epub_outline(description, outline_ids) or headings
     append_navigation_list(toc, navigation or [('body-1.xhtml', title, 1)], start_only=not navigation)
-    resources['nav.xhtml'] = (serialized(nav), 'application/xhtml+xml')
+    resources['nav.xhtml'] = (serialize_epub_xhtml(nav), 'application/xhtml+xml')
     package = element(OP, 'package', version='3.0', **{'unique-identifier': 'book-id', 'prefix': 'mhl: ' + MHL})
     metadata = element(OP, 'metadata'); package.append(metadata)
     metadata.append(element(DC, 'identifier', 'urn:uuid:' + str(uuid.uuid4()), id='book-id'))
@@ -3854,7 +3867,7 @@ def write_fb2_epub(book, source, output, warnings, binary_files=None, progress=N
             if note := partial_jpegs.get(identity):
                 cover_body.append(element(XH, 'p', f'[{note}]'))
         html.append(cover_body)
-        resources[cover_filename] = (serialized(html), 'application/xhtml+xml')
+        resources[cover_filename] = (serialize_epub_xhtml(html), 'application/xhtml+xml')
     for index, (filename, (data, mime)) in enumerate(resources.items()):
         attributes = {'id': 'resource-' + str(index), 'href': filename, 'media-type': mime}
         if filename == 'nav.xhtml': attributes['properties'] = 'nav'

@@ -2049,6 +2049,11 @@ class ConversionTests(unittest.TestCase):
             manifest = {n.get('id'): n for n in c.first(package, 'manifest')}
             order = [manifest[n.get('idref')].get('href') for n in c.first(package, 'spine')]
             self.assertEqual(order[:2], ['cover.xhtml', 'body-1.xhtml'])
+            for member in ('cover.xhtml', 'body-1.xhtml', 'nav.xhtml'):
+                xhtml = archive.read('OEBPS/' + member)
+                self.assertIn(b'<html', xhtml)
+                self.assertIn(b'<body', xhtml)
+                self.assertEqual(c.xml(xhtml).tag, '{' + c.XH + '}html')
             cover = c.first(c.xml(archive.read('OEBPS/cover.xhtml')), 'body')
             self.assertEqual(cover.get('{' + c.EP + '}type'), 'cover')
             self.assertEqual(c.plain(cover), '')
