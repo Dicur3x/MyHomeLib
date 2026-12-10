@@ -2892,6 +2892,51 @@ class TextInputs(unittest.TestCase):
                 self.assertTrue(any('Положение плавающих объектов RTF изменено' in warning
                                     for warning in c.damaged_content_warnings(report['warnings'])))
 
+    def test_rtf_empty_group_preview_is_not_a_lost_picture_when_the_label_survives(self):
+        source = self.root/'empty-alternate.rtf'
+        empty = br'{\shprslt{\pict{\*\picprop\defshp}{\*\blipuid 0123456789abcdef0123456789abcdef}\wmetafile8 }}'
+        damaged = br'{\shprslt{\pict\wmetafile8 Bad picture data}}'
+        label = br'{\shp{\*\shpinst{\shptxt Label{\i  retained}}}}'
+        for name, editable, preview, expected_losses in (
+            ('retained label', label, empty, 0),
+            ('missing label', b'', empty, 1),
+            ('damaged payload', label, damaged, 1),
+        ):
+            with self.subTest(case=name):
+                source.write_bytes(br'{\rtf1 Before{\shpgrp{\*\shpinst' + editable + b'}' + preview + b'}After}')
+                output = self.root/(name + '.epub')
+                report = c.convert_book(source, output)
+                with zipfile.ZipFile(output) as archive:
+                    body = c.first(c.xml(archive.read('OEBPS/book.xhtml')), 'body')
+                    text = ''.join(body.itertext())
+                self.assertEqual('Label retained' in text, bool(editable))
+                self.assertEqual(text.count('недоступно.'), expected_losses)
+                self.assertEqual(sum(warning.startswith('Изображение ') for warning in
+                                     c.damaged_content_warnings(report['warnings'])), expected_losses)
+
+    def test_rtf_shape_field_does_not_repeat_an_empty_metafile_after_editable_text(self):
+        source = self.root/'shape-field.rtf'
+        group = br'{\shpgrp{\*\shpinst{\shp{\*\shpinst{\shptxt Preserved label}}}}}'
+        for name, field, content, preview, expected_losses in (
+            ('shape', b'SHAPE', group, b'', 0),
+            ('other field', b'OTHER', group, b'', 1),
+            ('only placeholder', b'SHAPE', b'', b'', 1),
+            ('unreadable metafile', b'SHAPE', group, b'invalid', 1),
+        ):
+            with self.subTest(case=name):
+                source.write_bytes(br'{\rtf1 Before{\field\fldlock{\*\fldinst ' + field +
+                                   br' \\* MERGEFORMAT}{\fldrslt ' + content +
+                                   br'{\pict{\*\picprop\defshp}\wmetafile8\bliptag1 ' + preview + b'}}}After}')
+                output = self.root/(name + '.epub')
+                report = c.convert_book(source, output)
+                with zipfile.ZipFile(output) as archive:
+                    body = c.first(c.xml(archive.read('OEBPS/book.xhtml')), 'body')
+                    text = ''.join(body.itertext())
+                self.assertEqual(text.count('Preserved label'), 1 if content else 0)
+                self.assertEqual(text.count('недоступно.'), expected_losses)
+                self.assertEqual(sum(warning.startswith('Изображение ') for warning in
+                                     c.damaged_content_warnings(report['warnings'])), expected_losses)
+
     def test_rtf_group_preserves_original_picture_with_or_without_matching_preview(self):
         source = self.root/'grouped-original.rtf'
         alternate = PNG[:-12] + chunk(b'tEXt', b'Comment\0Group preview') + PNG[-12:]

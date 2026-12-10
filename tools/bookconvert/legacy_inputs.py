@@ -625,6 +625,7 @@ def read_chm_package(book, read_html, decode, temporary):
 
     try:
         usable_sections = set()
+        content_found = False
         for index, (path, label, depth) in enumerate(order, 1):
             path_key = path.casefold()
             chapter_prefix = prefixes[path_key]
@@ -641,7 +642,9 @@ def read_chm_package(book, read_html, decode, temporary):
                 section.append(book.el('p', f'[Раздел «{resource}» не читается.]'))
                 book.warnings.add(f'Раздел CHM «{resource}» не читается. На его месте стоит отметка.')
             else:
-                read_html(book, data)
+                # A topic may be a blank navigation target. Assess content
+                # after reading all topics, including text after missing images.
+                content_found = read_html(book, data, whole_document=False) or content_found
                 usable_sections.add(path_key)
                 headings = list(headings_in(section))
                 first_number = next((node.get('id') for node in section.iter()
@@ -684,6 +687,8 @@ def read_chm_package(book, read_html, decode, temporary):
                 book.progress('preparing-chm', index, len(order))
         if not usable_sections:
             book.fail('В повреждённом CHM нет разделов, которые можно прочитать.')
+        if not content_found:
+            book.fail('В CHM нет текста или изображений для конвертации.')
         for name, count in missing_layout_images.items():
             label = re.sub(r'[\x00-\x1f\x7f]', ' ', name)[:160]
             book.warnings.add(f'Изображение CHM размером 1 × 1 недоступно. Файл «{label}». '

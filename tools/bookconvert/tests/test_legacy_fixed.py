@@ -1336,12 +1336,14 @@ class LegacyFixed(unittest.TestCase):
             'book/start.htm': (br'<p><a href="../../../index.html">Root</a>'
                                br'<a href="/">Default topic</a><a href="/#home">Default anchor</a>'
                                br'<a href="Part%2520%23draft.htm#note">Footnote</a>'
+                               br'<a href="zz-empty.htm#next">Marker</a>'
                                br'<img src="../../../assets/figure%2520%23main.png" alt="Root photo">'
                                br'<img src="%5cassets%5cfigure%2520%23main.png" alt="Absolute photo">'
                                br'<img src="..%5c..%5cassets%5cscoped.png" width="14" height="1" alt="Scoped photo">'
                                br'<img src="../../assets/other.png" alt="Missing photo">'
                                br'<img src="/assets/scoped.png" alt="Missing absolute photo"></p>'),
             'book/Part%20#draft.htm': b'<p><a name="note"></a>The destination.</p>',
+            'book/zz-empty.htm': b'<body><a name="next"></a></body>',
             'assets/figure%20#main.png': picture,
             'book/assets/figure%20#main.png': scoped_picture,
             'book/assets/scoped.png': scoped_picture,
@@ -1361,7 +1363,8 @@ class LegacyFixed(unittest.TestCase):
             legacy.read_chm(book, text_inputs.read_html, text_inputs.decode)
         by_id = {node.get('id'): node for node in book.body.iter() if node.get('id')}
         links = {c.plain(node): node.get('href') for node in book.body.iter() if node.get('href')}
-        self.assertEqual(set(links), {'Root', 'Footnote', 'Default topic', 'Default anchor'})
+        self.assertEqual(set(links), {'Root', 'Footnote', 'Default topic', 'Default anchor', 'Marker'})
+        self.assertTrue(by_id[links['Marker'][1:]].get('id').endswith('-next'))
         self.assertEqual(links['Default topic'], links['Root'])
         self.assertEqual(c.plain(by_id[links['Default anchor'][1:]]), 'The home anchor.')
         self.assertIn('Home page text.', c.plain(by_id[links['Root'][1:]]))
@@ -1740,7 +1743,7 @@ Path(sys.argv[2]).write_bytes(bytes.fromhex(sys.argv[3]))
         book.work_root = self.root
         with patch.object(legacy.subprocess, 'run', side_effect=run_7zip):
             legacy.read(book, '.chm',
-                        lambda target, data: text_inputs.read_html(target, data, html5=True),
+                        lambda target, data, **options: text_inputs.read_html(target, data, html5=True, **options),
                         text_inputs.decode)
         epub, fb2 = source.with_suffix('.epub'), source.with_suffix('.fb2')
         book.finish(epub)
@@ -2005,7 +2008,7 @@ Path(sys.argv[2]).write_bytes(bytes.fromhex(sys.argv[3]))
         book.work_root = self.root
         with patch.object(legacy.subprocess, 'run', side_effect=run_7zip):
             legacy.read(book, '.chm',
-                        lambda target, data: text_inputs.read_html(target, data, html5=True),
+                        lambda target, data, **options: text_inputs.read_html(target, data, html5=True, **options),
                         text_inputs.decode)
         epub, fb2 = source.with_suffix('.epub'), source.with_suffix('.fb2')
         book.finish(epub)

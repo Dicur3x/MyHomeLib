@@ -10,7 +10,7 @@ import html
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from fractions import Fraction
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import groupby
 from html.parser import HTMLParser
 import json
@@ -908,7 +908,7 @@ def deduplicate_anchors(book, named_anchors=()):
     return renamed
 
 
-def read_html(book, data, html5=False):
+def read_html(book, data, html5=False, *, whole_document=True):
     declaration = re.search(br'<meta\b[^>]*charset\s*=\s*[\'\"]?\s*([\w-]+)', data[:8192], re.I)
     encoding = declaration[1].decode('ascii') if declaration else None
     if encoding and (alias := re.fullmatch(r'(?:win(?:dows)?|cp)[-_]?(125[0-8])', encoding, re.I)):
@@ -940,15 +940,15 @@ def read_html(book, data, html5=False):
             text = html5lib.serialize(tree, quote_attr_values='always', omit_optional_tags=False)
         finally: sys.path.remove(vendor)
     parser = HTMLInput(book); parser.feed(text); parser.close()
-    if book.unreadable_images:
-        def has_content(node):
-            text = node.text or ''
-            if node.get('class') == 'homelibre-image-unavailable':
-                text = re.sub(r'^\[Изображение [0-9]+ недоступно\.\]', '', text)
-            return book.c.tag(node) == 'img' or (text + (node.tail or '')).strip()
+    def has_content(node):
+        text = node.text or ''
+        if node.get('class') == 'homelibre-image-unavailable':
+            text = re.sub(r'^\[Изображение [0-9]+ недоступно\.\]', '', text)
+        return book.c.tag(node) == 'img' or (text + (node.tail or '')).strip()
 
-        if not any(map(has_content, book.body.iter())):
-            book.fail('В документе нет текста или изображений для конвертации.')
+    content_found = any(map(has_content, book.body.iter()))
+    if whole_document and book.unreadable_images and not content_found:
+        book.fail('В документе нет текста или изображений для конвертации.')
     renamed = deduplicate_anchors(book, parser.named_anchors)
     if renamed:book.warnings.add('Повторяющиеся метки переходов HTML переименованы: '+str(renamed)+'. Ссылки ведут к первой метке.')
     if (encoding and not data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE, codecs.BOM_UTF8))
@@ -979,6 +979,7 @@ def read_html(book, data, html5=False):
                     style = {'strong':'font-weight:bold', 'em':'font-style:italic', 's':'text-decoration:line-through', 'u':'text-decoration:underline'}.get(name)
                     if style: node.set('style', node.get('style', '') + ';' + style)
     if ''.join(parser.title).strip(): book.title = ''.join(parser.title).strip()
+    return content_found
 
 
 def read_markdown(book, data):
@@ -3744,7 +3745,7 @@ def read_rtf(book, data):
     text = data.decode('latin1'); at = 0; stack = []; state = {'skip': False, 'uc': 1, 'cp': 'cp1252', 'b': False, 'i': False, 's': False, 'u': False, 'sup': False, 'sub': False, 'fonttable': False, 'fontid': None, 'pict': None,
                 'object': None, 'object_data': False, 'group_start': 0, 'destination': '',
                 'shape': None, 'shape_property': None, 'shape_variant': '', 'shape_group': None,
-                'group_picture_value': False,
+                'group_picture_value': False, 'group_label': False, 'field': None,
                 'primary_picture': None, 'table_level': 0, 'nested_table_properties': False,
                 'paragraph_alignment': None, 'frame': {}}
     fonts = {}; default_font = None
@@ -3774,6 +3775,7 @@ def read_rtf(book, data):
     image_property = re.compile(r'[ \t\r\n]*pib[ \t\r\n]*\}')
     picture_id = re.compile(r'[ \t\r\n]*([0-9a-fA-F]{32})[ \t\r\n]*\}')
     word_picture_class = re.compile(r'[ \t\r\n]*Word\.Picture\.[0-9]+[ \t\r\n]*\}')
+    shape_field = re.compile(r'[ \t\r\n]*SHAPE(?=[ \t\r\n}\\])', re.I)
     skip_backup_end = -1
     destinations = {'fonttbl', 'colortbl', 'stylesheet', 'info', 'filetbl', 'listtable', 'listoverridetable', 'revtbl', 'rsidtbl', 'generator', 'header', 'headerl', 'headerr', 'footer', 'footerl', 'footerr', 'annotation', 'datastore', 'themedata', 'colorschememapping', 'fldinst', 'do', 'nonesttables'}
     shape_destinations = {'shp', 'shpgrp', 'shpinst', 'sp', 'sn', 'sv', 'shptxt', 'shprslt'}
@@ -3826,6 +3828,8 @@ def read_rtf(book, data):
         paragraph_content()
         if preview and value.strip():
             paragraph_alignment = state['paragraph_alignment']
+            if state['group_label']:
+                state['shape_group']['has_text'] = True
             if not positioned_text and (frame := state['frame']):
                 positioned_text = (frame.get('horizontal') == 'phpg' and frame.get('vertical') == 'pvpg'
                                    and 'x' in frame and 'y' in frame and frame.get('width', 0) > 0)
@@ -3968,7 +3972,10 @@ def read_rtf(book, data):
         crop = tuple(sizing.get(edge, 0) for edge in ('piccropl', 'piccropt', 'piccropr', 'piccropb'))
         try:
             raw = picture['bin'] if picture['bin'] is not None else bytes.fromhex(''.join(picture['hex']))
-            if not raw: raise ValueError('Empty picture')
+            if not raw:
+                if picture.get('empty_shape_preview'):
+                    return False
+                raise ValueError('Empty picture')
             if raster_only and (len(raw) > 16 * 1024 * 1024 or
                                 not raw.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF8'))):
                 return False
@@ -4048,20 +4055,28 @@ def read_rtf(book, data):
             group['has_preview'] = True
         elif render_picture(picture, report_failure=False):
             group['has_preview'] = True
+        elif picture['bin'] == b'' or (picture['bin'] is None and
+                                      not any(part.strip() for part in picture['hex'])):
+            group['empty_previews'] += 1
         else:
             group['unreadable_previews'] += 1
 
     def finish_picture_group(group):
+        # Some writers emit a payload-free alternate for editable text boxes.
+        # Labels already preserved from the group need no missing-image marker.
+        unreadable = group['unreadable_previews']
+        if not group['has_text']:
+            unreadable += group['empty_previews']
         if not group['has_preview'] and group['originals']:
             recovered = False
             for picture in group['originals']:
                 recovered = render_picture(picture) or recovered
             book.warnings.add(floating_notice)
-            if recovered and group['unreadable_previews']:
+            if recovered and unreadable:
                 book.warnings.add('Часть изображений RTF в запасном представлении не читается. '
                                   'Использованы изображения исходной группы.')
         else:
-            for _ in range(group['unreadable_previews']):
+            for _ in range(unreadable):
                 append_picture(book.unreadable_image())
 
     total_bytes = len(text)
@@ -4105,6 +4120,10 @@ def read_rtf(book, data):
             if was_fonts and not state['fonttable'] and default_font in fonts: state['cp'] = fonts[default_font]
             if group is not None and group is not state['shape_group']:
                 finish_picture_group(group)
+                field = state['field']
+                if (field is not None and field['shape'] and state['destination'] == 'fldrslt' and
+                        len(stack) == field['depth'] + 1 and group['has_text']):
+                    field['visible_group'] = True
             if primary is not None and primary is not state['primary_picture']:
                 alternate = primary['may_use_backup'] and backup_picture.match(text, at)
                 if primary['rendered'] and alternate:
@@ -4193,7 +4212,9 @@ def read_rtf(book, data):
                 depth_in_group = len(stack) - group['depth'] if group is not None else -1
                 if word == 'shpgrp' and not state['skip'] and shape is None:
                     state['shape_group'] = {'depth': len(stack), 'originals': [], 'picture_ids': {},
-                                            'has_preview': False, 'unreadable_previews': 0}
+                                            'has_preview': False, 'has_text': False,
+                                            'empty_previews': 0, 'unreadable_previews': 0}
+                    state['group_label'] = False
                 elif word == 'shpinst' and depth_in_group == 1 and parent_destination == 'shpgrp':
                     state['skip'] = True
                 elif depth_in_group == 4 and [frame['destination'] for frame in stack[-4:]] == [
@@ -4201,6 +4222,7 @@ def read_rtf(book, data):
                     if word == 'shptxt':
                         # The legacy picture can omit editable labels.
                         state['skip'] = False
+                        state['group_label'] = True
                         book.warnings.add(floating_notice)
                     elif word == 'sp':
                         state['shape_property'] = {}
@@ -4235,6 +4257,16 @@ def read_rtf(book, data):
                     state['skip'] = True
                 elif not state['skip']:
                     state['primary_picture'] = {'rendered': False, 'may_use_backup': word == 'shppict'}
+            elif word in {'field', 'fldinst', 'fldrslt'} and destination_prefix.fullmatch(
+                    text, state['group_start'], control_start):
+                state['destination'] = word
+                if word == 'field':
+                    state['field'] = {'depth': len(stack), 'shape': False, 'visible_group': False}
+                elif word == 'fldinst':
+                    state['skip'] = True
+                    field = state['field']
+                    if field is not None and len(stack) == field['depth'] + 1:
+                        field['shape'] = bool(shape_field.match(text, at))
             elif word in {'object', 'objclass', 'objdata', 'result'}:
                 starts_group = destination_prefix.fullmatch(text, state['group_start'], control_start) is not None
                 embedded = state['object']
@@ -4299,6 +4331,13 @@ def read_rtf(book, data):
                         state['skip'] = False
                     elif depth == 2 and stack[-1]['destination'] == 'shprslt':
                         picture['group_preview'] = True
+            elif word == 'wmetafile' and state['pict'] is not None:
+                field = state['field']
+                if (field is not None and field['visible_group'] and len(stack) == field['depth'] + 2 and
+                        stack[-1]['destination'] == 'fldrslt'):
+                    # A SHAPE field can repeat its editable group as an empty
+                    # WMF placeholder beside the actual group in its result.
+                    state['pict']['empty_shape_preview'] = True
             elif word == 'blipuid' and state['pict'] is not None:
                 if destination_prefix.fullmatch(text, state['group_start'], control_start) and (uid := picture_id.match(text, at)):
                     state['pict']['uid'] = uid[1].lower()
@@ -4426,10 +4465,10 @@ def write_reading_epub(book, output, extension, stream_docx_images):
         if extension == '.chm' and source.stat().st_size > api.MAX_FILE:
             with tempfile.TemporaryDirectory(prefix='homelibre-chm-images-', dir=book.work_root) as folder:
                 book.image_store = Path(folder)
-                module.read(book, extension, lambda b, d: read_html(b, d, html5=True), decode)
+                module.read(book, extension, partial(read_html, html5=True), decode)
                 book.finish(output)
             return
-        module.read(book, extension, lambda b, d: read_html(b, d, html5=True), decode)
+        module.read(book, extension, partial(read_html, html5=True), decode)
     elif extension in {'.pdf', '.djvu', '.djv', '.dju', '.djvm', '.djm'}:
         import importlib.util
         spec = importlib.util.spec_from_file_location('homelib_fixed_layout', Path(__file__).with_name('fixed_layout.py'))
