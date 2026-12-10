@@ -52,7 +52,7 @@ end;
 type
   TGroupKind = (rgNormal, rgHidden, rgPicture, rgPrimary, rgFallback, rgObject,
     rgObjectClass, rgObjectData, rgResult, rgShape, rgShapeGroup, rgShapeResult, rgShapeInstance, rgShapeText,
-    rgShapeProperty, rgPropertyName, rgPropertyValue, rgField, rgFieldResult, rgFootnote, rgLegacyDraw);
+    rgShapeProperty, rgPropertyName, rgPropertyValue, rgField, rgFieldInstruction, rgFieldResult, rgFootnote, rgLegacyDraw);
   TGroup = record
     First, Last, Next, Content: Integer;
     Kind: TGroupKind;
@@ -150,12 +150,13 @@ var Groups: TList<TGroup>;
     else if Name='sn' then Result.Kind:=rgPropertyName
     else if Name='sv' then Result.Kind:=rgPropertyValue
     else if Name='field' then Result.Kind:=rgField
+    else if Name='fldinst' then Result.Kind:=rgFieldInstruction
     else if Name='fldrslt' then Result.Kind:=rgFieldResult
     else if Name='footnote' then Result.Kind:=rgFootnote
     else if Name='do' then Result.Kind:=rgLegacyDraw
     else if Starred or MatchStr(string(Name),['fonttbl','colortbl','stylesheet','info',
       'header','footer','headerl','headerr','headerf','footerl','footerr','footerf',
-      'annotation','fldinst']) then Result.Kind:=rgHidden;
+      'annotation']) then Result.Kind:=rgHidden;
   end;
 
   procedure ScanGroups;
@@ -237,7 +238,8 @@ var Groups: TList<TGroup>;
     end;
   end;
 
-  function DecodePicture(Index: Integer; out Picture: TRtfPicture): Boolean;
+  function DecodePicture(Index: Integer; out Picture: TRtfPicture;
+    AllowEmptyWMF: Boolean=False): Boolean;
   var Group, Child: TGroup; Position, ChildIndex, Count, Value, Digit, Nibble: Integer;
     HasValue, Binary: Boolean; Name: AnsiString;
   begin
@@ -299,7 +301,8 @@ var Groups: TList<TGroup>;
       end;
     end;
     SetLength(Picture.Bytes,Count);
-    Result:=(Count>0) and (Nibble<0) and (Picture.Format<>rpfUnknown);
+    Result:=((Count>0) or (AllowEmptyWMF and (Picture.Format=rpfWMF))) and
+      (Nibble<0) and (Picture.Format<>rpfUnknown);
   end;
 
   function WritePicture(Index: Integer): Boolean;
@@ -942,13 +945,53 @@ var Groups: TList<TGroup>;
     Result:=WritePositionedLine(Bounds.Left,Bounds.Top,Bounds.Right,Bounds.Height,Integer(Color));
   end;
 
-  procedure Walk(Index, Position: Integer);
+  function IsShapeField(Index: Integer): Boolean;
+  var Instruction: Integer; Group: TGroup; Start, Stop: Integer;
+  begin
+    Instruction:=FindChild(Index,rgFieldInstruction);
+    if Instruction<0 then Exit(False);
+    Group:=Groups[Instruction]; Start:=Group.Content;
+    SkipSpace(Start,Group.Last);
+    Stop:=Start+5;
+    Result:=(Stop<=Group.Last) and SameText(string(Copy(Source,Start,5)),'SHAPE') and
+      ((Stop=Group.Last) or (Source[Stop] in [#9,#10,#13,' ','\']));
+  end;
+
+  function GroupHasEditableText(Index: Integer): Boolean;
+  var LabelIndex, Position, Value: Integer; LabelGroup: TGroup; Name: AnsiString; HasValue: Boolean;
+  begin
+    for LabelIndex:=Index+1 to Groups[Index].Next-1 do
+    begin
+      LabelGroup:=Groups[LabelIndex];
+      if LabelGroup.Kind<>rgShapeText then Continue;
+      Position:=LabelGroup.Content;
+      while Position<LabelGroup.Last do
+      begin
+        Check(Position);
+        if Source[Position]='\' then
+        begin
+          ReadControl(Position,LabelGroup.Last,Name,Value,HasValue);
+          if (Name='u') and HasValue and (Value<>0) then Exit(True);
+        end
+        else
+        begin
+          if not (Source[Position] in [#9,#10,#13,' ','{','}']) then Exit(True);
+          Inc(Position);
+        end;
+      end;
+    end;
+    Result:=False;
+  end;
+
+  procedure Walk(Index, Position: Integer; ShapeFieldResult: Boolean=False);
   var Group, Child, Fallback: TGroup; I, J, Instance, Picture, ShapeText, Between, Gap: Integer;
     Labels: TArray<Integer>;
     LineBounds: TRect;
     LineColor: Cardinal;
+    EmptyPreview: TRtfPicture;
+    VisibleGroup: Boolean;
   begin
-    Group:=Groups[Index]; I:=Index+1;
+    Group:=Groups[Index]; I:=Index+1; VisibleGroup:=False;
     while I<Group.Next do
     begin
       Child:=Groups[I];
@@ -959,7 +1002,9 @@ var Groups: TList<TGroup>;
       Position:=Child.Last+1;
       case Child.Kind of
         rgPicture, rgFallback:
-          if not WritePicture(I) then WriteMissing('Изображение RTF не читается.');
+          if not (VisibleGroup and (Child.Kind=rgPicture) and
+            DecodePicture(I,EmptyPreview,True) and (Length(EmptyPreview.Bytes)=0)) and
+            not WritePicture(I) then WriteMissing('Изображение RTF не читается.');
         rgPrimary: begin
           Between:=Position;
           SkipSpace(Between,Group.Last);
@@ -1026,6 +1071,7 @@ var Groups: TList<TGroup>;
           end;
         end;
         rgShapeGroup: begin
+          if ShapeFieldResult and GroupHasEditableText(I) then VisibleGroup:=True;
           if ReadPictureGroup(I,Picture,Labels) and WritePicture(Picture) then
           begin
             // The same drawing can have a legacy result as well as the
@@ -1045,8 +1091,9 @@ var Groups: TList<TGroup>;
           if (J>=0) and Groups[J].ContainsGraphics then
           begin
             // A native field is atomic when its inline image is replaced.
-            // Keep its displayed result editable by the layout buffer.
-            WriteLiteral('{'); Walk(J,Groups[J].Content); WriteLiteral('}');
+            // Keep its displayed result editable by the layout buffer. A SHAPE
+            // field can also contain an empty WMF after an editable group.
+            WriteLiteral('{'); Walk(J,Groups[J].Content,IsShapeField(I)); WriteLiteral('}');
           end
           else WriteSource(Child.First,Position);
         end;
@@ -1061,7 +1108,7 @@ var Groups: TList<TGroup>;
           WriteLiteral('\line}');
         end;
         rgObjectClass, rgObjectData: ;
-        rgHidden, rgLegacyDraw: WriteSource(Child.First,Position);
+        rgHidden, rgFieldInstruction, rgLegacyDraw: WriteSource(Child.First,Position);
       else
         if (Child.Kind<>rgNormal) or not WriteOverhangingRule(I,Gap,Group.Next) then
         begin

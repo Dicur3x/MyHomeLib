@@ -3676,7 +3676,10 @@ begin
     StringReplace(LineRun,'\dpy180','\dpy181',[])+PictureRun+'\par '+
     '{\shpgrp{\*\shpinst{\shp{\*\shpinst{\sp{\sn pib}{\sv '+Picture+'}}}}'+
     '{\shp{\*\shpinst{\shptxt First drawing label\par Second drawing label}}}}'+
-    '{\shprslt '+Picture+'}}}';
+    '{\shprslt '+Picture+'}}\par '+
+    '{\field{\*\fldinst SHAPE}{\fldrslt '+
+    '{\shpgrp{\*\shpinst{\shp{\*\shpinst{\shptxt Editable field label}}}}}'+
+    '{\pict{\*\picprop\defshp}\wmetafile8\bliptag1 }}}}';
   TFile.WriteAllText(FileName,Source,TEncoding.ASCII);
   Hash:=THashSHA2.GetHashStringFromFile(FileName);
   Document:=TReaderDocument.Create;
