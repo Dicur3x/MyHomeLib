@@ -36,6 +36,7 @@ type
     function GetCatalogRows: Integer;
     function GetChecking: Boolean;
     procedure CheckCanceled;
+    procedure Warn(const Path: string);
     procedure FindFiles;
     procedure FindDuplicates;
     function Sample(const Path: string; Size: Int64): string;
@@ -138,19 +139,21 @@ begin
   if Terminated then Abort;
 end;
 
+procedure TBookImportScan.Warn(const Path: string);
+begin
+  if FWarnings.Count<30 then FWarnings.Add(Path);
+end;
+
 procedure TBookImportScan.FindFiles;
 var
   Files: TList<TBookImportFile>;
   Visited: TDictionary<string,Boolean>;
   Folder, CalibreRoot: string;
   Data: WIN32_FILE_ATTRIBUTE_DATA;
-
-  procedure Warn(const Path: string);
-  begin
-    if FWarnings.Count<30 then FWarnings.Add(Path);
-  end;
-
-  function IncludeDirectory(const Path: string): Boolean;
+  IncludeDirectory: TFunc<string,Boolean>;
+  AddFile: TProc<string,Int64,Boolean>;
+begin
+  IncludeDirectory := function(Path: string): Boolean
   begin
     var Name := ExtractFileName(ExcludeTrailingPathDelimiter(Path));
     if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(False);
@@ -161,7 +164,7 @@ var
       Visited.TryAdd(ImportFileKey(ExcludeTrailingPathDelimiter(Path)),True);
   end;
 
-  procedure AddFile(const Path: string; Size: Int64; ExplicitFile: Boolean);
+  AddFile := procedure(Path: string; Size: Int64; ExplicitFile: Boolean)
   begin
     CheckCanceled;
     var Extension := ExtractFileExt(Path).ToLowerInvariant;
@@ -199,8 +202,6 @@ var
     Files.Add(Item);
     TInterlocked.Increment(FFound);
   end;
-
-begin
   Files := TList<TBookImportFile>.Create;
   Visited := nil;
   try
@@ -237,13 +238,15 @@ begin
         AddFile(Path,(Int64(Data.nFileSizeHigh) shl 32) or Data.nFileSizeLow,True)
       else if not ScanLiveFolder(Path,nil,
         function: Boolean begin Result := Terminated; end,'',
-        function(Directory: string): Boolean begin Result := IncludeDirectory(Directory); end,
+        IncludeDirectory,
         procedure(FileName: string; Size: Int64) begin AddFile(FileName,Size,False); end,
         procedure(Directory: string) begin Warn(Directory); end).Complete then
         Warn(Path);
     end;
     FFiles := Files.ToArray;
   finally
+    AddFile := nil;
+    IncludeDirectory := nil;
     Visited.Free;
     Files.Free;
   end;
