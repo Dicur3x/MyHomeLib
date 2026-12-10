@@ -5,7 +5,7 @@
   "components_version": "3.0.0.5",
   "display_version": "3.0 beta 26",
   "component_versions": {
-    "BookProcessing": "3.0.0.23",
+    "BookProcessing": "3.0.0.26",
     "ImageProcessing": "3.0.0.17",
     "Kindle": "3.0.0.23",
     "KindleExport": "3.0.0.23",

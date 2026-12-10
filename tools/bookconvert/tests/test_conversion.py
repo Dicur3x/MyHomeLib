@@ -3102,6 +3102,45 @@ class ConversionTests(unittest.TestCase):
                 epub.unlink()
         self.assertEqual(digest(source), original)
 
+    def test_epub_svg_element_keeps_clipping_glyphs_and_inline_raster(self):
+        image = 'data:image/png;base64,' + base64.b64encode(PNG).decode('ascii')
+        drawing = (f'<svg xmlns="{c.SVG}" xmlns:xlink="{c.XL}" viewBox="0 0 42.5 31.7">'
+                   '<title>Chart</title><defs><clipPath id="crop"><rect width="20" height="30"/></clipPath>'
+                   '<symbol id="glyph" overflow="visible"><path style="stroke:none;" d="M0,0 L4,5 L4,0Z"/></symbol>'
+                   '</defs><g clip-path="url(#crop)"><use xlink:href="#glyph"/>'
+                   f'<image width="10" height="10" xlink:href="{image}"/></g></svg>')
+        source = self.generic('<p>Before</p>' + drawing + 'After', '<p>End</p>')
+        for stream_images in (None, {}):
+            with self.subTest(streaming=stream_images is not None):
+                output = self.root / 'native-vector.fb2'
+                warnings = set()
+                c.epub_to_fb2(source, output, warnings, stream_images=stream_images)
+                self.assertFalse(c.damaged_content_warnings(warnings))
+                self.validate_fb2(output)
+                book = ET.parse(output).getroot()
+                [binary] = [item for item in c.children(book, 'binary') if item.get('content-type') == 'image/svg+xml']
+                svg = ET.fromstring(base64.b64decode(binary.text))
+                self.assertEqual(svg.get('viewBox'), '0 0 42.5 31.7')
+                self.assertEqual(svg.find('.//{' + c.SVG + '}use').get('{' + c.XL + '}href'), '#glyph')
+                self.assertEqual(svg.find('.//{' + c.SVG + '}image').get('{' + c.XL + '}href'), image)
+                [picture] = list(c.first(book, 'body').iter('{' + c.FB + '}image'))
+                self.assertEqual((picture.get('alt'), picture.get('{' + c.XL + '}href')), ('Chart', '#' + binary.get('id')))
+                self.assertIn('After', c.plain(c.first(book, 'body')))
+                output.unlink()
+
+    def test_epub_svg_element_does_not_copy_an_external_dependency(self):
+        source = self.generic(
+            f'<svg xmlns="{c.SVG}" viewBox="0 0 10 10"><title>Chart</title>'
+            '<g><image href="https://example.invalid/plot.png"/></g></svg><p>After</p>', '<p>End</p>')
+        output = self.root / 'foreign-vector.fb2'
+        with self.assertRaisesRegex(c.ConversionError, 'Векторную композицию'):
+            c.epub_to_fb2(source, output, set())
+        warnings = set()
+        c.epub_to_fb2(source, output, warnings, allow_partial_epub=True)
+        self.assertTrue(c.damaged_content_warnings(warnings))
+        self.assertIn('After', c.plain(c.first(ET.parse(output).getroot(), 'body')))
+        self.assertFalse(any(n.get('content-type') == 'image/svg+xml' for n in c.children(ET.parse(output).getroot(), 'binary')))
+
     def test_epub_inline_svg_with_unavailable_resources_leaves_a_specific_warning(self):
         for vector in (b'<svg><image href="drawing.png"/></svg>',
                        b'<svg><style>.art {fill:url(palette.svg#pink)}</style></svg>',

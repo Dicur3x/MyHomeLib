@@ -484,9 +484,14 @@
     {
       "id": "BookProcessing",
       "platform": "Win32",
-      "version": "3.0.0.23",
-      "archive": "HomeLibre-BookProcessing-3.0.0.23-Win32.zip",
+      "version": "3.0.0.26",
+      "archive": "HomeLibre-BookProcessing-3.0.0.26-Win32.zip",
       "history": [
+        {
+          "version": "3.0.0.26",
+          "date": "2026-12-10",
+          "notes": "При экспорте EPUB и книг Kindle в FB2 сохраняются встроенные SVG с заданной областью просмотра и собственными ресурсами."
+        },
         {
           "version": "3.0.0.23",
           "notes": "Дополнение метаданных из каталога, восстановление повреждённых книг и исправления преобразования EPUB, FB2, PDF, сканов и офисных документов."
@@ -700,9 +705,14 @@
     {
       "id": "BookProcessing",
       "platform": "Win64",
-      "version": "3.0.0.23",
-      "archive": "HomeLibre-BookProcessing-3.0.0.23-Win64.zip",
+      "version": "3.0.0.26",
+      "archive": "HomeLibre-BookProcessing-3.0.0.26-Win64.zip",
       "history": [
+        {
+          "version": "3.0.0.26",
+          "date": "2026-12-10",
+          "notes": "При экспорте EPUB и книг Kindle в FB2 сохраняются встроенные SVG с заданной областью просмотра и собственными ресурсами."
+        },
         {
           "version": "3.0.0.23",
           "notes": "Дополнение метаданных из каталога, восстановление повреждённых книг и исправления преобразования EPUB, FB2, PDF, сканов и офисных документов."

@@ -5635,6 +5635,26 @@ def epub_to_fb2(source, output, warnings, *, use_navigation=True, stream_images=
                     if label: attributes['alt'] = label
                     warnings.add('SVG-обёртка изображения EPUB заменена исходным изображением без изменения его данных.')
                     return picture_with_recovery_note(svg_picture(attributes), identifier)
+                # A complete SVG can use the same validated FB2 binary as a
+                # drawing supplied in an EPUB image data URL. Keep its glyphs,
+                # clipping paths and embedded bitmaps together.
+                try:
+                    left, top, width, height = map(float, re.split(r'[\s,]+', node.get('viewBox', '').strip()))
+                    has_viewport = math.isfinite(left) and math.isfinite(top) and 0 < width <= 8192 and 0 < height <= 8192
+                except ValueError:
+                    has_viewport = False
+                if has_viewport:
+                    drawing = copy.copy(node)
+                    drawing.tail = None
+                    data = serialized(drawing)
+                    if len(data) <= 16 * 1024 * 1024:
+                        reference = 'data:image/svg+xml;base64,' + base64.b64encode(data).decode('ascii')
+                        identifier = image(path, reference, recover=True)
+                        if identifier is not None:
+                            attributes = {f'{{{XL}}}href': '#' + identifier}
+                            if label:
+                                attributes['alt'] = label
+                            return [element(FB, 'image', **attributes)]
                 if allow_partial_epub:
                     return [missing_picture(label or f'Векторная иллюстрация из раздела «{posixpath.basename(path)}».')]
                 raise ConversionError('Векторную композицию SVG нельзя сохранить в FB2 без потери содержимого. Выберите «Оставить EPUB».')
