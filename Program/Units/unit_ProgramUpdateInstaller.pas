@@ -1336,6 +1336,8 @@ begin
             if ApplicationUpdater then Continue;
             ApplicationUpdater := Component = '';
           end;
+          if (Component = 'HomeLibReader') and SameText(Info.Name, 'sqlite3.dll') and
+             Files.ContainsKey('sqlite3.dll') then Continue;
           ForceDirectories(ExtractFileDir(ChildPath(Stage, Info.Name)));
           TFile.Copy(ChildPath(JobName, 'payload/' + Info.Name), ChildPath(Stage, Info.Name), True);
           Files.AddOrSetValue(Info.Name, Info);
@@ -2283,14 +2285,35 @@ begin
     var HasCanonicalUpdater:=FileExists(ChildPath(Target,UPDATE_HELPER_NAME));
     var InstallsCatalogue:=Manifest.GetValue<string>('component','')='';
     for I:=0 to High(Files) do
+    begin
       if SameText(Files[I].Name,LEGACY_UPDATE_HELPER_NAME) and
         ((UseCanonicalUpdater and InstallsCatalogue) or HasCanonicalUpdater) then
       begin
         Files[I].SourceName:=Files[I].Name;
         Files[I].Name:=UPDATE_HELPER_NAME;
-        // An old Reader package must not replace a working modern updater.
         Files[I].Skip:=HasCanonicalUpdater and not InstallsCatalogue;
       end;
+      if SameText(Files[I].Name,UPDATE_HELPER_NAME) and HasCanonicalUpdater and not InstallsCatalogue then
+      begin
+        var HelperOrder: Integer;
+        if CompareComponentVersions(UpdateFileVersion(ChildPath(Target,UPDATE_HELPER_NAME)),
+          UpdateFileVersion(ChildPath(Job,'payload/'+Files[I].Name)),HelperOrder) and (HelperOrder>0) then
+          Files[I].Skip:=True;
+      end;
+      if SameText(Files[I].Name,'sqlite3.dll') then
+      begin
+        var InstalledSQLite:=ChildPath(Target,Files[I].Name);
+        var SQLiteOrder: Integer;
+        if CompareComponentVersions(UpdateFileVersion(InstalledSQLite),
+          UpdateFileVersion(ChildPath(Job,'payload/'+Files[I].Name)),SQLiteOrder) and (SQLiteOrder>0) then
+          try
+            VerifyUpdateExecutable(InstalledSQLite,'',ProgramUpdatePlatform,True);
+            Files[I].Skip:=True;
+          except
+            // Replace an invalid or wrong-architecture DLL with the verified one.
+          end;
+      end;
+    end;
     if UseCanonicalUpdater then
       for I:=0 to High(Files) do
         if SameText(Files[I].Name,LEGACY_READER_LICENSE_NAME) then

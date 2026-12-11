@@ -10,7 +10,7 @@ const
   WM_PROGRAM_UPDATE_DOWNLOADED = WM_APP + $0502;
   WM_PROGRAM_UPDATE_PROGRESS = WM_APP + $0503;
   PROGRAM_RELEASE_VERSION = '3.0.0_pre1.27';
-  PROGRAM_FILE_VERSION = '3.0.0.26';
+  PROGRAM_FILE_VERSION = '3.0.0.27';
   PROGRAM_RELEASES_API = 'https://api.github.com/repos/Dicur3x/MyHomeLib/releases?per_page=100';
 
 type

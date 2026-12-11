@@ -41,6 +41,26 @@ $componentParts = @($Matches[1], $Matches[2], $Matches[3], $Matches[4])
 foreach ($part in $componentParts) { if ([int]$part -gt 65535) { throw 'Component version exceeds the Windows version range.' } }
 $componentTag = $componentParts[0..2] -join '.'
 if ([int]$componentParts[3] -lt 65535) { $componentTag += '_pre1.' + $componentParts[3] }
+$own = @('HomeLibReader','MHLMcpServer','BookProcessing','ImageProcessing','Kindle','LegacyBooks','LegacyOffice','XPS','KindleExport','FB2Export','KoboExport','EpubPdfExport','KfxExport','OPDSTls')
+$componentOverrides = @{}
+if ($identity.PSObject.Properties['component_versions']) {
+    if ($identity.component_versions -isnot [pscustomobject]) { throw 'Invalid component version overrides.' }
+    foreach ($entry in $identity.component_versions.PSObject.Properties) {
+        if ($entry.Name -cnotin $own -or $entry.Name -ceq 'MHLMcpServer' -or
+            $entry.Value -isnot [string] -or
+            $entry.Value -cnotmatch '^([0-9]+\.){3}[1-9][0-9]*$' -or
+            [version]$entry.Value -gt [version]$identity.version) {
+            throw "Invalid separate component version: $($entry.Name)"
+        }
+        $componentOverrides[$entry.Name] = $entry.Value
+    }
+}
+$readerVersion = if ($componentOverrides.ContainsKey('HomeLibReader')) {
+    $componentOverrides['HomeLibReader']
+} else { $identity.version }
+$readerParts = $readerVersion.Split('.')
+$readerTag = $readerParts[0..2] -join '.'
+if ([int]$readerParts[3] -lt 65535) { $readerTag += '_pre1.' + $readerParts[3] }
 $projects = @{
     'Program/HomeLibre.dproj' = $false
     'Utils/HomeLibreUpdater/HomeLibreUpdater.dproj' = $false
@@ -60,6 +80,10 @@ foreach ($project in $projects.Keys) {
         $projectParts = $componentParts
         $projectVersion = $componentsVersion
         $projectTag = $componentTag
+    } elseif ($project -ceq 'Utils/HomeLibreReader/HomeLibreReader.dproj') {
+        $projectParts = $readerParts
+        $projectVersion = $readerVersion
+        $projectTag = $readerTag
     }
     $expected = @{VerInfo_MajorVer=$projectParts[0]; VerInfo_MinorVer=$projectParts[1]; VerInfo_Release=$projectParts[2]; VerInfo_Build=$projectParts[3]}
     [xml]$xml = Get-Content -LiteralPath (Join-Path $repositoryRoot $project) -Raw -Encoding UTF8
@@ -98,22 +122,8 @@ foreach ($project in $projects.Keys) {
     }
 }
 $feed = Get-Content -LiteralPath (Join-Path $repositoryRoot 'Installer/Components.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$own = @('HomeLibReader','MHLMcpServer','BookProcessing','ImageProcessing','Kindle','LegacyBooks','LegacyOffice','XPS','KindleExport','FB2Export','KoboExport','EpubPdfExport','KfxExport','OPDSTls')
-$componentOverrides = @{}
-if ($identity.PSObject.Properties['component_versions']) {
-    if ($identity.component_versions -isnot [pscustomobject]) { throw 'Invalid component version overrides.' }
-    foreach ($entry in $identity.component_versions.PSObject.Properties) {
-        if ($entry.Name -cnotin $own -or $entry.Name -cin @('HomeLibReader', 'MHLMcpServer') -or
-            $entry.Value -isnot [string] -or
-            $entry.Value -cnotmatch '^([0-9]+\.){3}[1-9][0-9]*$' -or
-            [version]$entry.Value -gt [version]$identity.version) {
-            throw "Invalid separate component version: $($entry.Name)"
-        }
-        $componentOverrides[$entry.Name] = $entry.Value
-    }
-}
 foreach ($component in $own) {
-    $packageVersion = if ($component -ceq 'HomeLibReader') { $identity.version }
+    $packageVersion = if ($component -ceq 'HomeLibReader') { $readerVersion }
         elseif ($componentOverrides.ContainsKey($component)) { $componentOverrides[$component] }
         else { $componentsVersion }
     foreach ($platform in @('Win32','Win64')) {

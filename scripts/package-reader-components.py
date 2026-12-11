@@ -133,8 +133,9 @@ def package(repo, platform, component, tag, converter_version, output):
 
         version = file_version(reader)
         identity = json.loads((repo / "Installer/Release.json").read_text(encoding="utf-8-sig"))
-        if version != identity["version"] or file_version(updater) != version:
-            raise ValueError("Rebuild Reader and updater with the current release version before packaging")
+        reader_version = identity.get("component_versions", {}).get(component, identity["version"])
+        if version != reader_version or file_version(updater) != version:
+            raise ValueError("Reader and updater must match the pinned Reader package version")
         for name in ("HomeLibreReader.exe", "HomeLibreUpdater.exe", "sqlite3.dll"):
             binary_platform(payload[name], platform)
         components = json.loads((repo / "Installer/Components.json").read_bytes())["components"]
