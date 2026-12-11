@@ -6692,7 +6692,47 @@ end;
 
 procedure TestCoverGridAndGroupMarks;
 var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
+
+  procedure CheckCoverResampling;
+  var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
+
+    procedure CheckGraphic(Image: TGraphic);
+    begin
+      SetStretchBltMode(Scaled.Canvas.Handle,COLORONCOLOR);
+      DrawSmoothBookImage(Scaled.Canvas,Rect(0,0,24,24),Image);
+      var Level := GetRValue(ColorToRGB(Scaled.Canvas.Pixels[12,12]));
+      Require((Level>90) and (Level<165), 'Cover downsampling discarded fine detail instead of averaging it');
+      Require(GetStretchBltMode(Scaled.Canvas.Handle)=COLORONCOLOR,
+        'Cover paint changed the destination stretch mode');
+    end;
+
+  begin
+    Source := Vcl.Graphics.TBitmap.Create;
+    Scaled := Vcl.Graphics.TBitmap.Create;
+    JPEG := TJPEGImage.Create;
+    try
+      Source.PixelFormat := pf24bit;
+      Source.SetSize(96,96);
+      Source.Canvas.Brush.Color := clWhite;
+      Source.Canvas.FillRect(Rect(0,0,96,96));
+      for var Y := 0 to 95 do
+        for var X := 0 to 95 do
+          if (X+Y) mod 2=0 then Source.Canvas.Pixels[X,Y] := clBlack;
+      Scaled.PixelFormat := pf24bit;
+      Scaled.SetSize(24,24);
+      CheckGraphic(Source);
+      JPEG.Assign(Source);
+      CheckGraphic(JPEG);
+      Writeln('PASS bitmap and JPEG cover reduction preserves subpixel detail');
+    finally
+      JPEG.Free;
+      Scaled.Free;
+      Source.Free;
+    end;
+  end;
+
 begin
+  CheckCoverResampling;
   ShowPage(PAGE_AUTHORS);
   frmMain.Show;
   Require(not TPanel(frmMain.FindComponent('BookViewModeBar')).ShowCaption,

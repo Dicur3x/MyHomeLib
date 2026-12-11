@@ -155,8 +155,7 @@ begin
       Result.SetSize(Max(1, Round(Image.Width * Scale)), Max(1, Round(Image.Height * Scale)));
       Result.Canvas.Brush.Color := clWhite;
       Result.Canvas.FillRect(Rect(0, 0, Result.Width, Result.Height));
-      SetStretchBltMode(Result.Canvas.Handle, HALFTONE);
-      Result.Canvas.StretchDraw(Rect(0, 0, Result.Width, Result.Height), Image);
+      DrawSmoothBookImage(Result.Canvas, Rect(0, 0, Result.Width, Result.Height), Image);
     except
       FreeAndNil(Result);
       raise;
@@ -339,7 +338,7 @@ begin
     Key:=Key+'|'+IntToStr(Choice);
     if Choice=-1 then Key:=Key+'|'+ScanCoverKey(Book)+'|'+CoverDependencyStamp(ScanCoverFile(Book));
   end;
-  Result:=TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'thumb-v1-'+THashSHA2.GetHashString(Key)+'.png');
+  Result:=TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'thumb-v2-'+THashSHA2.GetHashString(Key)+'.png');
 end;
 
 function TPreviewThread.LoadCachedThumbnail(const Name: string): Boolean;

@@ -664,7 +664,7 @@ implementation
 {$R '..\Resources\reader-icon.res'}
 
 uses unit_ReaderDOC, unit_ReaderTextPhrase, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
-  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache, unit_ReaderLegacy;
+  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache, unit_ReaderLegacy, unit_FB2Utils;
 
 const
   DefaultReaderNavigationKeys: TReaderNavigationKeys =
@@ -4184,7 +4184,7 @@ begin
 end;
 
 procedure TReaderPictureOverlay.PaintPicture(Sender: TObject);
-var Saved: Integer; Bounds: TRect;
+var Bounds: TRect;
 begin
   FPicture.Canvas.Brush.Color:=Color;
   FPicture.Canvas.FillRect(FPicture.ClientRect);
@@ -4192,11 +4192,7 @@ begin
   if Bounds.IsEmpty then Exit;
   FPicture.Canvas.Brush.Color:=clWhite;
   FPicture.Canvas.FillRect(Bounds);
-  Saved:=SaveDC(FPicture.Canvas.Handle);
-  try
-    if Saved<>0 then SetStretchBltMode(FPicture.Canvas.Handle,HALFTONE);
-    FPicture.Canvas.StretchDraw(Bounds,FGraphic);
-  finally if Saved<>0 then RestoreDC(FPicture.Canvas.Handle,Saved); end;
+  DrawSmoothBookImage(FPicture.Canvas,Bounds,FGraphic);
 end;
 
 procedure TReaderPictureOverlay.ChangeZoom(Sender: TObject);
@@ -7252,7 +7248,7 @@ begin
 end;
 
 procedure TfrmBuiltinReader.PaintOpeningCover(Target: TBitmap; const PageBounds: TRect);
-var Bounds: TRect; Margin, Width, Height, Saved: Integer; Scale: Double; Natural: TPoint;
+var Bounds: TRect; Margin, Width, Height: Integer; Scale: Double; Natural: TPoint;
 begin
   Bounds:=PageBounds;
   Margin:=Min(MulDiv(12,CurrentPPI,96),Min(Bounds.Width,Bounds.Height) div 4);
@@ -7272,11 +7268,7 @@ begin
   if Target=FBitmap then FOpeningCoverBounds:=Bounds;
   Target.Canvas.Lock;
   try
-    Saved:=SaveDC(Target.Canvas.Handle);
-    try
-      if Saved<>0 then SetStretchBltMode(Target.Canvas.Handle,HALFTONE);
-      Target.Canvas.StretchDraw(Bounds,FOpeningCoverImage);
-    finally if Saved<>0 then RestoreDC(Target.Canvas.Handle,Saved); end;
+    DrawSmoothBookImage(Target.Canvas,Bounds,FOpeningCoverImage);
   finally Target.Canvas.Unlock; end;
 end;
 

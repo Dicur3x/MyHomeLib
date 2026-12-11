@@ -44,7 +44,7 @@ type
 
 implementation
 
-uses System.SysUtils, System.Math, System.StrUtils, System.UITypes, VirtualTrees, unit_Globals, dm_user, unit_BookInfoPreview, unit_MHLTheme;
+uses System.SysUtils, System.Math, System.StrUtils, System.UITypes, VirtualTrees, unit_Globals, dm_user, unit_BookInfoPreview, unit_MHLTheme, unit_FB2Utils;
 
 constructor TBookCoverGrid.Create(AOwner: TComponent);
 const SpineSamples = 8;
@@ -349,8 +349,7 @@ begin
     Picture := Rect(Cover.Left + (Cover.Width-W) div 2, Cover.Top + (Cover.Height-H) div 2,
       Cover.Left + (Cover.Width+W) div 2, Cover.Top + (Cover.Height+H) div 2);
     PaintCoverEdges(Canvas, Picture, CurrentPPI);
-    SetStretchBltMode(Canvas.Handle, HALFTONE);
-    Canvas.StretchDraw(Picture, Thumb);
+    DrawSmoothBookImage(Canvas, Picture, Thumb);
     PaintCoverSpine(Canvas, FSpineShade, Picture, CurrentPPI);
   end
   else

@@ -77,6 +77,9 @@ begin
       'The unified import did not receive the dropped sources');
     for var Path in ExpectedSources do
       Require(Sources.Items.IndexOf(Path)>=0,'A dropped file was missing from the import sources');
+    var FileNameMask := Active.FindComponent('ImportFileNameMask') as TEdit;
+    Require(Assigned(FileNameMask) and (FileNameMask.Text='') and (FileNameMask.TextHint<>''),
+      'The optional filename mask must start empty and show its example only as a hint');
     var KeepFile := Active.FindComponent('ImportKeepSource') as TCheckBox;
     Require(Assigned(KeepFile) and not KeepFile.Checked,'Explicit files must default to making a copy');
     KeepFile.Checked := KeepSource;

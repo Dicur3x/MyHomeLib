@@ -21,7 +21,7 @@ unit unit_FB2Utils;
 interface
 
 uses
-  Classes, System.SysUtils,
+  Classes, System.SysUtils, System.Types,
   Graphics,
   fictionbook_21;
 
@@ -42,6 +42,7 @@ function GetBookCover(book: IXMLFictionBook; const TempRoot: string = '';
   const Canceled: TFunc<Boolean> = nil): TGraphic;
 function CreateGraphicFromStream(const ImageStream: TStream; const MaxDecodedBytes: Int64 = 256*1024*1024): TGraphic;
 function CreatePackageCoverGraphic(const Data: TBytes; MaxDecodedBytes: Int64): TGraphic;
+procedure DrawSmoothBookImage(Canvas: TCanvas; const Bounds: TRect; Image: TGraphic);
 function GetBookAnnotation(book: IXMLFictionBook): string;
 function GetBookPublisherSeries(book: IXMLFictionBook): string;
 function GetBookPublisherSeriesData(book: IXMLFictionBook): TFB2PublisherSeries;
@@ -97,6 +98,43 @@ uses
   unit_WebPCompat, unit_ImageBounds, unit_FB2MetadataRecovery, unit_MHLExternalTools, System.RegularExpressions,
   System.NetEncoding, System.Math, System.IOUtils, System.ZLib, Xml.XMLDoc, Xml.XMLIntf,
   unit_FB2Encoding, unit_SvgBookCover;
+
+procedure DrawSmoothBookImage(Canvas: TCanvas; const Bounds: TRect; Image: TGraphic);
+var Bitmap, Decoded: Graphics.TBitmap; DC: HDC; Saved: Integer;
+begin
+  if not Assigned(Image) or Image.Empty or Bounds.IsEmpty then Exit;
+  if (Bounds.Width=Image.Width) and (Bounds.Height=Image.Height) then
+  begin
+    Canvas.Draw(Bounds.Left,Bounds.Top,Image);
+    Exit;
+  end;
+  Bitmap:=nil;
+  Decoded:=nil;
+  DC:=Canvas.Handle;
+  Saved:=SaveDC(DC);
+  try
+    if Saved<>0 then
+    begin
+      SetStretchBltMode(DC,HALFTONE);
+      SetBrushOrgEx(DC,0,0,nil);
+      if Image is Graphics.TBitmap then Bitmap:=Graphics.TBitmap(Image)
+      else if Image is TJPEGImage then
+      begin
+        Decoded:=Graphics.TBitmap.Create;
+        Decoded.Assign(Image);
+        Bitmap:=Decoded;
+      end;
+      // VCL's bitmap Draw overrides HALFTONE with STRETCH_DELETESCANS.
+      if Assigned(Bitmap) and not Bitmap.Transparent and (Bitmap.AlphaFormat=afIgnored) and
+        StretchBlt(DC,Bounds.Left,Bounds.Top,Bounds.Width,Bounds.Height,
+          Bitmap.Canvas.Handle,0,0,Bitmap.Width,Bitmap.Height,SRCCOPY) then Exit;
+    end;
+    Canvas.StretchDraw(Bounds,Image);
+  finally
+    if Saved<>0 then RestoreDC(DC,Saved);
+    Decoded.Free;
+  end;
+end;
 
 type
   TFB2ImageWithTypeVisitor = reference to procedure(const Name, MediaType: string; Stream: TStream);

@@ -135,16 +135,18 @@ begin
   FSkipDuplicates.Hint := 'Пропускает уже добавленные пути и одинаковые файлы в выборке или в папке копий HomeLibre.';
   LabelControl := TLabel.Create(Self);
   LabelControl.Parent := Options;
-  LabelControl.Caption := 'Маска имени';
-  LabelControl.SetBounds(314,165,85,18);
+  LabelControl.Caption := 'Данные из имени';
+  LabelControl.SetBounds(314,165,120,18);
   FFileNameMask := TEdit.Create(Self);
   FFileNameMask.Name := 'ImportFileNameMask';
   FFileNameMask.Parent := Options;
-  FFileNameMask.SetBounds(400,160,Options.ClientWidth-400,25);
+  FFileNameMask.SetBounds(440,160,Options.ClientWidth-440,25);
   FFileNameMask.Anchors := [akLeft,akTop,akRight];
+  FFileNameMask.Text := '';
   FFileNameMask.TextHint := '{author} — {title} (необязательно)';
-  FFileNameMask.Hint := 'Заполняет в каталоге недостающие автора и название по имени файла. '+
-    'Пример: {author} — {title} для «Иван Петров — Книга.pdf». Можно поменять порядок или разделитель.';
+  FFileNameMask.Hint := 'По имени файла заполняет недостающие поля «Автор» и «Название» в каталоге. '+
+    'Если включено «Оставить файлы на месте», имена файлов сохраняются. '+
+    'Например, для «Иван Петров — Книга.pdf» подойдёт шаблон {author} — {title}.';
   FFileNameMask.ShowHint := True;
   LabelControl.FocusControl := FFileNameMask;
 
