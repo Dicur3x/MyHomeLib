@@ -6692,6 +6692,7 @@ end;
 
 procedure TestCoverGridAndGroupMarks;
 var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
+  SizePicker: TComboBox; ModeButton: TRadioButton; OriginalPPI: Integer;
 
   procedure CheckCoverResampling;
   var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
@@ -6738,7 +6739,24 @@ begin
   Require(not TPanel(frmMain.FindComponent('BookViewModeBar')).ShowCaption,
     'Book view toolbar exposes an internal component name');
   Tree := frmMain.tvBooksA;
-  TRadioButton(frmMain.FindComponent('BookCoverModeButton')).Checked := True;
+  ModeButton := TRadioButton(frmMain.FindComponent('BookCoverModeButton'));
+  ModeButton.Checked := True;
+  SizePicker := frmMain.FindComponent('BookCoverSize') as TComboBox;
+  OriginalPPI := frmMain.PixelsPerInch;
+  try
+    for var PPI in [96,144,192] do
+    begin
+      frmMain.ScaleForPPI(PPI);
+      SizePicker.Parent.Realign;
+      Require(SizePicker.Visible and (SizePicker.Parent=ModeButton.Parent) and
+        (SizePicker.Left>=ModeButton.BoundsRect.Right) and
+        (Abs(2*SizePicker.Top+SizePicker.Height-(2*ModeButton.Top+ModeButton.Height))<=1),
+        'The cover size picker is not centered alongside the mode switch at DPI '+IntToStr(PPI));
+    end;
+  finally
+    frmMain.ScaleForPPI(OriginalPPI);
+  end;
+  Writeln('PASS cover size picker is centered at 96, 144 and 192 DPI');
   Grid := TBookCoverGrid(frmMain.FindComponent('BookCoverGrid'));
   Require(Assigned(Grid) and Grid.Visible and not Tree.Visible and (Grid.Tree = Tree),
     'Cover mode did not replace the active book table');

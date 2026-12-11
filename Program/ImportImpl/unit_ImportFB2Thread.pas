@@ -100,6 +100,7 @@ type
 resourcestring
   rstrStructureError         = 'Ошибка структуры FB2 «%s»: %s';
   rstrProcessedFiles         = 'Обработаны файлы: %u из %u';
+  rstrSelectedFilesProgress  = 'Обработано файлов: %u из %u';
   rstrAddedFiles             = 'Добавлены файлы: %u из %u';
   rstrErrorUnpackingWithCode = 'Ошибка распаковки архива %s, Код: %d';
   rstrFoundNewArchives       = 'Обнаружены новые архивы: %u';
@@ -963,7 +964,6 @@ begin
       raise EInOutError.Create('Папка для своих книг недоступна или является ссылкой.');
     RelativePath := ImportedBookFolder+Name+Extension;
     Path := TPath.Combine(FCollectionRoot,RelativePath);
-    SetComment('Копируем книгу в папку коллекции…');
     if not CopyForImport(SourcePath,Path) then
       raise EInOutError.Create('Не удалось создать отдельную копию файла.');
   end;
@@ -991,7 +991,6 @@ begin
     FCollection.BeginBulkOperation;
     try
       Added := 0;
-      SetComment('Добавляем книгу в каталог…');
       // Index members only when the archive can be reopened at its original
       // name. A renamed archive is opened by signature from its single entry.
       if IsArchiveExt(Path) and SameText(StoredExtension,Extension) then
@@ -1128,7 +1127,7 @@ begin
   end;
   Added := 0;
   Failed := 0;
-  FProgressEngine.BeginOperation(Length(FSources),rstrProcessedFiles,rstrProcessedFiles);
+  FProgressEngine.BeginOperation(Length(FSources),rstrSelectedFilesProgress,rstrSelectedFilesProgress);
   try
     for Source in FSources do
     begin

@@ -15,6 +15,15 @@
     procedure Poll(Sender: TObject);
   end;
 
+  TImportProgressProbe = class(TStringList)
+    procedure RecordComment(const Comment: string);
+  end;
+
+procedure TImportProgressProbe.RecordComment(const Comment: string);
+begin
+  if Comment<>'' then Add(Comment);
+end;
+
 procedure TBookRelinkPromptProbe.Poll(Sender: TObject);
 var Window: HWND; Caption: array[0..511] of Char; Picker: TFileOpenDialog;
   FolderItem: IShellItem; Path: PWideChar;
@@ -589,18 +598,27 @@ begin
   finally Archive.Free; end;
   var OriginalArchiveHash := THashSHA2.GetHashStringFromFile(MixedArchive);
   var ArchiveReport := TStringList.Create;
+  var Progress := TImportProgressProbe.Create;
   Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[MixedArchive,UnreadableArchive],True);
   try
+    Worker.OnSetComment := Progress.RecordComment;
     TOORun(Worker,False,ArchiveReport);
     Require(Worker.Success and Worker.CommittedChanges and
       ArchiveReport.Text.Contains('broken.fb2') and ArchiveReport.Text.Contains('empty.txt') and
       ArchiveReport.Text.Contains('Добавлено книг: 2. Пропущено: 2.') and
       ArchiveReport.Text.Contains('В архиве не удалось прочитать ни одной книги.'),
       'Archive results did not distinguish imported members, skipped members and archives without any readable books');
+    Require((Progress.IndexOf('Обработано файлов: 0 из 2')>=0) and
+      (Progress.IndexOf('Обработано файлов: 1 из 2')>=0) and
+      (Progress.IndexOf('Обработано файлов: 2 из 2')>=0) and
+      (Progress.IndexOf('Добавляем книгу в каталог…')<0),
+      'The selected-file progress was overwritten or failed to count an unreadable input');
   finally
     Worker.Free;
+    Progress.Free;
     ArchiveReport.Free;
   end;
+  Writeln('PASS import progress counts completed inputs including failed archives');
   var MemberCount := 0;
   for var Entry in Catalog.CaptureLocalBooks do
   begin

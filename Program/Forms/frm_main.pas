@@ -900,6 +900,9 @@ type
     procedure UpdateBookModeBar;
     procedure BookModeClick(Sender: TObject);
     procedure BookCoverSizeChanged(Sender: TObject);
+    procedure AlignBookCoverSize(Sender: TWinControl; Control: TControl;
+      var NewLeft, NewTop, NewWidth, NewHeight: Integer; var AlignRect: TRect;
+      AlignInfo: TAlignInfo);
     procedure BookGridKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure GroupBooksClick(Sender: TObject);
     procedure GroupBookMarksClick(Sender: TObject);
@@ -2467,17 +2470,19 @@ begin
   FBookModeBar.Align := alTop;
   FBookModeBar.BevelOuter := bvNone;
   FBookModeBar.Height := MulDiv(28, CurrentPPI, 96);
+  FBookModeBar.OnAlignPosition := AlignBookCoverSize;
   FListModeButton := ModeButton('BookListModeButton', 'Список', 0, 70);
   FCoverModeButton := ModeButton('BookCoverModeButton', 'Обложки', 75, 88);
   FListModeButton.Checked := True;
   FListModeButton.OnClick := BookModeClick;
   FCoverModeButton.OnClick := BookModeClick;
   FCoverSize := TComboBox.Create(Self);
+  FCoverSize.Name := 'BookCoverSize';
+  FCoverSize.Visible := False;
   FCoverSize.Parent := FBookModeBar;
   FCoverSize.Style := csDropDownList;
   FCoverSize.Width := MulDiv(107, CurrentPPI, 96);
-  FCoverSize.Left := MulDiv(170, CurrentPPI, 96);
-  FCoverSize.Align := alLeft;
+  FCoverSize.Align := alCustom;
   FCoverSize.Items.Add('Мелкие');
   FCoverSize.Items.Add('Средние');
   FCoverSize.Items.Add('Крупные');
@@ -2485,7 +2490,6 @@ begin
   FCoverSize.OnChange := BookCoverSizeChanged;
   FCoverSize.Hint := 'Размер обложек';
   FCoverSize.ShowHint := True;
-  FCoverSize.Visible := False;
   FGroupBooksButton := TButton.Create(Self);
   FGroupBooksButton.Name := 'GroupBooksButton';
   FGroupBooksButton.Parent := FBookModeBar;
@@ -2518,6 +2522,14 @@ begin
   FBookModeMenu.Caption := 'Обложки книг';
   FBookModeMenu.OnClick := BookModeClick;
   miView.Add(FBookModeMenu);
+end;
+
+procedure TfrmMain.AlignBookCoverSize(Sender: TWinControl; Control: TControl;
+  var NewLeft, NewTop, NewWidth, NewHeight: Integer; var AlignRect: TRect;
+  AlignInfo: TAlignInfo);
+begin
+  NewLeft := AlignRect.Left + MulDiv(4, Sender.CurrentPPI, 96);
+  NewTop := AlignRect.Top + Max(0, (AlignRect.Height - NewHeight) div 2);
 end;
 
 procedure TfrmMain.UpdateBookModeBar;
