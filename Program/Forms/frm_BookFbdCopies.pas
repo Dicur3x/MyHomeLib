@@ -33,7 +33,8 @@ type
     FOptions: TFbdCopyOptions;
     FInputs: TPanel;
     FDirectory, FMask: TEdit;
-    FZip, FName, FCover: TCheckBox;
+    FZip, FName, FCover, FBesideBook: TCheckBox;
+    FBrowse: TButton;
     FPreview: TListView;
     FStatus: TLabel;
     FStart: TButton;
@@ -131,7 +132,7 @@ var Footer: TPanel; Button: TButton;
 begin
   inherited CreateNew(Owner);
   FBooks := Books;
-  Caption := 'Подготовить копии с FBD';
+  Caption := 'Подготовить FBD';
   Position := poMainFormCenter;
   Font.Name := 'Segoe UI';
   Font.Size := 9;
@@ -157,6 +158,7 @@ begin
   Button.Anchors := [akTop, akRight];
   Button.Caption := 'Выбрать…';
   Button.OnClick := Browse;
+  FBrowse := Button;
   FMask := TEdit.Create(Self);
   FMask.Parent := FInputs;
   FMask.SetBounds(129, 32, FInputs.ClientWidth - 129, 23);
@@ -165,8 +167,12 @@ begin
   FMask.OnChange := Changed;
   AddLabel('Маска имени файла', 0, 35, FMask);
   FZip := AddCheck('Книга и описание в ZIP', 0, 60, 186, True);
-  FName := AddCheck('Имена ZIP по автору и названию', 188, 60, 272, False);
-  FCover := AddCheck('Добавить одноимённую обложку JPG или PNG из папки книги', 0, 84, 490, True);
+  FName := AddCheck('Имена ZIP по автору и названию', 188, 60, 233, False);
+  FCover := AddCheck('Добавить одноимённую обложку JPG или PNG из папки книги', 0, 84, 440, True);
+  FBesideBook := AddCheck('Сохранять FBD рядом с книгами', 432, 60, 264, False);
+  FBesideBook.Name := 'FbdBesideBook';
+  FBesideBook.Hint := 'Для отдельных файлов. Книги в архивах и существующие описания пропускаются.';
+  FBesideBook.ShowHint := True;
 
   Footer := TPanel.Create(Self);
   Footer.Parent := Self;
@@ -204,7 +210,7 @@ begin
   FPreview.OnData := PreviewData;
   AddColumn('Название', 235);
   AddColumn('Автор', 155);
-  AddColumn('Имя копии', 280);
+  AddColumn('Имя файла', 280);
   FPreview.Items.Count := Length(FBooks);
   FTimer := TTimer.Create(Self);
   FTimer.Enabled := False;
@@ -246,12 +252,18 @@ var Pattern: string;
 begin
   if not Assigned(FPreview) or Assigned(FWorker) then Exit;
   FOptions.Destination := Trim(FDirectory.Text);
-  FOptions.MakeZip := FZip.Checked;
+  FOptions.BesideBook := FBesideBook.Checked;
+  FOptions.MakeZip := FZip.Checked and not FOptions.BesideBook;
+  FDirectory.Enabled := not FOptions.BesideBook;
+  FBrowse.Enabled := FDirectory.Enabled;
+  FZip.Enabled := FDirectory.Enabled;
   FOptions.IncludeCover := FCover.Checked;
   FOptions.UseCatalogueNames := FName.Checked;
-  FName.Enabled := FZip.Checked;
+  FName.Enabled := FOptions.MakeZip;
   FOptions.UsePattern := False;
-  FStatus.Caption := Format('Книг: %d. Существующие файлы в папке будут пропущены.', [Length(FBooks)]);
+  if FOptions.BesideBook then
+    FStatus.Caption := Format('Книг: %d. Пропускаются архивы и существующие FBD.', [Length(FBooks)])
+  else FStatus.Caption := Format('Книг: %d. Существующие файлы в папке будут пропущены.', [Length(FBooks)]);
   Pattern := Trim(FMask.Text);
   if Pattern <> '' then
     try
@@ -260,7 +272,7 @@ begin
     except
       on E: EArgumentException do FStatus.Caption := E.Message;
     end;
-  FStart.Enabled := (FOptions.Destination <> '') and ((Pattern = '') or FOptions.UsePattern);
+  FStart.Enabled := (FOptions.BesideBook or (FOptions.Destination <> '')) and ((Pattern = '') or FOptions.UsePattern);
   FPreview.Invalidate;
 end;
 
@@ -271,7 +283,7 @@ begin
   Preview := FbdCopyPreview(FBooks[Item.Index], FOptions);
   Item.Caption := Preview.Title;
   Item.SubItems.Add(Preview.Author);
-  if FbdCopyAllowed(FBooks[Item.Index]) then Item.SubItems.Add(Preview.FileName)
+  if FbdCopyAllowed(FBooks[Item.Index], FOptions.BesideBook) then Item.SubItems.Add(Preview.FileName)
   else Item.SubItems.Add('Пропустить');
 end;
 
@@ -283,7 +295,7 @@ begin
     FStart.Enabled := False;
     Exit;
   end;
-  if not DirectoryExists(FOptions.Destination) then
+  if not FOptions.BesideBook and not DirectoryExists(FOptions.Destination) then
   begin
     MHLShowWarning('Выберите существующую папку для копий.');
     Exit;

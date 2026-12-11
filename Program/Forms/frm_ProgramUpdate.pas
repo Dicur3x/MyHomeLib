@@ -30,7 +30,7 @@ type
     FDraggingNotes: Boolean;
     FToolGuide:TContextToolGuide;
     FProgress: TProgressBar;
-    FPrimary, FLater, FPage: TButton;
+    FPrimary, FDownloadWithModules, FLater, FPage: TButton;
     FZoomOut, FZoomReset, FZoomIn: TButton;
     FUIUpdateCount, FNormalWidth, FNormalHeight, FSelectionDepth: Integer;
     FUIRedraw, FPresentPending: Boolean;
@@ -150,7 +150,9 @@ type
     procedure LoadViewPreferences;
     procedure SaveViewPreferences;
     function HasApplicationDownload: Boolean;
+    function SelectedSeparateComponent: Boolean;
     function AvailableUpdates: TArray<TProgramRelease>;
+    function ApplicationAndModules: TArray<TProgramRelease>;
     function AvailableSummary: string;
     function ComponentCheckSummary: string;
     procedure UpdateSummary;
@@ -476,13 +478,19 @@ begin
   FBytes.Name:='UpdateBytes';
   FBytes.Caption:=''; FBytes.AutoSize:=False; FBytes.ShowHint:=True;
   FBytes.SetBounds(20, 430, 700, 18);
-  FProgress := TProgressBar.Create(Self); FProgress.Parent := Self;
+  FProgress := TProgressBar.Create(Self); FProgress.Parent := Self; FProgress.Name := 'UpdateProgress';
   FProgress.SetBounds(20, 404, 700, 18); FProgress.Max := 100;
   FPrimary := TButton.Create(Self); FPrimary.Parent := Self; FPrimary.Name:='UpdatePrimary';
   FPrimary.SetBounds(20, 473, 420, 30); FPrimary.OnClick := PrimaryClick; FPrimary.Default := True;
+  FDownloadWithModules := TButton.Create(Self);
+  FDownloadWithModules.Parent := Self; FDownloadWithModules.Name := 'UpdateWithModules';
+  FDownloadWithModules.Caption := 'Скачать с модулями'; FDownloadWithModules.OnClick := PrimaryClick;
+  FDownloadWithModules.ShowHint := True;
+  FDownloadWithModules.Hint := 'Скачать HomeLibre и обновления установленных модулей. SQLite входит в пакет HomeLibre.';
+  FDownloadWithModules.Visible := False;
   FPage := TButton.Create(Self); FPage.Parent := Self; FPage.Name := 'UpdateReleasePage';
   FPage.SetBounds(460, 473, 125, 30); FPage.Caption := 'Открыть GitHub'; FPage.OnClick := PageClick;
-  FLater := TButton.Create(Self); FLater.Parent := Self;
+  FLater := TButton.Create(Self); FLater.Parent := Self; FLater.Name := 'UpdateLater';
   FLater.SetBounds(605, 473, 115, 30); FLater.Caption := 'Позже'; FLater.OnClick := LaterClick;
   FCache := ProgramUpdateCache(Settings.AppPath);
   FLegacyCache := ProgramUpdateCache(Settings.AppPath, True);
@@ -494,7 +502,8 @@ begin
   FZoomReset.Hint := 'Обычный размер текста'; FZoomReset.ShowHint := True;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Self,'program-updates','Как обновить HomeLibre и модули',
     'Нажмите «Проверить всё», чтобы получить доступные версии. Выберите строку программы или модуля, чтобы увидеть, что можно обновить.',
-    '«Список изменений» показывает историю выбранного компонента. Нажатие «Скачать обновление» загружает файлы. Установка начинается после подтверждения.'+sLineBreak+sLineBreak+
+    '«Скачать HomeLibre» обновляет программу. Кнопка «Скачать с модулями» добавляет доступные обновления установленных модулей. '+
+    'Чтобы обновить один модуль, выберите его в списке. Установка начинается после подтверждения.'+sLineBreak+sLineBreak+
     'В «Модули…» можно посмотреть дополнительные установленные компоненты и убрать те, которыми вы не пользуетесь.',
     HELP_MODULE_MAINTENANCE,'');
   FToolGuide.Name:='UpdatesContextGuide';
@@ -648,7 +657,7 @@ end;
 procedure TfrmProgramUpdate.LayoutWindow;
 var Margin, Gap, Width, ButtonTop, NotesTop, NotesBottom, StatusHeight, TableHeight: Integer;
   BodyHeight, DividerHeight, DesiredNotesHeight: Integer;
-  TextHeight, ButtonHeight, TopHeight, TabsTop, TableTop, PageWidth, LaterWidth, FooterHeight,
+  TextHeight, ButtonHeight, TopHeight, TabsTop, TableTop, PageWidth, LaterWidth, ModulesWidth, FooterHeight,
   BytesHeight, TransferHeight, OptionalHeight: Integer;
   Bounds: TRect;
   {$IFDEF MHL_RELEASE_PERFORMANCE}ProfileStarted: UInt64;{$ENDIF}
@@ -706,9 +715,14 @@ begin
     FStatus.ShowHint:=True; FStatus.Hint:=FStatus.Caption;
     PageWidth:=Max(S(125),Canvas.TextWidth(FPage.Caption)+S(24));
     LaterWidth:=Max(S(115),Canvas.TextWidth(FLater.Caption)+S(24));
+    FDownloadWithModules.Visible:=(FSelectedRow=0) and not FReaderOnly and
+      FPrimary.Enabled and not FNeedsCheck and not FReady and not FRetryQueue and
+      not Assigned(FThread) and (FRepairComponents='') and (Length(ApplicationAndModules)>1);
+    ModulesWidth:=0;
+    if FDownloadWithModules.Visible then ModulesWidth:=Canvas.TextWidth(FDownloadWithModules.Caption)+S(24)+Gap;
     FooterHeight:=ButtonHeight;
     if FPrimary.Visible and
-      (Width-PageWidth-LaterWidth-2*Gap<Max(S(160),Canvas.TextWidth(FPrimary.Caption)+S(24))) then
+      (Width-PageWidth-LaterWidth-ModulesWidth-2*Gap<Max(S(160),Canvas.TextWidth(FPrimary.Caption)+S(24))) then
       FooterHeight:=2*ButtonHeight+Gap;
     ButtonTop := ClientHeight - Margin - FooterHeight;
     BytesHeight:=Max(S(20),TextHeight+S(4));
@@ -743,16 +757,18 @@ begin
       FStatus.SetBounds(Margin,FHistorySelector.Top+FHistorySelector.Height+Gap,Width,StatusHeight);
     if FooterHeight=ButtonHeight then
     begin
-      FPrimary.SetBounds(Margin,ButtonTop,Width-PageWidth-LaterWidth-2*Gap,ButtonHeight);
+      FPrimary.SetBounds(Margin,ButtonTop,Width-PageWidth-LaterWidth-ModulesWidth-2*Gap,ButtonHeight);
       FPage.SetBounds(ClientWidth-Margin-PageWidth-LaterWidth-Gap,ButtonTop,PageWidth,ButtonHeight);
       FLater.SetBounds(ClientWidth-Margin-LaterWidth,ButtonTop,LaterWidth,ButtonHeight);
     end
     else
     begin
-      FPrimary.SetBounds(Margin,ButtonTop,Width,ButtonHeight);
+      FPrimary.SetBounds(Margin,ButtonTop,Width-ModulesWidth,ButtonHeight);
       FPage.SetBounds(Margin,ButtonTop+ButtonHeight+Gap,Max(PageWidth,(Width-Gap) div 2),ButtonHeight);
       FLater.SetBounds(FPage.Left+FPage.Width+Gap,FPage.Top,Width-FPage.Width-Gap,ButtonHeight);
     end;
+    if FDownloadWithModules.Visible then
+      FDownloadWithModules.SetBounds(FPrimary.Left+FPrimary.Width+Gap,ButtonTop,ModulesWidth-Gap,ButtonHeight);
     FBytes.Visible := FProgress.Visible;
     FProgress.SetBounds(Margin, ButtonTop - TransferHeight, Width, S(18));
     FBytes.SetBounds(Margin, ButtonTop - Gap - BytesHeight, Width, BytesHeight);
@@ -1322,6 +1338,13 @@ begin
     (FApplicationRelease.Size>0) and (FApplicationRelease.Size<=UPDATE_MAX_ARCHIVE);
 end;
 
+function TfrmProgramUpdate.SelectedSeparateComponent: Boolean;
+begin
+  Result:=(FSelectedRow>0) and (FRelease.ComponentID=UPDATE_COMPONENTS[FSelectedRow-1].ID) and
+    (FRelease.DownloadURL<>'') and not FRelease.CheckOnly and
+    (IsOptionalComponent(FRelease.ComponentID) or (not FReaderOnly and HasApplicationDownload));
+end;
+
 function TfrmProgramUpdate.AvailableUpdates: TArray<TProgramRelease>;
 var I, Count: Integer;
 begin
@@ -1337,6 +1360,16 @@ begin
     begin
       Count := Length(Result); SetLength(Result, Count + 1); Result[Count] := FComponents[I];
     end;
+end;
+
+function TfrmProgramUpdate.ApplicationAndModules: TArray<TProgramRelease>;
+begin
+  Result:=nil;
+  if FReaderOnly or not HasApplicationDownload then Exit;
+  for var ReleaseInfo in AvailableUpdates do
+    // Keep the SQLite version tested with the application. A supported newer
+    // version remains available as an independent update.
+    if ReleaseInfo.ComponentID<>'SQLite' then Result:=Result+[ReleaseInfo];
 end;
 
 function TfrmProgramUpdate.AvailableSummary: string;
@@ -1396,7 +1429,8 @@ begin
     (FComponents[FSelectedRow-1].ComponentWarning<>'') or (FComponentError<>'')) and
     not (HasApplicationDownload and
       (InstalledVersion(UPDATE_COMPONENTS[FSelectedRow-1].ID)='')) then Exit;
-  if (FSelectedRow>0) and IsOptionalComponent(UPDATE_COMPONENTS[FSelectedRow-1].ID) then Exit;
+  if SelectedSeparateComponent or
+    ((FSelectedRow>0) and IsOptionalComponent(UPDATE_COMPONENTS[FSelectedRow-1].ID)) then Exit;
   Summary := AvailableSummary;
   if Summary <> '' then
   begin
@@ -1404,7 +1438,8 @@ begin
     if ComponentCheckSummary<>'' then FStatus.Caption:=FStatus.Caption+sLineBreak+ComponentCheckSummary;
     if FApplicationFailed then FStatus.Caption:=FStatus.Caption+sLineBreak+'HomeLibre не удалось проверить. Повторите проверку.';
     FNeedsCheck := False;
-    if Length(AvailableUpdates) > 1 then FPrimary.Caption := 'Скачать все обновления'
+    if not FReaderOnly and HasApplicationDownload then FPrimary.Caption := 'Скачать HomeLibre'
+    else if Length(AvailableUpdates) > 1 then FPrimary.Caption := 'Скачать все обновления'
     else FPrimary.Caption := 'Скачать обновление';
     if HasApplicationDownload and (FRepairComponents<>'') then FPrimary.Caption:='Скачать и восстановить';
     FPrimary.Enabled := not FCheckingCycle;
@@ -2147,10 +2182,13 @@ begin
     (FApplicationRelease.Tag='') then
   begin FNeedsCheck:=True; ComponentCheckClick(nil); Exit; end;
   if Length(FRequestedComponents)>1 then FQueue:=RequestedReleases
-  else if (FSelectedRow>0) and IsOptionalComponent(UPDATE_COMPONENTS[FSelectedRow-1].ID) and
-    (FRelease.ComponentID=UPDATE_COMPONENTS[FSelectedRow-1].ID) then
-    FQueue:=TArray<TProgramRelease>.Create(FRelease)
-  else FQueue := AvailableUpdates;
+  else if Sender=FDownloadWithModules then FQueue:=ApplicationAndModules
+  else if SelectedSeparateComponent then FQueue:=TArray<TProgramRelease>.Create(FRelease)
+  // An application update must be able to install its tested runtime even
+  // when an independent module is unavailable or ships a different SQLite.
+  else if not FReaderOnly and HasApplicationDownload then
+    FQueue:=TArray<TProgramRelease>.Create(FApplicationRelease)
+  else FQueue:=AvailableUpdates;
   if (Length(FQueue) = 0) and not FNeedsCheck and (FRelease.Tag <> '') then
   begin SetLength(FQueue, 1); FQueue[0] := FRelease; end;
   if Length(FQueue) = 0 then
@@ -2256,7 +2294,8 @@ begin
 end;
 
 procedure TfrmProgramUpdate.DownloadCompleted(var Message: TMessage);
-var Error: string; WorkerRelease: TProgramRelease; PreparingBundle, Canceled: Boolean;
+var Error, BundleError, AppJob: string; WorkerRelease: TProgramRelease;
+  PreparingBundle, Canceled: Boolean;
 begin
   Message.Result := 0;
   if not Assigned(FThread) then Exit;
@@ -2319,6 +2358,19 @@ begin
       end;
     end;
   end;
+  if not FReady and not Canceled and (Length(FQueueJobs)>0) and
+    (FQueue[0].ComponentID='') then
+  begin
+    BundleError:=Error;
+    if not PreparingBundle and (FQueueIndex<Length(FQueue)) then
+      BundleError:=FQueue[FQueueIndex].ComponentID+'. '+BundleError;
+    if BundleError='' then BundleError:='Не удалось подготовить общий пакет.';
+    LogDiagnosticTrace('program-update-bundle','Не удалось подготовить модули: '+BundleError);
+    DiscardJob;
+    AppJob:=FQueueJobs[0]; FQueueJobs[0]:='';
+    ClearQueueJobs;
+    FJob:=AppJob; FRelease:=FQueue[0]; FReady:=True;
+  end;
   FLater.Enabled:=True;
   FLater.Caption:='Позже';
   FComponentCheck.Enabled:=not FReady;
@@ -2335,6 +2387,9 @@ begin
     FBytes.Caption := Format('Скачано: %s / %s', [ComponentDownloadSize(FRelease.Size),ComponentDownloadSize(FRelease.Size)]);
     FStatus.Caption := 'Обновление скачано и проверено.' + sLineBreak +
       'Для установки HomeLibre закроется и запустится снова.';
+    if BundleError<>'' then
+      FStatus.Caption:='HomeLibre готов к установке. Остальные обновления можно повторить после перезапуска.'+
+        sLineBreak+BundleError;
     if FOperationComponent<>'' then
     begin
       FPrimary.Caption:='Установить библиотеку';

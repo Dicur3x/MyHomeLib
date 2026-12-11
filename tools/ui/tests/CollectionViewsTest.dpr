@@ -635,6 +635,11 @@ var Popup: TfrmProgramUpdate; Configuration: TfrmSettings; ReleaseInfo, Parsed: 
       Cycle.ComponentsReceived(CycleComponents, True, '');
       Require(Cycle.Visible and (Selector.Selected.Index = 0), 'Application update did not select program');
       Require(StatusText(Cycle) = 'Есть обновления для HomeLibre, SQLite и SumatraPDF', 'Combined summary incorrect');
+      Primary:=Cycle.FindComponent('UpdatePrimary') as TButton;
+      Require(Assigned(Primary) and Primary.Enabled and (Primary.Caption='Скачать HomeLibre'),
+        'An available application update was offered only as a bundle');
+      ChooseRow(Selector,ComponentRow(Selector,'SQLite'));
+      Require(Primary.Caption='Скачать обновление','Selecting SQLite did not offer an independent download');
       Cycle.Hide;
       CycleComponents := Default(TComponentReleases);
       Require(Cycle.StartCheckCycle(False), 'Manual cycle disabled by Never');
@@ -1055,24 +1060,19 @@ end;
 
 procedure TestProgramUpdateDownload;
 var Popup, OwnedPopup: TfrmProgramUpdate; Info: TProgramRelease;
-  Primary, Later: TButton; Notes: TRichEdit; Bytes: TLabel; Bar: TProgressBar;
+  Primary, WithModules, Later: TButton; Notes: TRichEdit; Bytes: TLabel; Bar: Vcl.ComCtrls.TProgressBar;
   I, ComponentIndex: Integer; Deadline: UInt64; ReadyFile, Scenario, Descriptor: string;
   Releases: TComponentReleases; Root: TJSONValue; Item: TJSONObject;
   procedure Controls;
   var J: Integer;
   begin
-    Primary := nil; Later := nil; Notes := nil; Bytes := nil; Bar := nil;
+    Primary := Popup.FindComponent('UpdatePrimary') as TButton;
+    Later := Popup.FindComponent('UpdateLater') as TButton;
+    Bytes := Popup.FindComponent('UpdateBytes') as TLabel;
+    Bar := Popup.FindComponent('UpdateProgress') as Vcl.ComCtrls.TProgressBar;
+    Notes := nil;
     for J := 0 to Popup.ControlCount - 1 do
-    begin
       if Popup.Controls[J] is TUpdateNotesView then Notes := TUpdateNotesView(Popup.Controls[J]).PrimaryNotes;
-      if Popup.Controls[J] is TProgressBar then Bar := TProgressBar(Popup.Controls[J]);
-      if (Popup.Controls[J] is TLabel) and (Popup.Controls[J].Top > 400) then Bytes := TLabel(Popup.Controls[J]);
-      if Popup.Controls[J] is TButton then
-      begin
-        if Popup.Controls[J].Name = 'UpdatePrimary' then Primary := TButton(Popup.Controls[J]);
-        if TButton(Popup.Controls[J]).Caption = 'Позже' then Later := TButton(Popup.Controls[J]);
-      end;
-    end;
     Require(Assigned(Primary) and Assigned(Later) and Assigned(Notes) and Assigned(Bytes) and Assigned(Bar), 'Update controls missing');
   end;
 begin
@@ -1122,19 +1122,23 @@ begin
         if Releases[ComponentIndex].Tag<>'' then begin Info.Tag:=Releases[ComponentIndex].Tag; Break; end;
     Info.DownloadURL := ParamStr(2); Info.Size := StrToInt64(ParamStr(3)); Info.SHA256 := ParamStr(4);
     Info.Changelog := 'Новые изменения тестового выпуска';
-    if Scenario='components' then
+    if ParamCount=6 then
     begin
-      Require(Popup.StartCheckCycle(False),'Component cycle did not start');
-      Popup.ComponentsReceived(Releases,True,''); Info.Tag := PROGRAM_RELEASE_VERSION;
+      Require(Popup.StartCheckCycle(False),'Update cycle did not start');
+      Popup.ComponentsReceived(Releases,True,'');
+      if MatchText(Scenario,['components','failure']) then Info.Tag:=PROGRAM_RELEASE_VERSION;
       Popup.ApplicationChecked(Info,True,'');
     end
-    else
-    begin
-      Popup.SetRelease(Info);
-      if ParamCount=6 then Popup.ComponentsReceived(Releases,True,'');
-    end;
+    else Popup.SetRelease(Info);
     Require(Bytes.Caption = '', 'Unexpected automatic download');
-    Primary.Click;
+    if MatchText(Scenario,['bundle','bundle-fallback']) then
+    begin
+      WithModules:=Popup.FindComponent('UpdateWithModules') as TButton;
+      Require(Assigned(WithModules) and WithModules.Visible and WithModules.Enabled,
+        'Application and modules are not offered together');
+      WithModules.Click;
+    end
+    else Primary.Click;
     Require(not Primary.Enabled and (Later.Caption = 'Отменить'), 'Download did not enter cancellable state');
     CheckUpdateComponentTable(Popup,'downloading');
     Deadline := GetTickCount64 + 30000;
@@ -1145,12 +1149,18 @@ begin
       Require(Primary.Caption='Повторить загрузку','Component failure offered partial installation');
       ReadyFile := IncludeTrailingPathDelimiter(ProgramUpdateCache(Settings.AppPath)) + 'ready.json';
       Require(not FileExists(ReadyFile),'Component failure saved partial ready update');
-      Require(Length(TDirectory.GetDirectories(ProgramUpdateCache(Settings.AppPath),'HomeLibRu-update-*'))=0,
-        'Component failure retained staged jobs');
-      Writeln('PASS failed component download removes all stages and prevents partial installation'); Exit;
+      Require(Length(TDirectory.GetDirectories(ProgramUpdateCache(Settings.AppPath),'HomeLib*-update-*'))>0,
+        'Retry did not keep the previously verified component');
+      Later.Click;
+      Require(Length(TDirectory.GetDirectories(ProgramUpdateCache(Settings.AppPath),'HomeLib*-update-*'))=0,
+        'Closing a failed component update did not remove staged jobs');
+      Writeln('PASS failed component download prevents partial installation and clears stages on close'); Exit;
     end;
     Require(Primary.Caption = 'Установить и перезапустить', 'Download failed: ' +
       TLabel(Popup.FindComponent('UpdateStatus')).Caption + ' / ' + Primary.Caption);
+    if Scenario='bundle-fallback' then
+      Require(Pos('HomeLibre готов к установке',TLabel(Popup.FindComponent('UpdateStatus')).Caption)=1,
+        'A bad module did not leave the verified application ready with an explanation');
     CheckUpdateComponentTable(Popup,'downloaded-ready');
     Require(Popup.Visible and not Popup.PendingInstall and not Primary.Default and
       (Popup.ActiveControl <> Primary), 'Download completion offered an implicit restart');
@@ -1169,6 +1179,12 @@ begin
   Require(Assigned(OwnedPopup), 'Main form update popup missing');
   Popup := OwnedPopup;
   Controls;
+  Deadline := GetTickCount64 + 30000;
+  while (Primary.Caption <> 'Установить и перезапустить') and (GetTickCount64 < Deadline) do
+  begin
+    Application.ProcessMessages;
+    Sleep(10);
+  end;
   Require(Popup.Visible and not Popup.PendingInstall and
     (Primary.Caption = 'Установить и перезапустить') and not Primary.Default,
     'Reopening through the Main menu did not restore the ready download');
@@ -6719,6 +6735,162 @@ begin
   Writeln('PASS cover mode keeps the tree selection and visible group marks across views');
 end;
 
+procedure TestScanCoverChoices;
+const
+  RedPage = '1 0 0 rg 0 0 100 150 re f';
+  BluePage = '0 0 1 rg 0 0 100 150 re f';
+  BookID = 'scan-cover-choice-fixture';
+var
+  Book: TBookRecord; Folder, Filename, PDF, Key, CoverName: string;
+  Offsets: TArray<Integer>; Xref: Integer; Ini: TMemIniFile;
+  SourceHash, DjVuFixture, FirstPage: string;
+  CacheFiles: TArray<string>; CacheOnDisk: Boolean;
+  procedure WriteObject(const Value: string);
+  begin
+    Offsets:=Offsets+[Length(PDF)];
+    PDF:=PDF+IntToStr(Length(Offsets))+' 0 obj'+#10+Value+#10+'endobj'+#10;
+  end;
+  procedure WritePagePaint(const Paint: string);
+  begin
+    WriteObject('<< /Length '+IntToStr(Length(Paint))+' >>'+#10+'stream'+#10+Paint+#10+'endstream');
+  end;
+  function ReadCover: Vcl.Graphics.TBitmap;
+  var Worker: TThread;
+  begin
+    Worker:=StartBookCoverThumbnail(Book,CacheOnDisk);
+    try
+      Require(WaitForSingleObject(Worker.Handle,30000)=WAIT_OBJECT_0,'Scan cover worker timed out');
+      Result:=TakeBookCoverThumbnail(Worker);
+      Require(Assigned(Result),'Scan cover worker did not decode an image');
+    finally Worker.Free; end;
+  end;
+  function CenterPixel: TColor;
+  var Image: Vcl.Graphics.TBitmap;
+  begin
+    Image:=ReadCover;
+    try Result:=ColorToRGB(Image.Canvas.Pixels[Image.Width div 2,Image.Height div 2]);
+    finally Image.Free; end;
+  end;
+  function CoverFingerprint: string;
+  var Image: Vcl.Graphics.TBitmap; Sample: array[0..255] of Cardinal;
+  begin
+    Image:=ReadCover;
+    try
+      for var I:=0 to High(Sample) do
+        Sample[I]:=ColorToRGB(Image.Canvas.Pixels[(I mod 16)*Image.Width div 16,
+          (I div 16)*Image.Height div 16]);
+      var Hash:=THashSHA2.Create;
+      Hash.Update(Sample,SizeOf(Sample));
+      Result:=Hash.HashAsString;
+    finally Image.Free; end;
+  end;
+  procedure Choose(Value: Integer);
+  begin
+    Ini.WriteInteger('ScanCover',Key,Value);
+    Ini.UpdateFile;
+  end;
+  procedure WriteSolidCover(const Name: string; Color: TColor);
+  var Bitmap: Vcl.Graphics.TBitmap; Image: TPngImage;
+  begin
+    Bitmap:=Vcl.Graphics.TBitmap.Create;
+    Image:=nil;
+    try
+      Image:=TPngImage.Create;
+      Bitmap.SetSize(24,36); Bitmap.Canvas.Brush.Color:=Color;
+      Bitmap.Canvas.FillRect(Rect(0,0,24,36));
+      Image.Assign(Bitmap); Image.SaveToFile(Name);
+    finally Image.Free; Bitmap.Free; end;
+  end;
+  procedure ExpectColor(Channel: Integer);
+  var Pixel: Cardinal;
+  begin
+    Pixel:=Cardinal(CenterPixel);
+    Require(((Pixel shr Channel) and $FF)>210, 'The selected cover page or image was not used');
+    Require(((Pixel shr ((Channel+8) mod 24)) and $FF)<45, 'The displayed cover did not match the selection');
+    Require(((Pixel shr ((Channel+16) mod 24)) and $FF)<45, 'The displayed cover did not match the selection');
+  end;
+begin
+  RequireIsolatedRegression;
+  Folder:=TPath.Combine(Settings.DataPath,'scan-cover-test');
+  ForceDirectories(Folder);
+  Filename:=TPath.Combine(Folder,'two-pages.pdf');
+  PDF:='%PDF-1.4'+#10;
+  WriteObject('<< /Type /Catalog /Pages 2 0 R >>');
+  WriteObject('<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>');
+  WriteObject('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 150] /Resources << >> /Contents 5 0 R >>');
+  WriteObject('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 150] /Resources << >> /Contents 6 0 R >>');
+  WritePagePaint(RedPage); WritePagePaint(BluePage);
+  Xref:=Length(PDF);
+  PDF:=PDF+'xref'+#10+'0 7'+#10+'0000000000 65535 f '+#10;
+  for var Offset in Offsets do PDF:=PDF+Format('%.10d 00000 n ',[Offset])+#10;
+  PDF:=PDF+'trailer'+#10+'<< /Size 7 /Root 1 0 R >>'+#10+'startxref'+#10+IntToStr(Xref)+#10+'%%EOF'+#10;
+  TFile.WriteAllBytes(Filename,TEncoding.ASCII.GetBytes(PDF));
+  SourceHash:=THashSHA2.GetHashStringFromFile(Filename);
+  Book:=Default(TBookRecord);
+  Book.CollectionRoot:=IncludeTrailingPathDelimiter(Folder);
+  Book.FileName:='two-pages'; Book.FileExt:='.pdf'; Book.LibID:=BookID;
+  Book.BookProps:=[bpIsLocal]; Book.BookKey.DatabaseID:=12; Book.BookKey.BookID:=42;
+  Key:=THashSHA2.GetHashString('12|42|'+BookID);
+  Ini:=TMemIniFile.Create(Settings.DataPath+'book-covers.ini',TEncoding.UTF8);
+  CacheOnDisk:=False;
+  try
+    ExpectColor(0);
+    Require(not DirectoryExists(BookCachePath) or
+      (Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'))=0),
+      'The default cover preview wrote a disk cache');
+    CacheOnDisk:=True;
+    ExpectColor(0);
+    CacheFiles:=TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png');
+    Require(Length(CacheFiles)=1,'Opt-in disk thumbnail was not stored');
+    WriteSolidCover(CacheFiles[0],clLime);
+    ExpectColor(8);
+    TFile.WriteAllText(CacheFiles[0],'Damaged cache entry',TEncoding.UTF8);
+    ExpectColor(0);
+    Require(TFile.GetSize(CacheFiles[0])>24,'Damaged thumbnail was not regenerated');
+    ExpectColor(0);
+    Require(Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'))=1,
+      'Repeated cover loads duplicated the same disk thumbnail');
+    Choose(2); ExpectColor(16);
+    Choose(99); ExpectColor(0);
+    CoverName:=TPath.Combine(Settings.DataPath+'BookCoverOverrides',Key+'.cover');
+    ForceDirectories(ExtractFileDir(CoverName));
+    WriteSolidCover(CoverName,clLime);
+    Choose(-1); ExpectColor(8);
+    Choose(0); ExpectColor(0);
+    Require(THashSHA2.GetHashStringFromFile(Filename)=SourceHash,'Cover selection changed the original PDF');
+    var BeforeChange:=Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'));
+    TFile.SetLastWriteTimeUtc(Filename,EncodeDate(2025,5,5));
+    ExpectColor(0);
+    Require(Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'))=BeforeChange+1,
+      'Changed book timestamp reused the old thumbnail key');
+    ClearBookCache;
+    Require(Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'))=0,
+      'Explicit cache cleanup kept disk thumbnails');
+    Require(THashSHA2.GetHashStringFromFile(Filename)=SourceHash,'Cache cleanup wrote to the original PDF');
+    Writeln('PASS optional cover disk cache keeps distinct revisions, recovers corruption and clears safely');
+    Writeln('PASS scan cover page, custom image, reset, invalid page fallback and original PDF identity');
+
+    DjVuFixture:=GetEnvironmentVariable('HLRU_SCAN_COVER_DJVU');
+    if DjVuFixture<>'' then
+    begin
+      Book.FileName:='two-pages-djvu'; Book.FileExt:='.djvu';
+      Filename:=TPath.Combine(Folder,Book.FileName+Book.FileExt);
+      TFile.Copy(DjVuFixture,Filename);
+      SourceHash:=THashSHA2.GetHashStringFromFile(Filename);
+      FirstPage:=CoverFingerprint;
+      Choose(2);
+      Require(CoverFingerprint<>FirstPage,'DjVu cover did not change after selecting page 2');
+      Choose(99);
+      Require(CoverFingerprint=FirstPage,'DjVu cover did not fall back to page 1 for an invalid page');
+      Choose(-1); ExpectColor(8);
+      Choose(0);
+      Require(CoverFingerprint=FirstPage,'Reset did not restore the first DjVu cover');
+      Require(THashSHA2.GetHashStringFromFile(Filename)=SourceHash,'Cover selection changed the original DjVu');
+      Writeln('PASS DjVu cover page, custom image, reset, invalid page fallback and original identity');
+    end;
+  finally Ini.Free; end;
+end;
+
 procedure TestFbdCopies;
 const Payload = 'Unchanged raw book payload';
 var Folder, Target, Source, Cover, XML: string; Book: TBookRecord; Options: TFbdCopyOptions;
@@ -6784,6 +6956,27 @@ begin
   Require(FileExists(TPath.Combine(Target, Book.FileName + '.fbd')) and FileExists(Cover) and
     (TFile.ReadAllText(Source, TEncoding.UTF8) = Payload) and
     (Length(TDirectory.GetFiles(Target, '*.tmp')) = 0), 'FBD left temporary or altered source files');
+  Options.BesideBook := True;
+  Options.MakeZip := True;
+  Options.Destination := '';
+  View := FbdCopyPreview(Book, Options);
+  Require(View.FileName = Book.FileName + '.fbd', 'An adjacent descriptor must use the exact source stem');
+  Require(WriteFbdCopy(Book, Options, nil) = fcrSaved, 'Adjacent FBD was not written alongside its source');
+  Require(WriteFbdCopy(Book, Options, nil) = fcrExists, 'Adjacent FBD overwritten on retry');
+  Require((TFile.ReadAllText(Source, TEncoding.UTF8) = Payload) and
+    (Length(TDirectory.GetFiles(Folder, '*.tmp')) = 0), 'Adjacent FBD touched book bytes or left scratch files');
+  var Descriptor := OpenBookMetadataSource(Book);
+  try
+    Require(Assigned(Descriptor), 'The catalogue did not discover the adjacent FBD');
+    var Metadata := TStringStream.Create('', TEncoding.UTF8);
+    try
+      Metadata.CopyFrom(Descriptor, 0);
+      Require(Metadata.DataString.Contains('Записки'), 'Adjacent FBD did not preserve the edited metadata');
+    finally Metadata.Free; end;
+  finally Descriptor.Free; end;
+  Book.Folder := 'existing-collection.zip';
+  Require(WriteFbdCopy(Book, Options, nil) = fcrSkipped, 'Adjacent mode must skip archived books');
+  Writeln('PASS adjacent FBD uses the source name, is discovered by the catalogue, and preserves old files');
   Writeln('PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions');
 end;
 
@@ -7839,6 +8032,7 @@ begin
       else if ParamStr(1) = 'unified-book-import' then TestUnifiedBookImport(One)
       else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks
       else if ParamStr(1) = 'fbd-copies' then TestFbdCopies
+      else if ParamStr(1) = 'scan-cover-choices' then TestScanCoverChoices
       else if ParamStr(1) = 'explorer-file-drop' then TestExplorerFileDrop(One, Two)
       else if ParamStr(1) = 'book-deletion-identity' then TestBookDeletionIdentity
       else if ParamStr(1) = 'book-deletion-preparation' then TestBookDeletionPreparation

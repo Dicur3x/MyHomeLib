@@ -57,6 +57,22 @@ var Root, First, Second, BeforeFirst, BeforeSecond, OwnedWork: string;
     Queue.WaitFor;
     if StopDuringWrite then Require(Stopped,'Archive queue was not stopped during a payload write');
   end;
+  procedure WaitForOwnerReceipt(const Scenario: string);
+  var Started: UInt64; State: TArchiveDeletionStatus;
+  begin
+    Started:=GetTickCount64;
+    repeat
+      Application.ProcessMessages;
+      Receipts:=Queue.Results;
+      if Length(Receipts)>0 then Exit;
+      State:=Queue.Status;
+      Require(not State.Finished, 'Queue finished without an owner receipt: '+Scenario);
+      if GetTickCount64-Started>15000 then
+        raise Exception.CreateFmt('No owner receipt (%s), archive %d: %s (%d/%d)',
+          [Scenario, State.ArchiveIndex, State.Stage, State.Done, State.Total]);
+      Queue.WaitForResult(10);
+    until False;
+  end;
 begin
   RequireIsolatedRegression;
   Root:=Settings.AppPath+'archive-delete-queue\'; ForceDirectories(Root);
@@ -240,17 +256,16 @@ begin
     finally Queue.Free; end;
     Writeln('PASS oversized durable context is rejected before source mutation and its empty work is removed'); Flush(Output);
 
+    // The following cases exercise the owner handshake and journal lifecycle.
+    // The earlier cases already cover multi-block payload writes and cancellation.
+    SetLength(Payload,64*1024+31);
+    KeepHash:=Hash(Payload);
     Tasks[0].Members:=TArray<string>.Create('selected/one.fb2','selected/two.fb2');
     Fixture(First); Fixture(Second); BeforeSecond:=THashSHA2.GetHashStringFromFile(Second);
     Queue:=TArchiveDeletionQueue.Create(Tasks,Root+'journals',True);
     try
       OwnedWork:=Queue.WorkDirectory; Queue.Start;
-      var Started:=GetTickCount64;
-      repeat
-        Application.ProcessMessages; Receipts:=Queue.Results;
-        if GetTickCount64-Started>15000 then raise Exception.Create('Owner receipt guard expired');
-        if Length(Receipts)=0 then Sleep(1);
-      until Length(Receipts)>0;
+      WaitForOwnerReceipt('commit');
       Require(Receipts[0].FilesVerified and not Queue.Status.Finished and IsArchiveChanging(First) and
         not IsArchiveChanging(Second),'Owner phase did not keep only its current source protected');
       var Rejected:=False;
@@ -272,12 +287,7 @@ begin
       Queue:=TArchiveDeletionQueue.Create(Tasks,Root+'journals',True);
       try
         OwnedWork:=Queue.WorkDirectory; Queue.Start;
-        var Started:=GetTickCount64;
-        repeat
-          Application.ProcessMessages; Receipts:=Queue.Results;
-          if GetTickCount64-Started>15000 then raise Exception.Create('Retained owner receipt guard expired');
-          if Length(Receipts)=0 then Sleep(1);
-        until Length(Receipts)>0;
+        WaitForOwnerReceipt('reject or abandon');
         Require(Receipts[0].FilesVerified,Receipts[0].Error);
         if not Abandon then
         begin Queue.CatalogueRejected(0); WaitForQueue; Receipts:=Queue.Results; end;
@@ -287,12 +297,8 @@ begin
         'Rejected/abandoned owner lost its journal changed queued sources or kept a writer guard');
       Queue:=TArchiveDeletionQueue.Recover([Receipts[0].WorkDirectory],True);
       try
-        Queue.Start; var Started:=GetTickCount64;
-        repeat
-          Application.ProcessMessages; Receipts:=Queue.Results;
-          if GetTickCount64-Started>15000 then raise Exception.Create('Recovered owner receipt guard expired');
-          if Length(Receipts)=0 then Sleep(1);
-        until Length(Receipts)>0;
+        Queue.Start;
+        WaitForOwnerReceipt('recover');
         Require(Receipts[0].FilesVerified,Receipts[0].Error);
         Queue.CatalogueCommitted(0); WaitForQueue; Receipts:=Queue.Results;
         Require(Receipts[0].Acknowledged and not DirectoryExists(OwnedWork) and

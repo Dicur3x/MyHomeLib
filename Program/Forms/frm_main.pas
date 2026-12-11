@@ -2500,7 +2500,7 @@ begin
   AddGroupItem('miClearVisibleGroupBooks', 'Снять отметки с видимых книг', 0, GroupBookMarksClick);
   AddGroupItem('miGroupBooksSeparator', '-', 0, nil);
   AddGroupItem('miSaveVisibleGroupBooks', 'Сохранить как…', 0, SendToDeviceExecute);
-  AddGroupItem('miFbdVisibleGroupBooks', 'Подготовить копии с FBD…', 0, PrepareFbdCopiesClick);
+  AddGroupItem('miFbdVisibleGroupBooks', 'Подготовить FBD…', 0, PrepareFbdCopiesClick);
   FCoverGrid := TBookCoverGrid.Create(Self);
   FCoverGrid.Name := 'BookCoverGrid';
   FCoverGrid.Parent := tvBooksA.Parent;
@@ -2510,7 +2510,7 @@ begin
   FCoverGrid.OnDelete := acBookDelete.OnExecute;
   Item := TMenuItem.Create(Self);
   Item.Name := 'miPrepareFbdCopies';
-  Item.Caption := 'Подготовить копии с FBD…';
+  Item.Caption := 'Подготовить FBD…';
   Item.OnClick := PrepareFbdCopiesClick;
   FBD2.Parent.Insert(FBD2.MenuIndex + 1, Item);
   FBookModeMenu := TMenuItem.Create(Self);
@@ -8289,6 +8289,11 @@ begin
   if not Assigned(FBookPreviews[Tree.Tag]) then
   begin
     FBookPreviews[Tree.Tag]:=TBookInfoPreview.CreateFor(Self,InfoPanel);
+    FBookPreviews[Tree.Tag].OnCoverChanged:=
+      procedure(Sender: TObject)
+      begin
+        if Assigned(FCoverGrid) then FCoverGrid.RefreshCover(Tree,Tree.FocusedNode);
+      end;
     FBookPreviews[Tree.Tag].OnRequestComponent:=
       procedure(ID: string)
       begin

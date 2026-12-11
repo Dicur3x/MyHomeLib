@@ -90,6 +90,11 @@ try {
     $updateMetadata = Join-Path $payloadDirectory 'tools\updates'
     [IO.Directory]::CreateDirectory($updateMetadata) | Out-Null
     Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Installer\Components.json') -Destination (Join-Path $updateMetadata 'COMPONENTS.json')
+    $sqliteRuntime = Get-Content -LiteralPath (Join-Path $repositoryRoot 'Installer\SQLITE_RUNTIME.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (-not $Full -and $sqliteRuntime.version -eq '3.54.1') {
+        # The previous updater could add a separate SQLite ZIP to the application update.
+        Copy-Item -LiteralPath (Join-Path $payloadDirectory 'sqlite3.dll') -Destination (Join-Path $updateMetadata 'catalogue-sqlite.dll')
+    }
     $toolsDestination = Join-Path $payloadDirectory 'tools'
     # Genre/update metadata is shared catalogue data. Fonts belong to the
     # optional Reader package; native format adapters arrive with their modules.
@@ -179,6 +184,7 @@ try {
             $allowedRoot = $coreFiles + $manifestName
             foreach ($entry in $archive.Entries) {
                 $coreResource = $entry.FullName -ceq 'tools/updates/COMPONENTS.json' -or
+                    ($sqliteRuntime.version -eq '3.54.1' -and $entry.FullName -ceq 'tools/updates/catalogue-sqlite.dll') -or
                     $entry.FullName -cmatch '^tools/genres/genres_(fb2|nonfb2)(_(bg|en|uk))?\.glst$'
                 if ($DocSharpBridge -and $entry.FullName.StartsWith('tools/doc/', [StringComparison]::Ordinal)) {
                     $coreResource = $true

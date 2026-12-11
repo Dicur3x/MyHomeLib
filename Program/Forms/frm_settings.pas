@@ -266,7 +266,7 @@ type
     FCacheUnit, FCachePolicy: TComboBox;
     FCacheDays: TEdit;
     FCacheDaysLabel: TLabel;
-    FCacheExit: TCheckBox;
+    FCacheExit, FCacheCoverThumbnails: TCheckBox;
     FCacheUsage: TLabel;
     FCacheTimer: TTimer;
     procedure InterfaceColorsClick(Sender: TObject);
@@ -439,9 +439,11 @@ begin
   FCacheExit:=TCheckBox.Create(Self); FCacheExit.Parent:=FCachePage;
   FCacheExit.Name:='cbClearBookCacheOnExit'; FCacheExit.SetBounds(12,185,410,24);
   FCacheExit.Caption:='Очищать кэш при каждом выходе из программы';
-  CaptionLabel:=TLabel.Create(Self); CaptionLabel.Parent:=FCachePage;
-  CaptionLabel.SetBounds(12,211,410,18);
-  CaptionLabel.Caption:='Снимите галочку, чтобы сохранять кэш между запусками.';
+  FCacheCoverThumbnails:=TCheckBox.Create(Self); FCacheCoverThumbnails.Parent:=FCachePage;
+  FCacheCoverThumbnails.Name:='cbCacheCoverThumbnails'; FCacheCoverThumbnails.SetBounds(12,209,410,22);
+  FCacheCoverThumbnails.Caption:='Сохранять миниатюры обложек на диске';
+  FCacheCoverThumbnails.Hint:='Миниатюры создаются при просмотре сетки и занимают место в общем кэше книг.';
+  FCacheCoverThumbnails.ShowHint:=True;
   ClearButton:=TButton.Create(Self); ClearButton.Parent:=FCachePage; ClearButton.SetBounds(12,234,190,30);
   ClearButton.Name:='btnClearBookCache'; ClearButton.Caption:='Очистить кэш сейчас'; ClearButton.OnClick:=ClearCacheClick;
   ClearButton:=TButton.Create(Self); ClearButton.Parent:=FCachePage;
@@ -648,6 +650,7 @@ end;
 
 procedure TfrmSettings.LoadCacheSettings;
 begin
+  FCacheCoverThumbnails.Checked:=Settings.CacheCoverThumbnails;
   FCachePolicy.ItemIndex:=Ord(Settings.BookCachePolicy);
   FCacheDays.Text:=IntToStr(Settings.BookCacheKeepDays); CachePolicyChanged(nil);
   if Settings.BookCacheLimitMB mod 1024=0 then
@@ -946,7 +949,8 @@ begin
   if CacheLimitMB(Limit) then Settings.BookCacheLimitMB:=Limit;
   if FCachePolicy.ItemIndex in [0,1,2] then Settings.BookCachePolicy:=TBookCachePolicy(FCachePolicy.ItemIndex);
   if TryStrToInt(Trim(FCacheDays.Text),Limit) and (Limit>=1) and (Limit<=3650) then Settings.BookCacheKeepDays:=Limit;
-  Settings.ClearBookCacheOnExit:=FCacheExit.Checked; TrimBookCache;
+  Settings.ClearBookCacheOnExit:=FCacheExit.Checked;
+  Settings.CacheCoverThumbnails:=FCacheCoverThumbnails.Checked; TrimBookCache;
   Settings.PromptDevicePath := cbPromptPath.Checked;
   Settings.DeviceDir := edDeviceDir.Text;
 

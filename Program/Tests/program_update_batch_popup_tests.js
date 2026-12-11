@@ -7,8 +7,18 @@ const [viewsArg,testArg,runtimeArg,python='python',packagesArg]=process.argv.sli
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'HomeLibRu-native-HomeLibRu-update-test-batch-popup-'));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const app=fs.readFileSync(path.resolve(testArg)),platform=app.readUInt16LE(app.readUInt32LE(0x3c)+4)===0x8664?'Win64':'Win32';
-const tag=packagesArg?'2.7.0_pre5.16':'2.7.0_pre5.99';
+const helperName='HomeLibreUpdater.exe';
+const currentTag=fs.readFileSync(path.resolve(__dirname,'../Units/unit_ProgramUpdates.pas'),'utf8')
+ .match(/PROGRAM_RELEASE_VERSION\s*=\s*'([^']+)'/)[1];
+const tag=packagesArg?'2.7.0_pre5.16':currentTag.replace(/\d+$/,suffix=>'9'.repeat(suffix.length));
+assert.notEqual(tag,currentTag,'The fixture needs a higher test release than the running build');
 const before=Buffer.from('2.7.0_pre5.11','utf16le'),after=Buffer.from(tag,'utf16le');
+// The installer compares the fixed numeric file version separately from the release tag.
+const [major,minor,patch,,build]=tag.match(/\d+/g).map(Number);
+const fixed=app.indexOf(Buffer.from([0xbd,0x04,0xef,0xfe,0,0,1,0]));
+assert(fixed>=0,'Fixture has no fixed version resource');
+app.writeUInt32LE(major*65536+minor,fixed+8);
+app.writeUInt32LE(patch*65536+build,fixed+12);
 let n=app.indexOf(before),replaced=0;
 while(n>=0){after.copy(app,n);replaced++;n=app.indexOf(before,n+before.length);}assert(replaced>0);
 function zip(name,entries,component){
@@ -20,14 +30,13 @@ function zip(name,entries,component){
   input:JSON.stringify(entries.map(([p,b])=>[p,b.toString('base64')])),encoding:'utf8',windowsHide:true});
  assert.equal(result.status,0,result.stderr);return fs.readFileSync(target);
 }
-const helper=fs.readFileSync(path.join(runtime,'HomeLibRuUpdater.exe'));
-const currentTag=fs.readFileSync(path.resolve(__dirname,'../Units/unit_ProgramUpdates.pas'),'utf8')
- .match(/PROGRAM_RELEASE_VERSION\s*=\s*'([^']+)'/)[1];
+const helper=fs.readFileSync(path.join(runtime,helperName));
 const helperTag=Buffer.from(currentTag,'utf16le');
 assert.equal(helperTag.length,after.length,'Fixture tag must fit the helper version resource');
 n=helper.indexOf(helperTag);assert(n>=0,'The fixture requires the updater built for the current tag');
 while(n>=0){after.copy(helper,n);n=helper.indexOf(helperTag,n+helperTag.length);}
-const payloads={app:zip('app',[['HomeLibRu.exe',app],['HomeLibRuUpdater.exe',helper],
+const originalSqlite=fs.readFileSync(path.join(runtime,'sqlite3.dll'));
+const payloads={app:zip('app',[['HomeLibre.exe',app],[helperName,helper],['sqlite3.dll',originalSqlite],
  ['LICENSE',Buffer.from('fixture license')],['NOTICE',Buffer.from('fixture notice')]])};
 const componentFiles={SQLite:'sqlite3.dll',SumatraPDF:'Readers/SumatraPDF/SumatraPDF.exe'},expected={};
 const versions={SQLite:'9.0.0.0',SumatraPDF:'9.0.0.0'};
@@ -49,7 +58,7 @@ const componentOrder=['SQLite','AlReader','SumatraPDF','DjVuLibre','7-Zip','DocS
 function stage(scenario){
  const folder=path.join(root,'HomeLibRu-native-'+scenario);fs.mkdirSync(folder);
  fs.copyFileSync(path.resolve(viewsArg),path.join(folder,'HomeLibRu.exe'));
- for(const name of ['sqlite3.dll','libzstd.dll','libeay32.dll','ssleay32.dll','homelib_webp.dll','HomeLibRuUpdater.exe'])
+ for(const name of ['sqlite3.dll','libzstd.dll','libeay32.dll','ssleay32.dll','homelib_webp.dll',helperName])
   if(fs.existsSync(path.join(runtime,name)))fs.copyFileSync(path.join(runtime,name),path.join(folder,name));
  fs.mkdirSync(path.join(folder,'tools/webp'),{recursive:true});fs.copyFileSync(path.join(runtime,'tools/webp/libwebp.dll'),path.join(folder,'tools/webp/libwebp.dll'));
  fs.mkdirSync(path.join(folder,'Readers/SumatraPDF'),{recursive:true});fs.copyFileSync(path.join(runtime,componentFiles.SumatraPDF),path.join(folder,componentFiles.SumatraPDF));
@@ -66,7 +75,9 @@ async function test(scenario){
  const cacheRoot=fs.mkdtempSync(path.join(os.tmpdir(),'HomeLibRu-update-test-cache-'));
  const server=http.createServer((req,res)=>{
   const id=req.url.slice(1);requests.push(id);
-  if(scenario==='failure'&&id==='SQLite'){res.writeHead(500);res.end('fixture failure');return;}
+  if((['failure','bundle-fallback'].includes(scenario)&&id==='SumatraPDF')||(scenario==='application'&&id==='SQLite')){
+   res.writeHead(500);res.end('fixture failure');return;
+  }
   const payload=payloads[id];if(!payload){res.writeHead(404);res.end();return;}
   res.writeHead(200,{'Content-Length':payload.length});let index=0;
   const timer=setInterval(()=>{res.write(payload.subarray(index,index+65536));index+=65536;
@@ -85,11 +96,16 @@ async function test(scenario){
   const status=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});clearTimeout(timer);
   console.log(output);assert.equal(status,0,output);
   if(scenario==='failure'){
-   assert.match(output,/PASS failed component download/);assert.deepEqual(requests,['app','SQLite']);
+   assert.match(output,/PASS failed component download/);
+   assert.deepEqual(requests,componentOrder.slice(0,componentOrder.indexOf('SumatraPDF')+1));
    assert.deepEqual(fs.readFileSync(path.join(folder,'HomeLibRu.exe')),fs.readFileSync(path.resolve(viewsArg)));
    assert.deepEqual(fs.readFileSync(path.join(folder,'sqlite3.dll')),fs.readFileSync(path.join(runtime,'sqlite3.dll')));
   }else{
-   assert.deepEqual(requests,scenario==='components'?componentOrder:['app',...componentOrder]);
+   const modules=componentOrder.filter(id=>id!=='SQLite');
+   if(scenario==='components') assert.deepEqual(requests,componentOrder);
+   else if(scenario==='bundle') assert.deepEqual(requests,['app',...modules]);
+   else if(scenario==='bundle-fallback') assert.deepEqual(requests,['app',...modules.slice(0,modules.indexOf('SumatraPDF')+1)]);
+   else assert.deepEqual(requests,['app']);
    if(scenario==='components'){
     assert.match(output,/PASS component batch download restores/);
     const readyFiles=[];function find(dir){for(const item of fs.readdirSync(dir,{withFileTypes:true})){
@@ -104,14 +120,21 @@ async function test(scenario){
     if(!fs.existsSync(path.join(folder,'update-restarted.txt'))){
      const records=fs.readdirSync(cacheRoot,{recursive:true}).filter(p=>/update-error\.log$|result\.txt$/.test(p));
      const errors=records.map(p=>fs.readFileSync(path.join(cacheRoot,p),'utf8')).join('\n');
-     assert.fail('Combined installation did not restart'+(errors?'\n'+errors:''));
+     assert.fail('Application installation did not restart'+(errors?'\n'+errors:''));
     }
-    assert.deepEqual(fs.readFileSync(path.join(folder,'HomeLibRu.exe')),app);
+    assert.deepEqual(fs.readFileSync(path.join(folder,'HomeLibre.exe')),app);
    }
-   for(const [id,file] of Object.entries(componentFiles))assert.deepEqual(fs.readFileSync(path.join(folder,file)),expected[id]);
-   assert(fs.existsSync(path.join(folder,'Data')));assert(fs.existsSync(path.join(folder,'myhomelib2.ini')));
+   for(const [id,file] of Object.entries(componentFiles)){
+    const updated=scenario==='components'||(scenario==='bundle'&&id!=='SQLite');
+    const reference=updated?expected[id]:fs.readFileSync(path.join(runtime,file));
+    const installed=path.join(folder,file);
+    if(updated||id==='SQLite'||id==='SumatraPDF'||fs.existsSync(installed))
+     assert.deepEqual(fs.readFileSync(installed),reference);
+   }
+   assert(fs.existsSync(path.join(folder,'Data','one.hlc2')));
+   assert(['HomeLibre.ini','myhomelib2.ini'].some(name=>fs.existsSync(path.join(folder,name))));
   }
   console.log('PASS native batch popup '+scenario+' ('+platform+')');
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 }
-(async()=>{for(const scenario of ['all','components','failure'])await test(scenario);console.log('PASS all batch popup scenarios; fixtures: '+root);})().catch(e=>{console.error(e.stack);process.exitCode=1;});
+(async()=>{for(const scenario of ['application','bundle','bundle-fallback','components','failure'])await test(scenario);console.log('PASS all batch popup scenarios; fixtures: '+root);})().catch(e=>{console.error(e.stack);process.exitCode=1;});

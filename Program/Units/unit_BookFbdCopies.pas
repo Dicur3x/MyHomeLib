@@ -8,7 +8,7 @@ type
   TFbdCopyOptions = record
     Destination: string;
     Pattern: TImportFileNamePattern;
-    UsePattern, UseCatalogueNames, IncludeCover, MakeZip: Boolean;
+    UsePattern, UseCatalogueNames, IncludeCover, MakeZip, BesideBook: Boolean;
   end;
   TFbdCopyItem = record
     Title, Author, Stem, FileName: string;
@@ -17,14 +17,14 @@ type
   TFbdCopyResult = (fcrSaved, fcrSkipped, fcrExists);
 
 function FbdCopyPreview(const Book: TBookRecord; const Options: TFbdCopyOptions): TFbdCopyItem;
-function FbdCopyAllowed(const Book: TBookRecord): Boolean;
+function FbdCopyAllowed(const Book: TBookRecord; BesideBook: Boolean=False): Boolean;
 function WriteFbdCopy(const Book: TBookRecord; const Options: TFbdCopyOptions;
   const Canceled: TFunc<Boolean>): TFbdCopyResult;
 
 implementation
 
 uses Winapi.Windows, System.Classes, System.IOUtils, System.StrUtils, System.Zip,
-  FBDDocument, FBDAuthorTable, unit_BookMetadataCache;
+  FBDDocument, FBDAuthorTable, unit_BookMetadataCache, unit_MHLArchiveHelpers;
 
 function SafeStem(const Value: string): string;
 begin
@@ -61,16 +61,21 @@ begin
     Name := Result.Title;
     if Trim(Result.Author) <> '' then Name := Result.Author + ' — ' + Name;
   end;
-  Result.Stem := SafeStem(Name);
-  Result.FileName := Result.Stem + IfThen(Options.MakeZip, '.zip', '.fbd');
+  if Options.BesideBook then Result.Stem := SourceStem
+  else Result.Stem := SafeStem(Name);
+  Result.FileName := Result.Stem + IfThen(Options.MakeZip and not Options.BesideBook, '.zip', '.fbd');
 end;
 
-function FbdCopyAllowed(const Book: TBookRecord): Boolean;
+function FbdCopyAllowed(const Book: TBookRecord; BesideBook: Boolean): Boolean;
 begin
   Result := (bpIsLocal in Book.BookProps) and (Length(Book.FileExt) >= 2) and
     (Book.FileExt[1] = '.') and (ExtractFileExt('x' + Book.FileExt) = Book.FileExt) and
     not MatchText(Book.FileExt, ['.fb2', '.fbd', '.html', '.htm', '.xhtml']) and
     (Book.IsLinkedSource or not SameText(ExtractFileExt(Book.FileName), '.zip'));
+  if Result and BesideBook then
+    // Loose books have a directory where other tools can find the sidecar.
+    // Managed archives use the ordinary export mode and are never repacked here.
+    Result := not IsArchiveExt(Book.Folder) and not IsArchiveExt(Book.FileExt);
 end;
 
 function WriteFbdCopy(const Book: TBookRecord; const Options: TFbdCopyOptions;
@@ -80,18 +85,26 @@ var
   Doc: TFBDDocument;
   Lines: TStringList;
   Authors: TAuthorDataList;
-  Target, TempBase, Descriptor, ArchivePath, SourceName, CoverPath, Stage: string;
+  Target, TempBase, Descriptor, ArchivePath, SourceName, CoverPath, Stage, Destination: string; MakeZip: Boolean;
   Archive: TZipFile;
   Payload: TStream;
   Token: TGUID;
   ErrorCode: DWORD;
   Format: TBookFormat;
 begin
-  if not FbdCopyAllowed(Book) then Exit(fcrSkipped);
+  if not FbdCopyAllowed(Book, Options.BesideBook) then Exit(fcrSkipped);
   Format := Book.GetBookFormat;
-  if not (Format in [bfRaw, bfRawArchive]) then Exit(fcrSkipped);
+  if not (Format in [bfRaw, bfRawArchive]) or (Options.BesideBook and (Format<>bfRaw)) then Exit(fcrSkipped);
   Item := FbdCopyPreview(Book, Options);
-  Target := TPath.Combine(Options.Destination, Item.FileName);
+  Destination := Options.Destination;
+  MakeZip := Options.MakeZip and not Options.BesideBook;
+  if Options.BesideBook then
+  begin
+    SourceName := Book.GetBookFileName;
+    Destination := ExtractFileDir(SourceName);
+    Target := ChangeFileExt(SourceName, '.fbd');
+  end
+  else Target := TPath.Combine(Destination, Item.FileName);
   if FileExists(Target) or DirectoryExists(Target) then Exit(fcrExists);
   if Assigned(Canceled) and Canceled() then Abort;
   Payload := nil;
@@ -99,7 +112,7 @@ begin
   Doc := nil;
   Lines := nil;
   CreateGUID(Token);
-  TempBase := TPath.Combine(Options.Destination, GUIDToString(Token));
+  TempBase := TPath.Combine(Destination, GUIDToString(Token));
   Descriptor := TempBase + '.fbd.tmp';
   ArchivePath := TempBase + '.zip.tmp';
   try
@@ -107,7 +120,7 @@ begin
     Doc := TFBDDocument.Create(nil);
     Lines := TStringList.Create;
     Lines.Text := Book.Annotation;
-    Doc.New(Options.Destination, Item.Stem, Book.FileExt);
+    Doc.New(Destination, Item.Stem, Book.FileExt);
     Doc.ProgramUsed := 'HomeLibre';
     Doc.Title.Booktitle.Text := Item.Title;
     Doc.Title.Keywords.Text := Book.KeyWords;
@@ -153,7 +166,7 @@ begin
     end;
     Doc.SaveDescriptionTo(Descriptor, Lines);
     Stage := Descriptor;
-    if Options.MakeZip then
+    if MakeZip then
     begin
       Archive := TZipFile.Create;
       Archive.Open(ArchivePath, zmWrite);

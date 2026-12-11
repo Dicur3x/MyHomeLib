@@ -11,6 +11,7 @@ type
     FTree: TBookTree;
     FNodes: TList<PVirtualNode>;
     FImages: TObjectDictionary<PVirtualNode, TBitmap>;
+    FSpineShade: TBitmap;
     FQueue: TQueue<PVirtualNode>;
     FTimer: TTimer;
     FVersion, FActionVersion: UInt64;
@@ -35,6 +36,7 @@ type
     procedure Attach(Tree: TBookTree);
     procedure RefreshOrder(Tree: TBookTree);
     procedure SetCoverSize(Size: Integer);
+    procedure RefreshCover(Tree: TBookTree; Node: PVirtualNode);
     property Tree: TBookTree read FTree;
     property OnRead: TNotifyEvent read FOnRead write FOnRead;
     property OnDelete: TNotifyEvent read FOnDelete write FOnDelete;
@@ -42,9 +44,10 @@ type
 
 implementation
 
-uses System.SysUtils, System.Math, System.UITypes, VirtualTrees, unit_Globals, unit_BookInfoPreview, unit_MHLTheme;
+uses System.SysUtils, System.Math, System.StrUtils, System.UITypes, VirtualTrees, unit_Globals, dm_user, unit_BookInfoPreview, unit_MHLTheme;
 
 constructor TBookCoverGrid.Create(AOwner: TComponent);
+const SpineSamples = 8;
 begin
   inherited;
   Visible := False;
@@ -61,6 +64,13 @@ begin
   FTileWidth := 132;
   FNodes := TList<PVirtualNode>.Create;
   FImages := TObjectDictionary<PVirtualNode, TBitmap>.Create([doOwnsValues]);
+  FSpineShade := TBitmap.Create;
+  FSpineShade.PixelFormat := pf32bit;
+  FSpineShade.SetSize(SpineSamples, 1);
+  // Premultiplied black needs only an alpha channel.
+  for var Sample := 0 to SpineSamples - 1 do
+    PCardinal(PByte(FSpineShade.ScanLine[0]) + Sample * SizeOf(Cardinal))^ :=
+      Cardinal(78 * (SpineSamples - 1 - Sample) div (SpineSamples - 1)) shl 24;
   FQueue := TQueue<PVirtualNode>.Create;
   FTimer := TTimer.Create(Self);
   FTimer.Enabled := False;
@@ -73,6 +83,7 @@ begin
   Attach(nil);
   FreeAndNil(FWorker);
   FreeAndNil(FQueue);
+  FreeAndNil(FSpineShade);
   FreeAndNil(FImages);
   FreeAndNil(FNodes);
   inherited;
@@ -141,6 +152,25 @@ procedure TBookCoverGrid.SetCoverSize(Size: Integer);
 begin
   FTileWidth := Size;
   UpdateGridSize;
+  Invalidate;
+end;
+
+procedure TBookCoverGrid.RefreshCover(Tree: TBookTree; Node: PVirtualNode);
+begin
+  if (Tree <> FTree) or not Assigned(Node) then Exit;
+  if FLoading = Node then
+  begin
+    FLoading := nil;
+    FWorker.Terminate;
+  end;
+  if FImages.ContainsKey(Node) then
+  begin
+    FImages.Remove(Node);
+    var Pending := FQueue.ToArray;
+    FQueue.Clear;
+    for var Cached in Pending do
+      if Cached <> Node then FQueue.Enqueue(Cached);
+  end;
   Invalidate;
 end;
 
@@ -223,15 +253,70 @@ begin
     if FImages.ContainsKey(Node) then Continue;
     Book := FTree.GetNodeData(Node);
     if not Assigned(Book) or not (bpIsLocal in Book^.BookProps) then Continue;
-    FWorker := StartBookCoverThumbnail(Book^);
+    FWorker := StartBookCoverThumbnail(Book^, Settings.CacheCoverThumbnails);
     FLoading := Node;
     Break;
   end;
 end;
 
+procedure PaintCoverEdges(Canvas: TCanvas; const Bounds: TRect; PPI: Integer);
+var Offset, Spine: Integer; Paint: TRect;
+begin
+  Offset := Max(1, MulDiv(2, PPI, 96));
+  Spine := Max(2, MulDiv(5, PPI, 96));
+  if (Bounds.Width <= 2 * Spine) or (Bounds.Height <= 2 * Spine) then Exit;
+  Paint := Bounds;
+  OffsetRect(Paint, Offset, Offset);
+  Canvas.Brush.Color := MHLThemeBackground;
+  Canvas.FillRect(Paint);
+end;
+
+procedure PaintCoverSpine(Canvas: TCanvas; Shade: TBitmap; const Bounds: TRect; PPI: Integer);
+var Spine: Integer; Blend: TBlendFunction;
+begin
+  Spine := Max(2, MulDiv(7, PPI, 96));
+  if (Bounds.Width <= 2 * Spine) or (Bounds.Height <= 2 * Spine) then Exit;
+  Blend.BlendOp := AC_SRC_OVER;
+  Blend.BlendFlags := 0;
+  Blend.SourceConstantAlpha := 255;
+  Blend.AlphaFormat := AC_SRC_ALPHA;
+  Winapi.Windows.AlphaBlend(Canvas.Handle, Bounds.Left, Bounds.Top, Spine, Bounds.Height,
+    Shade.Canvas.Handle, 0, 0, Shade.Width, Shade.Height, Blend);
+end;
+
+function CoverFormatColor(const Extension: string): TColor;
+begin
+  if Extension = 'EPUB' then Exit(RGB(193, 225, 160));
+  if MatchText(Extension, ['FB2','FB3']) then Exit(RGB(223, 201, 245));
+  if Extension = 'ZIP' then Exit(RGB(247, 221, 157));
+  if Extension = 'PDF' then Exit(RGB(247, 184, 183));
+  if MatchText(Extension, ['DJVU','DJV','DJU','DJM','DJVM']) then Exit(RGB(255, 210, 170));
+  if MatchText(Extension, ['CBR','CBZ','CB7']) then Exit(RGB(172, 221, 238));
+  Result := RGB(219, 225, 236);
+end;
+
+procedure PaintCoverFormat(Canvas: TCanvas; const Bounds: TRect; const Extension: string; PPI: Integer);
+var Gap, Padding, Width, Height: Integer; Badge: TRect;
+begin
+  if Extension = '' then Exit;
+  Gap := Max(2, MulDiv(4, PPI, 96));
+  Padding := Max(2, MulDiv(5, PPI, 96));
+  Width := Canvas.TextWidth(Extension) + 2 * Padding;
+  Height := Canvas.TextHeight('Ag') + Gap;
+  if (Width + 2 * Gap > Bounds.Width) or (Height + 2 * Gap > Bounds.Height) then Exit;
+  Badge := Rect(Bounds.Right - Width - Gap, Bounds.Bottom - Height - Gap,
+    Bounds.Right - Gap, Bounds.Bottom - Gap);
+  Canvas.Brush.Color := CoverFormatColor(Extension);
+  Canvas.FillRect(Badge);
+  Canvas.Font.Color := RGB(30, 34, 41);
+  SetBkMode(Canvas.Handle, TRANSPARENT);
+  DrawText(Canvas.Handle, PChar(Extension), Length(Extension), Badge,
+    DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
+end;
+
 procedure TBookCoverGrid.DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState);
 var Index, Gap, TextHeight, W, H: Integer; Node: PVirtualNode; Book: PBookRecord;
-  Thumb: TBitmap; Cover, Line: TRect; Selected: Boolean; Title, Subtitle: string;
+  Thumb: TBitmap; Cover, Picture, Line: TRect; Selected: Boolean; Title, Subtitle, Extension: string;
 begin
   Canvas.Brush.Color := Color;
   if Assigned(FTree) then Canvas.Brush.Color := FTree.Color;
@@ -254,38 +339,39 @@ begin
   end;
   TextHeight := Canvas.TextHeight('Ag');
   Cover := Rect(ARect.Left + Gap, ARect.Top + Gap, ARect.Right - Gap, ARect.Bottom - 2 * TextHeight - Gap * 2);
+  if (Cover.Width <= 0) or (Cover.Height <= 0) then Exit;
+  Extension := UpperCase(Copy(Trim(Book^.FileExt), 1, 10).TrimLeft(['.']));
   if not FImages.TryGetValue(Node, Thumb) then Thumb := nil;
   if Assigned(Thumb) then
   begin
     W := Min(Cover.Width, MulDiv(Cover.Height, Thumb.Width, Thumb.Height));
     H := MulDiv(W, Thumb.Height, Thumb.Width);
-    Line := Rect(Cover.Left + (Cover.Width-W) div 2, Cover.Top + (Cover.Height-H) div 2,
+    Picture := Rect(Cover.Left + (Cover.Width-W) div 2, Cover.Top + (Cover.Height-H) div 2,
       Cover.Left + (Cover.Width+W) div 2, Cover.Top + (Cover.Height+H) div 2);
+    PaintCoverEdges(Canvas, Picture, CurrentPPI);
     SetStretchBltMode(Canvas.Handle, HALFTONE);
-    Canvas.StretchDraw(Line, Thumb);
+    Canvas.StretchDraw(Picture, Thumb);
+    PaintCoverSpine(Canvas, FSpineShade, Picture, CurrentPPI);
   end
   else
   begin
     W := Min(Cover.Width, Cover.Height * 2 div 3);
-    Cover.Left := Cover.Left + (Cover.Width-W) div 2;
-    Cover.Right := Cover.Left + W;
+    Picture := Rect(Cover.Left + (Cover.Width-W) div 2, Cover.Top,
+      Cover.Left + (Cover.Width-W) div 2 + W, Cover.Bottom);
     Canvas.Brush.Color := MHLThemeBackground;
-    Canvas.FillRect(Cover);
-    Canvas.Font.Color := MHLThemeText;
-    Subtitle := UpperCase(Copy(Book^.FileExt, 2, MaxInt));
-    DrawText(Canvas.Handle, PChar(Subtitle), Length(Subtitle), Cover,
-      DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
-    if Selected then Canvas.Font.Color := MHLThemeSelectionText
-    else Canvas.Font.Color := FTree.Font.Color;
+    Canvas.FillRect(Picture);
   end;
+  PaintCoverFormat(Canvas, Picture, Extension, CurrentPPI);
+  if Selected then Canvas.Font.Color := MHLThemeSelectionText
+  else Canvas.Font.Color := FTree.Font.Color;
   SetBkMode(Canvas.Handle, TRANSPARENT);
   Line := Rect(ARect.Left+Gap, Cover.Bottom+3, ARect.Right-Gap, Cover.Bottom+3+TextHeight);
   Title := Book^.Title;
   DrawText(Canvas.Handle, PChar(Title), Length(Title), Line,
     DT_END_ELLIPSIS or DT_SINGLELINE or DT_NOPREFIX);
   OffsetRect(Line, 0, TextHeight);
-  Subtitle := UpperCase(Copy(Book^.FileExt, 2, MaxInt));
-  if Book^.AuthorCount > 0 then Subtitle := Book^.Authors[0].GetFullName + ' · ' + Subtitle;
+  Subtitle := '';
+  if Book^.AuthorCount > 0 then Subtitle := Book^.Authors[0].GetFullName;
   DrawText(Canvas.Handle, PChar(Subtitle), Length(Subtitle), Line,
     DT_END_ELLIPSIS or DT_SINGLELINE or DT_NOPREFIX);
 end;

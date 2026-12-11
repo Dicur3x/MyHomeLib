@@ -9,6 +9,7 @@ uses System.SysUtils, System.Classes, System.JSON, System.Zip, unit_ApplicationI
 const
   UPDATE_MANIFEST = 'HomeLibRu.update.json';
   CANONICAL_UPDATE_MANIFEST = 'HomeLibre.update.json';
+  CATALOGUE_SQLITE_PAYLOAD = 'tools/updates/catalogue-sqlite.dll';
   UPDATE_HELPER_NAME = 'HomeLibreUpdater.exe';
   LEGACY_UPDATE_HELPER_NAME = 'HomeLibRuUpdater.exe';
   READER_LICENSE_NAME = 'HomeLibreReader-LICENSE.txt';
@@ -44,6 +45,7 @@ function PrepareProgramUpdate(const Archive, SHA256, Tag, Platform, Job: string;
   const ComponentVersion: string = ''): TUpdateFiles;
 function UpdateFileVersion(const FileName: string): string;
 function CompareComponentVersions(const Left, Right: string; out Comparison: Integer): Boolean;
+function SQLiteHasSlowRestore(const Version: string): Boolean;
 function IsDocSharpBundleRevision(const LibraryVersion, BundleVersion: string): Boolean;
 function ComponentFileName(const ID: string): string;
 function InstalledComponentFileName(const AppPath, ID: string): string;
@@ -300,6 +302,12 @@ begin
       if X > Y then Comparison := 1 else Comparison := -1;
   end;
   Result := True;
+end;
+
+function SQLiteHasSlowRestore(const Version: string): Boolean;
+var Comparison: Integer;
+begin
+  Result:=CompareComponentVersions(Version,'3.55.0',Comparison) and (Comparison=0);
 end;
 
 function IsDocSharpBundleRevision(const LibraryVersion, BundleVersion: string): Boolean;
@@ -1010,7 +1018,11 @@ var Bundle: TJSONArray;
       if not Found then Primary:=LEGACY_READER_APPLICATION; Found:=False;
     end;
     for Info in Files do if SameText(LegacyRuntimeName(Info.Name),Primary) then
-    begin Found:=True; Skipped:=Info.Skip; Break; end;
+    begin
+      Found:=True;
+      Skipped:=Info.Skip or ((ID='SQLite') and (Info.SourceName=CATALOGUE_SQLITE_PAYLOAD));
+      Break;
+    end;
     // A full update can preserve a newer installed module. Its receipt must
     // remain untouched, too; otherwise it would claim the older package files.
     if not Found or Skipped then Exit;
@@ -2284,6 +2296,35 @@ begin
       begin Files[I].SourceName:=Files[I].Name; Files[I].Name:='HomeLibre.exe'; end;
     var HasCanonicalUpdater:=FileExists(ChildPath(Target,UPDATE_HELPER_NAME));
     var InstallsCatalogue:=Manifest.GetValue<string>('component','')='';
+    var RuntimeSQLite:=ChildPath(Job,'payload/sqlite3.dll');
+    var ReplacesSlowSQLite:=False;
+    if InstallsCatalogue then
+    begin
+      for I:=0 to High(Files) do
+        if Files[I].Name=CATALOGUE_SQLITE_PAYLOAD then
+        begin
+          Files[I].Skip:=True;
+          // Beta 26/27 can add the upstream SQLite ZIP after the app ZIP.
+          // Restore the verified app runtime even if that ZIP overwrote it.
+          if SQLiteHasSlowRestore(UpdateFileVersion(RuntimeSQLite)) then
+          begin
+            var CatalogueSQLite:=SourceFor(Files[I]);
+            VerifyUpdateExecutable(CatalogueSQLite,'3.54.1',ProgramUpdatePlatform,True);
+            for J:=0 to High(Files) do if SameText(Files[J].Name,'sqlite3.dll') then
+            begin
+              Files[J]:=Files[I];
+              Files[J].Name:='sqlite3.dll'; Files[J].SourceName:=CATALOGUE_SQLITE_PAYLOAD;
+              Files[J].Skip:=False;
+              RuntimeSQLite:=CatalogueSQLite;
+              Break;
+            end;
+          end;
+          Break;
+        end;
+      ReplacesSlowSQLite:=FileExists(RuntimeSQLite) and
+        not SQLiteHasSlowRestore(UpdateFileVersion(RuntimeSQLite)) and
+        SQLiteHasSlowRestore(UpdateFileVersion(ChildPath(Target,'sqlite3.dll')));
+    end;
     for I:=0 to High(Files) do
     begin
       if SameText(Files[I].Name,LEGACY_UPDATE_HELPER_NAME) and
@@ -2304,8 +2345,21 @@ begin
       begin
         var InstalledSQLite:=ChildPath(Target,Files[I].Name);
         var SQLiteOrder: Integer;
-        if CompareComponentVersions(UpdateFileVersion(InstalledSQLite),
-          UpdateFileVersion(ChildPath(Job,'payload/'+Files[I].Name)),SQLiteOrder) and (SQLiteOrder>0) then
+        var IncomingVersion:=UpdateFileVersion(SourceFor(Files[I]));
+        if SQLiteHasSlowRestore(IncomingVersion) then
+        begin
+          if Manifest.GetValue<string>('component','')='SQLite' then
+            raise Exception.Create('SQLite 3.55.0 пропущена из-за замедления восстановления больших каталогов.');
+          if not InstallsCatalogue and
+             (FileExists(ChildPath(Target,'HomeLibre.exe')) or FileExists(ChildPath(Target,'HomeLibRu.exe'))) and
+             not ComponentNeedsRepair(Target,'SQLite') then
+          begin
+            Files[I].Skip:=True;
+            Continue;
+          end;
+        end;
+        if not ReplacesSlowSQLite and CompareComponentVersions(UpdateFileVersion(InstalledSQLite),
+          IncomingVersion,SQLiteOrder) and (SQLiteOrder>0) then
           try
             VerifyUpdateExecutable(InstalledSQLite,'',ProgramUpdatePlatform,True);
             Files[I].Skip:=True;
@@ -2363,6 +2417,8 @@ begin
   // has already installed independently. Preserve that whole component.
   for ComponentID in ComponentNames do
   begin
+    // A verified catalogue release can repair the known 3.55.0 regression.
+    if (ComponentID='SQLite') and ReplacesSlowSQLite then Continue;
     ComponentPath := ComponentFileName(ComponentID);
     for I := 0 to High(Files) do
       if IsComponentPrimaryFile(ComponentID,Files[I].Name) and not ComponentNeedsRepair(Target,ComponentID) and

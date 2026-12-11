@@ -1327,6 +1327,11 @@ begin
       end;
     end;
   if Terminated then Exit;
+  if (ComponentIDs[I]='SQLite') and SQLiteHasSlowRestore(FReleases[I].ComponentVersion) then
+  begin
+    FReleases[I].DownloadURL:='';
+    FReleases[I].ComponentWarning:='SQLite 3.55.0 пропущена из-за замедления восстановления больших каталогов.';
+  end;
   ConfigureReaderAdapterDownload(FReleases[I],ExtractFilePath(ParamStr(0)));
   // Publish only immutable, complete slots; Interlocked supplies the memory barrier.
   InterlockedExchange(FCompleted[I],1);

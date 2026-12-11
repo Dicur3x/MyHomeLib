@@ -1,18 +1,18 @@
 {
-  "version": "3.55.0",
-  "date": "2026-12-07",
-  "source_id": "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985",
+  "version": "3.54.1",
+  "date": "2026-10-16",
+  "source_id": "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76",
   "download_page": "https://sqlite.org/download.html",
   "Win32": {
-    "url": "https://www.sqlite.org/2026/sqlite-dll-win-x86-3550000.zip",
-    "sha3_256": "6eade65d3d46b04bbeeee341323f3a9a08d318e5e2a2e85b63f649c4e7090535",
+    "url": "https://www.sqlite.org/2026/sqlite-dll-win-x86-3540100.zip",
+    "sha3_256": "97cd8f207ec121e13d3af459e82834a214700659f307603d80814c6bdb19e2d2",
     "machine": 332,
-    "dll_sha256": "e5f4baaac8eabdc19decf2c3cf9b96a2e1a9e0b442136c5c1b450f39e42bde2a"
+    "dll_sha256": "bcdd589d95be8ff0fe38e3e610ed585d8bf6393ad69224e7ef6adbbb9bf913e2"
   },
   "Win64": {
-    "url": "https://www.sqlite.org/2026/sqlite-dll-win-x64-3550000.zip",
-    "sha3_256": "5f7a30b2c16df8173222e9f2d32713ee894c0b8bc71e378d5880043ed3820a14",
+    "url": "https://www.sqlite.org/2026/sqlite-dll-win-x64-3540100.zip",
+    "sha3_256": "c2d09c8babb9399277055c057c97a53f1ffd7c5f11d0c1f2118ffdfa39f2daa4",
     "machine": 34404,
-    "dll_sha256": "1f6993a4eb45403b6bf7145a1f08193634aea21b69b84ee8ce5ce2861e7ac94d"
+    "dll_sha256": "4b59d3cded9dc1608544160f3b4b10ac974c6ac0d6ffc23064e5f4c8dbd05aea"
   }
 }

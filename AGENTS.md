@@ -9,7 +9,7 @@
 
 ## App update compatibility
 
-- Before publishing an app update, test the exact compact archive on x86 and x64 with the updater from each of the two preceding public releases. If an older updater rejects the archive, keep the verified intermediate release downloadable and document that upgrade path in the new release notes.
+- Before publishing an app update, test the exact compact archive on x86 and x64 with the updater from each of the two preceding public releases. Begin with the older application's update check and download action while the applicable component updates are visible, and finish at the restarted catalogue. A test that pre-stages the standalone archive exercises only installation. If an older updater rejects the archive, keep the verified intermediate release downloadable and document that upgrade path in the new release notes.
 
 ## Reading and conversion component updates
 

@@ -104,8 +104,10 @@ type
     FPreviewAction: TProc;
     FCoverSourceButton: TButton;
     FCoverSourceMenu: TPopupMenu;
-    FCalibreCoverItem, FFileCoverItem: TMenuItem;
+    FCalibreCoverItem, FFileCoverItem, FCoverActionsSeparator,
+      FCoverPageItem, FCoverImageItem, FCoverResetItem: TMenuItem;
     FChooseCoverSource: TProc<Boolean>;
+    FChooseCoverPage, FChooseCoverImage, FResetCover: TProc;
     FCoverSourceCaption: string;
 
     FOnAuthorLinkClicked: TSysLinkEvent;
@@ -132,6 +134,7 @@ type
     procedure PreviewActionClick(Sender: TObject);
     procedure CoverSourceClick(Sender: TObject);
     procedure CoverSourceSelected(Sender: TObject);
+    procedure CoverActionSelected(Sender: TObject);
     function GetReviewsVisible: Boolean;
     function GetShowCover: boolean;
     procedure SetShowCover(const Value: boolean);
@@ -202,7 +205,8 @@ type
     procedure SetPreviewStatus(const Value: string);
     procedure SetPreviewAction(const Caption: string; const Action: TProc = nil);
     procedure SetCoverSource(const Caption: string; PreferFile: Boolean = False;
-      const ChooseSource: TProc<Boolean> = nil);
+      const ChooseSource: TProc<Boolean> = nil;
+      const ChoosePage: TProc = nil; const ChooseImage: TProc = nil; const ResetCover: TProc = nil);
     procedure SetReadingSupport(const Value: string);
     procedure SetReadingProgress(Value: Integer);
     function PreviewStatusText: string;
@@ -963,12 +967,25 @@ begin
 end;
 
 procedure TInfoPanel.SetCoverSource(const Caption: string; PreferFile: Boolean;
-  const ChooseSource: TProc<Boolean>);
+  const ChooseSource: TProc<Boolean>; const ChoosePage, ChooseImage, ResetCover: TProc);
+var Available: Boolean;
+  function AddAction(const Name, Text: string): TMenuItem;
+  begin
+    Result := TMenuItem.Create(FCoverSourceMenu);
+    Result.Name := Name;
+    Result.Caption := Text;
+    Result.OnClick := CoverActionSelected;
+    FCoverSourceMenu.Items.Add(Result);
+  end;
 begin
   FChooseCoverSource := ChooseSource;
+  FChooseCoverPage := ChoosePage;
+  FChooseCoverImage := ChooseImage;
+  FResetCover := ResetCover;
+  Available := Assigned(ChooseSource) or Assigned(ChoosePage) or Assigned(ChooseImage) or Assigned(ResetCover);
   if not Assigned(FCoverSourceButton) then
   begin
-    if not Assigned(ChooseSource) then Exit;
+    if not Available then Exit;
     FCoverSourceButton := TButton.Create(Self);
     FCoverSourceButton.Name := 'BookCoverSource';
     FCoverSourceButton.Visible := False;
@@ -988,16 +1005,27 @@ begin
     FFileCoverItem.RadioItem := True;
     FFileCoverItem.OnClick := CoverSourceSelected;
     FCoverSourceMenu.Items.Add(FFileCoverItem);
+    FCoverActionsSeparator := AddAction('BookCoverActionsSeparator', '-');
+    FCoverPageItem := AddAction('BookScanCoverPage', 'Выбрать страницу…');
+    FCoverImageItem := AddAction('BookScanCoverImage', 'Выбрать изображение…');
+    FCoverResetItem := AddAction('BookScanCoverReset', 'Выбирать автоматически');
     ApplyMHLControlTheme(FCoverSourceButton);
   end;
-  if Assigned(ChooseSource) then FCover.PopupMenu := FCoverSourceMenu else FCover.PopupMenu := nil;
-  if not Assigned(ChooseSource) and not FCoverSourceButton.Visible then Exit;
+  if Available then FCover.PopupMenu := FCoverSourceMenu else FCover.PopupMenu := nil;
+  if not Available and not FCoverSourceButton.Visible then Exit;
+  FCalibreCoverItem.Visible := Assigned(ChooseSource);
+  FFileCoverItem.Visible := Assigned(ChooseSource);
+  FCoverPageItem.Visible := Assigned(ChoosePage);
+  FCoverImageItem.Visible := Assigned(ChooseImage);
+  FCoverResetItem.Visible := Assigned(ResetCover);
+  FCoverActionsSeparator.Visible := Assigned(ChooseSource) and
+    (FCoverPageItem.Visible or FCoverImageItem.Visible or FCoverResetItem.Visible);
   FCoverSourceCaption := Caption;
   FCoverSourceButton.Caption := Caption;
   FCoverSourceButton.Hint := Caption.TrimRight([' ','▾'])+sLineBreak+'Выбрать обложку для карточки книги';
   FFileCoverItem.Checked := PreferFile;
   FCalibreCoverItem.Checked := not PreferFile;
-  FCoverSourceButton.Visible := Assigned(ChooseSource);
+  FCoverSourceButton.Visible := Available;
   if FUpdateCount=0 then LayoutControls;
 end;
 
@@ -1014,6 +1042,15 @@ begin
   ChooseSource := FChooseCoverSource;
   if Assigned(ChooseSource) and not TMenuItem(Sender).Checked then
     ChooseSource(Sender=FFileCoverItem);
+end;
+
+procedure TInfoPanel.CoverActionSelected(Sender: TObject);
+var Action: TProc;
+begin
+  if Sender = FCoverPageItem then Action := FChooseCoverPage
+  else if Sender = FCoverImageItem then Action := FChooseCoverImage
+  else Action := FResetCover;
+  if Assigned(Action) then Action();
 end;
 
 function TInfoPanel.PreviewStatusText: string;

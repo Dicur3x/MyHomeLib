@@ -1,7 +1,7 @@
 ﻿procedure TestSQLiteMapping;
 const Count = 260; LabelText = 'Книга Ёжик — 日本語';
 var DB, Writer: TSQLiteDatabase; Query: TSQLiteQuery;
-  FileName, BackupFile: string; Seen: Integer; LargeSize: Int64;
+  FileName, BackupFile: string; Seen: Integer; LargeSize: Int64; Started: UInt64;
 begin
   RequireIsolatedRegression;
   FileName:=TPath.Combine(Settings.AppPath,'mapped-fixture.db');
@@ -46,9 +46,14 @@ begin
     Require(DB.QuerySingleString('SELECT Label FROM MappingProbe WHERE ID=260')='Обновлённая книга',
       'Mapped connection ignored transaction rollback');
     FreeAndNil(Writer);
+    Started:=GetTickCount64;
     DB.BackupTo(BackupFile);
+    Writeln('PROFILE SQLite backup ms=',GetTickCount64-Started); Flush(Output);
     DB.ExecSQL('DELETE FROM MappingProbe WHERE ID>1');
+    Started:=GetTickCount64;
+    Writeln('TRACE restoring the large SQLite fixture'); Flush(Output);
     DB.RestoreFrom(BackupFile);
+    Writeln('PROFILE SQLite restore ms=',GetTickCount64-Started); Flush(Output);
     Require((DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=Count) and
       (DB.QuerySingleString('SELECT Label FROM MappingProbe WHERE ID=260')='Обновлённая книга'),
       'Backup/restore changed mapped catalogue records');

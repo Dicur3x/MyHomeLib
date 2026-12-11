@@ -16,6 +16,11 @@ type
     FGeneration: Integer;
     FPending, FClosing, FCover, FAnnotation, FMetadata, FLocalSource, FReloadCoverOnly: Boolean;
     FOnRequestComponent: TProc<string>;
+    FOnCoverChanged: TProc<TObject>;
+    procedure ChooseScanCoverPage(PageCount, CurrentPage: Integer);
+    procedure ChooseScanCoverImage;
+    procedure SaveScanCover(Choice: Integer; Image: TStream = nil);
+    procedure ReloadCover;
     procedure Tick(Sender: TObject);
     procedure Completed(Sender: TObject);
     procedure DisplayCover(Sender: TObject);
@@ -29,9 +34,10 @@ type
     procedure UpdateReadingProgress(const Book: TBookRecord);
     function Busy: Boolean;
     property OnRequestComponent: TProc<string> read FOnRequestComponent write FOnRequestComponent;
+    property OnCoverChanged: TProc<TObject> read FOnCoverChanged write FOnCoverChanged;
   end;
 
-function StartBookCoverThumbnail(const Book: TBookRecord): TThread;
+function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean = False): TThread;
 function TakeBookCoverThumbnail(Worker: TThread): Vcl.Graphics.TBitmap;
 
 implementation
@@ -42,9 +48,28 @@ uses Winapi.Windows, Winapi.ActiveX, Winapi.RichEdit, System.Types, System.Math,
   unit_BookMetadataCache, unit_PackageBookCover, unit_ReaderRaster, unit_ReaderPDFWorker,
   unit_XpsBookCover, unit_MHLExternalTools, unit_KindleBookCover, unit_KfxBookCover,
   unit_SvgBookCover, unit_BookCache, unit_ReaderFormats, unit_MHLArchiveHelpers, unit_FLibraryCompat,
-  unit_CalibreLibrary, System.IniFiles, unit_AtomicIniFile, unit_FileMutex, unit_Errors;
+  unit_CalibreLibrary, System.IniFiles, System.Hash, Vcl.Dialogs, Vcl.Imaging.pngimage, unit_AtomicIniFile,
+  unit_FileMutex, unit_Errors, unit_BookOutput;
 
-const CoverPreferencesSection = 'UseFileCover';
+const
+  CoverPreferencesSection = 'UseFileCover';
+  ScanCoverSection = 'ScanCover';
+  CustomCoverMaxBytes = 16 * 1024 * 1024;
+
+function CanChooseScanCover(const Extension: string): Boolean;
+begin
+  Result := MatchText(Extension, ['.pdf', '.djvu', '.djv', '.dju', '.djm', '.djvm']);
+end;
+
+function ScanCoverKey(const Book: TBookRecord): string;
+begin
+  Result := THashSHA2.GetHashString(IntToStr(Book.BookKey.DatabaseID) + '|' + IntToStr(Book.BookKey.BookID) + '|' + Book.LibID);
+end;
+
+function ScanCoverFile(const Book: TBookRecord): string;
+begin
+  Result := TPath.Combine(Settings.DataPath+'BookCoverOverrides', ScanCoverKey(Book)+'.cover');
+end;
 
 function CoverPreferencesFile: string;
 begin
@@ -58,10 +83,20 @@ begin
   try Result := Ini.ReadBool(CoverPreferencesSection,Book.LibID,False); finally Ini.Free; end;
 end;
 
+function ScanCoverChoice(const Book: TBookRecord): Integer;
+var Ini: TMemIniFile;
+begin
+  Ini := TMemIniFile.Create(CoverPreferencesFile,TEncoding.UTF8);
+  try Result := Ini.ReadInteger(ScanCoverSection,ScanCoverKey(Book),0); finally Ini.Free; end;
+end;
+
 type
   TPreviewThread = class(TThread)
   protected
     procedure Execute; override;
+    procedure LoadPreview;
+    function LoadCachedThumbnail(const Name: string): Boolean;
+    procedure StoreCachedThumbnail(const Name, Source: string);
   public
     Book: TBookRecord;
     Generation: Integer;
@@ -72,20 +107,22 @@ type
     MetadataTitle: string;
     Cover: TGraphic;
     RasterPixels:TBytes;
-    RasterWidth,RasterHeight:Integer;
+    RasterWidth,RasterHeight,ScanChoice,ScanPageCount,RenderedScanPage:Integer;
+    CustomScanCover, CacheThumbnail: Boolean;
     destructor Destroy; override;
   end;
 
 destructor TPreviewThread.Destroy;
 begin Cover.Free; inherited; end;
 
-function StartBookCoverThumbnail(const Book: TBookRecord): TThread;
+function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean): TThread;
 var Worker: TPreviewThread;
 begin
   Worker := TPreviewThread.Create(True);
   Worker.Book := Book;
   Worker.NeedCover := True;
   Worker.CoverOnly := True;
+  Worker.CacheThumbnail := CacheOnDisk;
   Worker.LocalSource := True;
   Worker.Start;
   Result := Worker;
@@ -267,7 +304,112 @@ begin
   end;
 end;
 
+function CoverDependencyStamp(const Name: string): string;
+var Attr: TWin32FileAttributeData;
+begin
+  Result:='';
+  if not GetFileAttributesEx(PChar(BookOutputPath(Name)),GetFileExInfoStandard,@Attr) or
+     ((Attr.dwFileAttributes and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT))<>0) then Exit;
+  Result:=Format('%d:%d:%d:%d',[Attr.nFileSizeHigh,Attr.nFileSizeLow,
+    Attr.ftLastWriteTime.dwHighDateTime,Attr.ftLastWriteTime.dwLowDateTime]);
+end;
+
+function CoverThumbnailName(const Book: TBookRecord; const Source: string): string;
+var Key, Revision, CalibreRoot: string; Choice: Integer;
+begin
+  Result:='';
+  Revision:=CoverDependencyStamp(Source);
+  if Revision='' then Exit;
+  // FLibrary's 7z book can take its cover from a separate archive.
+  if SameText(ExtractFileExt(Source),'.7z') and (Book.GetBookFormat in [bfFb2Archive,bfRawArchive]) then Exit;
+  Key:=Source+'|'+Revision+'|'+Book.FileName+Book.FileExt+'|'+IntToStr(Book.InsideNo);
+  if Book.GetBookFormat=bfRaw then Key:=Key+'|'+CoverDependencyStamp(ChangeFileExt(Source,'.fbd'));
+  if Book.IsLinkedSource and (CalibreBookID(Source)>0) then
+  begin
+    CalibreRoot:=CalibreLibraryForBook(Source);
+    Key:=Key+'|'+CoverDependencyStamp(ExtractFilePath(Source)+CalibreCoverName)+'|'+
+      BoolToStr(PrefersFileCover(Book),True);
+    if CalibreRoot<>'' then
+      Key:=Key+'|'+CoverDependencyStamp(TPath.Combine(CalibreRoot,CalibreDatabaseName))+'|'+
+        CoverDependencyStamp(TPath.Combine(CalibreRoot,CalibreDatabaseName+'-wal'));
+  end;
+  if CanChooseScanCover(Book.FileExt) then
+  begin
+    Choice:=ScanCoverChoice(Book);
+    Key:=Key+'|'+IntToStr(Choice);
+    if Choice=-1 then Key:=Key+'|'+ScanCoverKey(Book)+'|'+CoverDependencyStamp(ScanCoverFile(Book));
+  end;
+  Result:=TPath.Combine(BookCachePath,BOOK_CACHE_FILE_PREFIX+'thumb-v1-'+THashSHA2.GetHashString(Key)+'.png');
+end;
+
+function TPreviewThread.LoadCachedThumbnail(const Name: string): Boolean;
+var Input: TStream; Picture: TPngImage; Existing: string; Header: array[0..23] of Byte;
+  function Dimension(Offset: Integer): Cardinal;
+  begin
+    Result:=Cardinal(Header[Offset]) shl 24 or Cardinal(Header[Offset+1]) shl 16 or
+      Cardinal(Header[Offset+2]) shl 8 or Header[Offset+3];
+  end;
+begin
+  Result:=False;
+  Existing:=ExistingBookCacheFile(Name);
+  if not FileExists(Existing) then Exit;
+  Input:=OpenCachedBookFile(Existing);
+  try
+    if (Input.Size>1024*1024) or (Input.Read(Header,SizeOf(Header))<>SizeOf(Header)) or
+      (Dimension(0)<>$89504E47) or (Dimension(12)<>$49484452) or
+      (Dimension(16)=0) or (Dimension(16)>320) or (Dimension(20)=0) or (Dimension(20)>420) then Exit;
+    Input.Position:=0;
+    Picture:=TPngImage.Create;
+    try
+      Picture.LoadFromStream(Input);
+      Cover:=Picture;
+      Picture:=nil;
+      Result:=True;
+    finally Picture.Free; end;
+  finally Input.Free; end;
+end;
+
+procedure TPreviewThread.StoreCachedThumbnail(const Name, Source: string);
+var Bitmap: Vcl.Graphics.TBitmap; Picture: TPngImage; Writer: TBookCacheWrite; Pending, Destination: string;
+begin
+  if Terminated or (RequiredCoverComponent<>'') then Exit;
+  Bitmap:=TakeBookCoverThumbnail(Self);
+  if not Assigned(Bitmap) then Exit;
+  try
+    Picture:=TPngImage.Create;
+    try
+      Picture.Assign(Bitmap);
+      Picture.CompressionLevel:=3;
+      Writer:=TBookCacheWrite.Create(Source);
+      try
+        ForceDirectories(ExtractFileDir(Name));
+        Pending:=Writer.TemporaryName(Name);
+        Picture.SaveToFile(Pending);
+        if Terminated or (CoverThumbnailName(Book,Source)<>Name) then Exit;
+        Destination:=Name;
+        Writer.Publish(Pending,Destination);
+      finally Writer.Free; end;
+    finally Picture.Free; end;
+  finally Bitmap.Free; end;
+end;
+
 procedure TPreviewThread.Execute;
+var Name, Source: string;
+begin
+  if CacheThumbnail then
+    try
+      Source:=Book.GetBookFileName;
+      Name:=CoverThumbnailName(Book,Source);
+      if (Name<>'') and LoadCachedThumbnail(Name) then Exit;
+    except
+      // An unavailable or damaged cache falls back to the original source.
+    end;
+  LoadPreview;
+  if Name<>'' then
+    try StoreCachedThumbnail(Name,Source); except end;
+end;
+
+procedure TPreviewThread.LoadPreview;
 var Stream, ArchiveStream, PreviewLease, EpubSource: TStream; Corrected: TFileStream; Document: IXMLFictionBook; HR: HRESULT; NeedFileAnnotation: Boolean;
   User: ISystemData; Collection: IBookCollection; Stored: TBookRecord;
   CoverBytes:TBytes; CoverStatus,PreviewKind,PreviewFile,PreviewExtension:string; Image:TBytesStream;
@@ -357,7 +499,20 @@ begin
         User:=nil;
       end;
       NeedFileAnnotation:=NeedAnnotation and (Trim(Annotation)='');
-      if LocalSource and NeedCover then
+      if LocalSource and NeedCover and CanChooseScanCover(PreviewExtension) then
+      begin
+        ScanChoice:=ScanCoverChoice(Book);
+        if ScanChoice=-1 then
+          try
+            Stream:=TFileStream.Create(ScanCoverFile(Book),fmOpenRead or fmShareDenyWrite);
+            try Cover:=CreateGraphicFromStream(Stream,CustomCoverMaxBytes); finally Stream.Free; end;
+            CustomScanCover:=Assigned(Cover);
+          except
+            // A missing user image falls back to the automatic cover.
+            on E:Exception do CoverStatus:='Выбранное изображение обложки недоступно.';
+          end;
+      end;
+      if LocalSource and NeedCover and not Assigned(Cover) and (ScanChoice<=0) then
       begin
         // A broken optional sidecar cover must not suppress the book's own
         // description/cover or the annotation already obtained from the catalog.
@@ -403,7 +558,7 @@ begin
           DamagedTitle:=Pos(Char($FFFD),MetadataTitle)>0;
           TitleDiffers:=(MetadataTitle<>'') and (Trim(Book.Title)<>'') and
             not SameText(MetadataTitle,Trim(Book.Title));
-          if NeedCover and not Assigned(Cover) then
+          if NeedCover and not Assigned(Cover) and (ScanChoice<=0) then
             try
               Cover:=GetBookCover(Document,Settings.TempDir,function:Boolean begin Result:=Terminated; end);
             except
@@ -557,7 +712,7 @@ begin
       if LocalSource and NeedCover and not Assigned(Cover) and
         (IsRasterReaderFormat(PreviewExtension) or IsPDF) then
       begin
-        // Decode only page 0. PDFium stays in its isolated worker.
+        // Decode just the chosen page. PDFium stays in its isolated worker.
         try
           Stream:=OpenCoverSource;
           Corrected:=nil;
@@ -571,18 +726,27 @@ begin
               Corrected:=OpenCorrectedPDF(PreviewFile);
               if Assigned(Corrected) then PreviewFile:=Corrected.FileName;
               PDF:=TReaderPDFWorker.Create(PreviewFile);
-              try PDF.RenderPage(0,RasterPixels,RasterWidth,RasterHeight,600);
+              try
+                ScanPageCount:=PDF.PageCount;
+                RenderedScanPage:=EnsureRange(ScanChoice,1,Max(1,ScanPageCount));
+                if ScanChoice>ScanPageCount then RenderedScanPage:=1;
+                PDF.RenderPage(RenderedScanPage-1,RasterPixels,RasterWidth,RasterHeight,600);
               finally PDF.Free; end;
             end
             else
             begin
-              Raster:=TReaderRaster.Create(PreviewFile,600);
+              Raster:=TReaderRaster.Create(PreviewFile,600,False,ScanChoice>1);
               try
                 if Terminated then Exit;
-                RasterPixels:=Raster.PreparedPagePixels(0,RasterWidth,RasterHeight);
+                ScanPageCount:=Raster.PageCount;
+                RenderedScanPage:=EnsureRange(ScanChoice,1,Max(1,ScanPageCount));
+                if ScanChoice>ScanPageCount then RenderedScanPage:=1;
+                Raster.PreparePage(RenderedScanPage-1,False,600);
+                RasterPixels:=Raster.PreparedPagePixels(RenderedScanPage-1,RasterWidth,RasterHeight);
               finally Raster.Free; end;
             end;
-            PreviewKind:='Предпросмотр первой страницы.';
+            if RenderedScanPage>1 then PreviewKind:=Format('Предпросмотр страницы %d.',[RenderedScanPage])
+            else PreviewKind:='Предпросмотр первой страницы.';
           finally Corrected.Free; Stream.Free; end;
         except
           on E:EAbort do Exit;
@@ -701,11 +865,86 @@ begin
       Exit;
     end;
   end;
+  ReloadCover;
+end;
+
+procedure TBookInfoPreview.ReloadCover;
+begin
   Inc(FGeneration);
   if Assigned(FWorker) then FWorker.Terminate;
   FReloadCoverOnly:=True;
   FPending:=True;
   FTimer.Enabled:=True;
+  if Assigned(FOnCoverChanged) then FOnCoverChanged(Self);
+end;
+
+procedure TBookInfoPreview.SaveScanCover(Choice: Integer; Image: TStream);
+var Lock: TFileMutex; Ini: TMemIniFile; Name: string;
+begin
+  if FClosing or not FLocalSource or not CanChooseScanCover(FBook.FileExt) then Exit;
+  Lock:=TFileMutex.Create(CoverPreferencesFile);
+  try
+    try
+      if not Lock.TryAcquire then raise EInOutError.Create('Настройки обложек заняты. Повторите выбор.');
+      if Assigned(Image) then
+      begin
+        Name:=ScanCoverFile(FBook);
+        ForceDirectories(ExtractFileDir(Name));
+        SaveStreamAtomically(Image,Name);
+      end;
+      Ini:=TMemIniFile.Create(CoverPreferencesFile,TEncoding.UTF8);
+      try
+        if Choice=0 then Ini.DeleteKey(ScanCoverSection,ScanCoverKey(FBook))
+        else Ini.WriteInteger(ScanCoverSection,ScanCoverKey(FBook),Choice);
+        SaveMemIniFileAtomically(Ini);
+      finally Ini.Free; end;
+    except
+      on E:Exception do
+      begin MHLShowInfo('Не удалось сохранить обложку. '+E.Message); Exit; end;
+    end;
+  finally Lock.Free; end;
+  ReloadCover;
+end;
+
+procedure TBookInfoPreview.ChooseScanCoverPage(PageCount, CurrentPage: Integer);
+var Text, Prompt: string; Number, Generation: Integer;
+begin
+  Generation:=FGeneration;
+  Text:=IntToStr(Max(1,CurrentPage));
+  if PageCount>0 then Prompt:=Format('Номер страницы от 1 до %d',[PageCount])
+  else Prompt:='Номер страницы PDF или DjVu';
+  if not InputQuery('Выбрать страницу для обложки',Prompt,Text) or (Generation<>FGeneration) then Exit;
+  if not TryStrToInt(Trim(Text),Number) or (Number<1) or
+    ((PageCount>0) and (Number>PageCount)) then
+  begin
+    MHLShowInfo('Введите номер страницы из книги.');
+    Exit;
+  end;
+  SaveScanCover(Number);
+end;
+
+procedure TBookInfoPreview.ChooseScanCoverImage;
+var Dialog: TOpenDialog; Stream: TFileStream; Graphic: TGraphic; Generation: Integer;
+begin
+  Generation:=FGeneration;
+  Dialog:=TOpenDialog.Create(nil);
+  try
+    Dialog.Title:='Выбрать изображение для обложки';
+    Dialog.Filter:='Изображения (*.jpg;*.jpeg;*.png)|*.jpg;*.jpeg;*.png';
+    Dialog.Options:=[ofFileMustExist,ofPathMustExist,ofNoChangeDir];
+    if not Dialog.Execute or (Generation<>FGeneration) then Exit;
+    try
+      Stream:=TFileStream.Create(Dialog.FileName,fmOpenRead or fmShareDenyWrite);
+      try
+        if Stream.Size>CustomCoverMaxBytes then raise EReadError.Create('Изображение должно занимать до 16 МиБ.');
+        Graphic:=CreateGraphicFromStream(Stream,CustomCoverMaxBytes);
+        if not Assigned(Graphic) then raise EReadError.Create('Не удалось прочитать изображение JPG или PNG.');
+        Graphic.Free;
+        Stream.Position:=0;
+        SaveScanCover(-1,Stream);
+      finally Stream.Free; end;
+    except on E:Exception do MHLShowInfo(E.Message); end;
+  finally Dialog.Free; end;
 end;
 
 procedure TBookInfoPreview.Load(const Book: TBookRecord; Cover, Annotation, Metadata, LocalSource: Boolean);
@@ -776,7 +1015,8 @@ end;
 
 procedure TBookInfoPreview.DisplayCover(Sender: TObject);
 var Worker: TPreviewThread; Bitmap: Vcl.Graphics.TBitmap; RequiredComponent, CoverCaption: string;
-  RequestComponent: TProc<string>;
+  RequestComponent: TProc<string>; SelectSource: TProc<Boolean>;
+  SelectPage, SelectImage, ResetScan: TProc; Pages, CurrentPage: Integer;
 begin
   Worker:=TPreviewThread(Sender);
   if FClosing or Worker.Terminated or (Worker.Generation<>FGeneration) or not Worker.NeedCover then Exit;
@@ -791,15 +1031,31 @@ begin
         procedure begin RequestComponent(RequiredComponent); end);
     end
     else if Worker.CoverOnly then FPanel.SetPreviewAction('');
+    CoverCaption:='';
     if Worker.HasCalibreCover then
     begin
       if not Worker.PreferFileCover then CoverCaption := 'Обложка Calibre ▾'
       else if Assigned(Worker.Cover) or (Length(Worker.RasterPixels)>0) then CoverCaption := 'Из файла книги ▾'
       else CoverCaption := 'Источник обложки ▾';
-      FPanel.SetCoverSource(CoverCaption,Worker.PreferFileCover,
-        procedure(PreferFile: Boolean) begin SelectCoverSource(PreferFile); end);
-    end
-    else FPanel.SetCoverSource('');
+      SelectSource:=procedure(PreferFile: Boolean) begin SelectCoverSource(PreferFile); end;
+    end;
+    if Worker.LocalSource and CanChooseScanCover(Worker.Book.FileExt) then
+    begin
+      Pages:=Worker.ScanPageCount;
+      CurrentPage:=Worker.RenderedScanPage;
+      SelectPage:=procedure begin ChooseScanCoverPage(Pages,CurrentPage); end;
+      SelectImage:=procedure begin ChooseScanCoverImage; end;
+      if Worker.ScanChoice<>0 then ResetScan:=procedure begin SaveScanCover(0); end;
+      if Worker.CustomScanCover then CoverCaption:='Своё изображение ▾'
+      else if Worker.ScanChoice>0 then
+      begin
+        if (CurrentPage>0) and (CurrentPage=Worker.ScanChoice) then
+          CoverCaption:=Format('Страница %d ▾',[CurrentPage])
+        else FPanel.SetPreviewStatus('Выбранная страница недоступна. Показывается первая страница, если она доступна.');
+      end;
+      if CoverCaption='' then CoverCaption:='Обложка ▾';
+    end;
+    FPanel.SetCoverSource(CoverCaption,Worker.PreferFileCover,SelectSource,SelectPage,SelectImage,ResetScan);
     if Length(Worker.RasterPixels)>0 then
     begin
     Bitmap:=Vcl.Graphics.TBitmap.Create;
