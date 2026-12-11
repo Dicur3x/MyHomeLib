@@ -127,6 +127,49 @@ begin
     Writeln('PASS FB2 closes outer tags for import, reading with a warning and TXT export');
     Writeln('PASS FB2 retains text from an open final paragraph');
 
+    var Sound := Sample.Replace('windows-1251','UTF-8');
+    var Padding := Sound+#0#0#0;
+    TFile.WriteAllText(ReadFile,Padding,TEncoding.UTF8);
+    Require(LoadFictionBook(ReadFile).Description.Titleinfo.Booktitle.Text=UTF8Title,
+      'Zero padding after the document blocked FB2 import');
+    Reader.Load(ReadFile);
+    Require(Reader.PlainText.Contains(CyrillicBody) and (Reader.SkippedImages=0),
+      'Zero padding after the document changed the FB2 content');
+    Require(TFile.ReadAllText(ReadFile,TEncoding.UTF8)=Padding,'Padding recovery changed its source');
+
+    var Images := Sound.Replace('xmlns=','xmlns:l="http://www.w3.org/1999/xlink" xmlns=').Replace(
+      '</section></body></FictionBook>',
+      '<image l:href="#bad.png"/><image l:href="#good.png"/></section></body>'+
+      '<binary id="bad.png" content-type="image/png">AB'+#0#0+'CD</binary>'+
+      '<binary id="good.png" content-type="image/png">'+
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMQMgn7DwAClAGcHVtGXwAAAABJRU5ErkJggg=='+
+      '</binary></FictionBook>');
+    TFile.WriteAllText(ReadFile,Images,TEncoding.UTF8);
+    Member:=TFileStream.Create(ReadFile,fmOpenRead or fmShareDenyWrite);
+    try
+      var Damaged: Integer;
+      Require((LoadFictionBook(Member,Damaged).Description.Titleinfo.Booktitle.Text=UTF8Title) and (Damaged=1),
+        'One damaged FB2 attachment blocked the book or was not reported');
+      ConvertToTxt(Folder+'repaired-attachment.txt',enUTF8,Member);
+    finally Member.Free; end;
+    Reader.Load(ReadFile);
+    Require(Reader.PlainText.Contains(CyrillicBody) and Reader.PlainText.Contains('[Изображение не читается.]') and
+      (Reader.ImageCount=1) and (Reader.SkippedImages=1) and Reader.Warnings.Text.Contains('Повреждённых вложений FB2: 1'),
+      'Attachment recovery lost readable text or failed to distinguish the two images');
+    Require(TFile.ReadAllText(Folder+'repaired-attachment.txt',TEncoding.UTF8).Contains(CyrillicBody) and
+      (TFile.ReadAllText(ReadFile,TEncoding.UTF8)=Images),'Attachment recovery lost exported text or changed its source');
+
+    for var Invalid in [Sound.Replace(CyrillicBody,'Текст'+#0+'книги'),
+      Sound.Replace(CyrillicBody,'<![CDATA[<binary>AB'+#0+'CD</binary>]]>'),
+      Sound+#0+'Повреждённый хвост'] do
+    begin
+      TFile.WriteAllText(ReadFile,Invalid,TEncoding.UTF8);
+      var Rejected:=False;
+      try LoadFictionBook(ReadFile); except on E:EReadError do Rejected:=True; end;
+      Require(Rejected,'FB2 with a zero byte outside supported locations was accepted');
+    end;
+    Writeln('PASS FB2 ignores trailing zero padding and preserves text and sound images around damaged attachments');
+
     Mixed:=Copy(Bytes);
     Mixed[High(Mixed)]:=$FF;
     Require(not unit_FB2Encoding.RepairFB2UTF8Declaration(Mixed),

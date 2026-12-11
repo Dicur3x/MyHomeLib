@@ -1118,6 +1118,14 @@ begin
   if Assigned(FB2Warnings) then
   begin
     Failure:=FB2MarkupFailure(Result.parseError,S);
+    var DamagedBinaries: Integer;
+    if TryRepairFB2ZeroBytes(Result,S,DamagedBinaries) then
+    begin
+      if DamagedBinaries>0 then
+        FB2Warnings.Add(Format('Повреждённых вложений FB2: %d. Они пропущены при чтении. Исходный файл сохранён.',
+          [DamagedBinaries]));
+      Exit;
+    end;
     var ClosedTail: Boolean;
     if TryRepairFB2Markup(Result,S,ClosedTail) then
     begin

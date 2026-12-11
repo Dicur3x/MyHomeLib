@@ -13,9 +13,13 @@ function RepairFB2UTF8Declaration(var Bytes: TBytes; PrefixOnly: Boolean = False
 // Retry only local, unambiguous syntax errors reported by a strict parser.
 function TryRepairFB2Markup(const Document: IXMLDOMDocument3; var XML: string;
   out ClosedTail: Boolean): Boolean;
+function TryRepairFB2ZeroBytes(const Document: IXMLDOMDocument3; var XML: string;
+  out DamagedBinaries: Integer): Boolean;
 function FB2MarkupFailure(const Error: IXMLDOMParseError; const XML: string): string;
 function FB2BinaryFailure(const Bytes: TBytes): string;
-function RepairedFB2Stream(const Source: TStream; out Failure: string): TStream;
+function RepairedFB2Stream(const Source: TStream; out Failure: string): TStream; overload;
+function RepairedFB2Stream(const Source: TStream; out Failure: string;
+  out DamagedBinaries: Integer): TStream; overload;
 
 implementation
 
@@ -30,6 +34,8 @@ const
   XMLUndeclaredPrefix = $C00CE01D;
   FB2Namespace = 'http://www.gribuser.ru/xml/fictionbook/2.0';
   ZeroedFB2 = 'FB2 повреждён: внутри файла найдены нулевые байты.';
+  XMLTagPattern = '<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|' +
+    '</?([A-Za-z_][\w.:-]*)(?=[\s/>])(?:[^"''<>]++|"[^"]*"|''[^'']*'')*>';
 
 function RepairFB2UTF8Declaration(var Bytes: TBytes; PrefixOnly: Boolean): Boolean;
 const
@@ -97,11 +103,6 @@ begin
 end;
 
 function CloseFB2Tail(const Document: IXMLDOMDocument3; var XML: string): Boolean;
-const
-  // The strict parser found EOF. Ignore comments, CDATA and quoted attributes
-  // when collecting open tag names, then validate the complete result.
-  TokenPattern = '<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|' +
-    '</?([A-Za-z_][\w.:-]*)(?=[\s/>])(?:[^"''<>]++|"[^"]*"|''[^'']*'')*>';
 var
   Stack: array[0..128] of string;
   Depth, LastEnd: Integer;
@@ -115,7 +116,7 @@ begin
   Depth := 0;
   LastEnd := 0;
   OpenFinalParagraph := False;
-  Match := TRegEx.Match(XML,TokenPattern);
+  Match := TRegEx.Match(XML,XMLTagPattern);
   while Match.Success do
   begin
     Name := '';
@@ -185,6 +186,71 @@ begin
     end;
   if not HasText then Exit;
   XML := Candidate;
+  Result := True;
+end;
+
+function TryRepairFB2ZeroBytes(const Document: IXMLDOMDocument3; var XML: string;
+  out DamagedBinaries: Integer): Boolean;
+var LastContent, ZeroAt, Depth, PayloadStart, CopiedTo, Count: Integer;
+  Token, Previous: TMatch;
+  Name, Candidate: string;
+  Output: TStringBuilder;
+begin
+  Result := False;
+  DamagedBinaries := 0;
+  if Length(XML)>MaxFB2TextRepairSize then Exit;
+  ZeroAt := Pos(#0,XML);
+  if ZeroAt=0 then Exit;
+  LastContent := Length(XML);
+  while (LastContent>=ZeroAt) and CharInSet(XML[LastContent],[#0,#9,#10,#13,' ']) do
+    Dec(LastContent);
+
+  // Trailing padding is harmless when the complete document still parses.
+  Count := 0;
+  if ZeroAt>LastContent then Candidate := Copy(XML,1,LastContent)
+  else
+  begin
+    Token := TRegEx.Match(XML,XMLTagPattern);
+    Previous := Default(TMatch);
+    Depth := 0;
+    CopiedTo := 1;
+    Output := TStringBuilder.Create;
+    try
+      while (ZeroAt>0) and (ZeroAt<=LastContent) do
+      begin
+        while Token.Success and (Token.Index+Token.Length<=ZeroAt) do
+        begin
+          if (Token.Groups.Count>1) and Token.Groups[1].Success then
+          begin
+            if Token.Value.StartsWith('</') then Dec(Depth)
+            else if not Token.Value.EndsWith('/>') then Inc(Depth);
+          end;
+          Previous := Token;
+          Token := Token.NextMatch;
+        end;
+        if (Depth<>2) or not Previous.Success or (Previous.Groups.Count<=1) or
+          not Token.Success or (Token.Index<=ZeroAt) then Exit;
+        Name := Previous.Groups[1].Value;
+        if (Copy(Name,Pos(':',Name)+1,MaxInt)<>'binary') or Previous.Value.StartsWith('</') or
+          Previous.Value.EndsWith('/>') or not Token.Value.StartsWith('</') or (Token.Groups.Count<=1) or
+          (Token.Groups[1].Value<>Name) then Exit;
+        PayloadStart := Previous.Index+Previous.Length;
+        // Keep the ID and XML boundaries. An empty payload uses the reader's
+        // existing unreadable-image marker at every reference to this binary.
+        Output.Append(XML,CopiedTo-1,PayloadStart-CopiedTo);
+        CopiedTo := Token.Index;
+        Inc(Count);
+        ZeroAt := Pos(#0,XML,Token.Index+Token.Length);
+      end;
+      Output.Append(XML,CopiedTo-1,LastContent-CopiedTo+1);
+      Candidate := Output.ToString;
+    finally Output.Free; end;
+  end;
+  if not Document.loadXML(Candidate) or (Document.documentElement=nil) or
+    (Document.documentElement.baseName<>'FictionBook') or
+    (Document.documentElement.namespaceURI<>FB2Namespace) then Exit;
+  XML := Candidate;
+  DamagedBinaries := Count;
   Result := True;
 end;
 
@@ -308,6 +374,13 @@ begin
 end;
 
 function RepairedFB2Stream(const Source: TStream; out Failure: string): TStream;
+var DamagedBinaries: Integer;
+begin
+  Result := RepairedFB2Stream(Source,Failure,DamagedBinaries);
+end;
+
+function RepairedFB2Stream(const Source: TStream; out Failure: string;
+  out DamagedBinaries: Integer): TStream;
 var
   Bytes, RoundTrip: TBytes;
   Enc: TEncoding;
@@ -319,12 +392,12 @@ var
 begin
   Result := nil;
   Failure := '';
+  DamagedBinaries := 0;
   if (Source.Size=0) or (Source.Size>MaxFB2TextRepairSize) then Exit;
   Source.Position := 0;
   SetLength(Bytes,Source.Size);
   Source.ReadBuffer(Bytes,Length(Bytes));
   Failure := FB2BinaryFailure(Bytes);
-  if Failure<>'' then Exit;
   Enc := nil;
   Offset := TEncoding.GetBufferEncoding(Bytes,Enc,TEncoding.UTF8);
   if Offset=0 then
@@ -340,15 +413,24 @@ begin
     RoundTrip := Enc.GetBytes(XML);
     if (Length(RoundTrip)<>Length(Bytes)-Offset) or
       not CompareMem(Pointer(RoundTrip),@Bytes[Offset],Length(RoundTrip)) then Exit;
+    RoundTrip := nil;
     Document := CreateOleObject('Msxml2.DOMDocument.6.0') as IXMLDOMDocument3;
     Document.async := False;
     Document.resolveExternals := False;
     Document.validateOnParse := False;
     Document.preserveWhiteSpace := True;
     Document.setProperty('ProhibitDTD',True);
-    if Document.loadXML(XML) then Exit;
-    Failure := FB2MarkupFailure(Document.parseError,XML);
-    if not TryRepairFB2Markup(Document,XML,ClosedTail) then Exit;
+    if Pos(#0,XML)>0 then
+    begin
+      Failure := ZeroedFB2;
+      if not TryRepairFB2ZeroBytes(Document,XML,DamagedBinaries) then Exit;
+    end
+    else
+    begin
+      if Document.loadXML(XML) then Exit;
+      Failure := FB2MarkupFailure(Document.parseError,XML);
+      if not TryRepairFB2Markup(Document,XML,ClosedTail) then Exit;
+    end;
     var Repaired := TMemoryStream.Create;
     try
       if Offset>0 then Repaired.WriteBuffer(Bytes[0],Offset);
@@ -356,6 +438,7 @@ begin
       Repaired.WriteBuffer(Bytes[0],Length(Bytes));
       Repaired.Position := 0;
       Result := Repaired;
+      Failure := '';
     except
       Repaired.Free;
       raise;

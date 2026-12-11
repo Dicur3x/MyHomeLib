@@ -248,7 +248,11 @@ begin
     Input.Position := 0;
     if Signature <> $04034B50 then
     begin
-      GetBookInfo(LoadFictionBook(Input),Book);
+      var DamagedBinaries: Integer;
+      GetBookInfo(LoadFictionBook(Input,DamagedBinaries),Book);
+      if DamagedBinaries>0 then
+        Teletype(Format('«%s». Повреждённых вложений: %d. При чтении они пропускаются. Исходный файл сохранён.',
+          [Book.Title,DamagedBinaries]),tsWarning);
       Exit;
     end;
     // A few publishers distribute EPUB bytes under a .fb2 member name.

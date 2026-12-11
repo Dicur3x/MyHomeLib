@@ -571,6 +571,52 @@ begin
   Require(Matched and Preserved and Kept and (THashSHA2.GetHashStringFromFile(FromName)=SourceHash),
     'Filename mask did not fill missing catalogue fields, preserve OPF or leave unmatched files intact');
   Writeln('PASS filename masks fill missing title and author in the catalogue and preserve OPF and source bytes');
+
+  var RecoveryFixtures := GetEnvironmentVariable('HOMELIB_FB2_ZERO_FIXTURES');
+  if RecoveryFixtures<>'' then
+  begin
+    var Sources: TArray<string> := [TPath.Combine(RecoveryFixtures,'damaged-images.fb2'),
+      TPath.Combine(RecoveryFixtures,'trailing-padding.fb2')];
+    var Titles: TArray<string> := ['Голый человек (сборник)','Спаси нас, Мария Монтанелли'];
+    var Hashes: TArray<string> := [THashSHA2.GetHashStringFromFile(Sources[0]),
+      THashSHA2.GetHashStringFromFile(Sources[1])];
+    var Messages := TStringList.Create;
+    var Reader := TReaderDocument.Create;
+    Worker := TImportLocalBookThread.Create(Catalog.CollectionID,Sources,True);
+    try
+      TOORun(Worker,False,Messages);
+      Require(Worker.Success and Worker.CommittedChanges and
+        Messages.Text.Contains('Повреждённых вложений: 3') and Messages.Text.Contains('Файлов с ошибками: 0'),
+        'The reported FB2 files did not import with the expected warning: '+Messages.Text);
+      for var I := 0 to High(Sources) do
+      begin
+        var Found := False;
+        for var Entry in Catalog.CaptureLocalBooks do
+          if SameFileName(Entry.Book.GetBookFileName,Sources[I]) then
+            Found := Entry.Book.IsLinkedSource and (Entry.Book.Title=Titles[I]);
+        Require(Found,'The reported FB2 lost its title or original catalogue link');
+        Reader.Load(Sources[I]);
+        Writeln('TRACE reported FB2 ',ExtractFileName(Sources[I]),' images=',Reader.ImageCount,
+          ' skipped=',Reader.SkippedImages,' characters=',Length(Reader.PlainText));
+        if I=0 then
+        begin
+          // The source also refers to i_122.jpg, which has no matching binary.
+          Require((Reader.SkippedImages=4) and (Reader.ImageCount=150) and (Length(Reader.PlainText)>1000000) and
+            Reader.Warnings.Text.Contains('Повреждённых вложений FB2: 3'),
+            'The reader lost available text or images, or failed to report all broken references');
+        end
+        else
+          Require((Reader.SkippedImages=0) and (Reader.ImageCount=1) and (Length(Reader.PlainText)>150000),
+            'Trailing padding changed text or pictures in the reported book');
+        Require(THashSHA2.GetHashStringFromFile(Sources[I])=Hashes[I],'Recovered FB2 source was modified');
+      end;
+      Writeln('PASS reported FB2 files import and open with original bytes, preserving readable text and images');
+    finally
+      Worker.Free;
+      Reader.Free;
+      Messages.Free;
+    end;
+  end;
 end;
 
 type
