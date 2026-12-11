@@ -137,6 +137,10 @@ def stage(payload, definition, native, *, required=COMPONENTS):
                     # The catalogue already supplied the verified updater for this release.
                     if (payload / 'HomeLibreUpdater.exe').is_file():
                         continue
+                if row['id'] == 'HomeLibReader' and target_name == 'sqlite3.dll':
+                    # The catalogue has already verified the pinned SQLite runtime.
+                    if (payload / target_name).is_file():
+                        continue
                 canonical = existing.get(target_name.casefold())
                 if canonical is not None and canonical != target_name:
                     raise ValueError('Case-colliding distribution members: ' + target_name)
