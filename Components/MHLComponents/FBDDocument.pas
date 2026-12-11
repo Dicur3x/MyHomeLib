@@ -97,6 +97,7 @@ type
     procedure New(Folder, Filename, Ext: string);
     function Load(Folder, Filename, Ext: string; NoCover: Boolean = False): Boolean;
     function Save(EditorMode: Boolean): Boolean;
+    function SaveDescriptionTo(const FileName: string; AnnotationLines: TStrings): Boolean;
 
     // Пакетный режим сам сообщает об ошибках, поэтому диалог можно отключить.
     property ReportErrors: Boolean read FReportErrors write FReportErrors;
@@ -148,7 +149,8 @@ uses
   pngimage,
   jpeg,
   IOUtils,
-  System.Zip;
+  System.Zip,
+  System.NetEncoding;
 
 const
   FBD_EXTENSION = '.fbd';
@@ -318,15 +320,17 @@ var
   Input, Output: TMemoryStream;
   Lines: TStringList;
 begin
-  if not Assigned(FImage) then
-    Exit;
-
   IMG := nil;
   try
     CreateImage(ExtractFileExt(Filename), IMG, FCoverData.ImgType);
     if Assigned(IMG) then
     begin
       IMG.LoadFromFile(FileName);
+      if not Assigned(FImage) then
+      begin
+        FCoverData.Str := TNetEncoding.Base64.EncodeBytesToString(TFile.ReadAllBytes(FileName));
+        Exit;
+      end;
       FImage.Picture.Bitmap.Assign(IMG);
 
       ResizeImage;
@@ -478,6 +482,14 @@ begin
 end;
 
 function TFBDDocument.SaveFBD : boolean;
+var Lines: TStrings;
+begin
+  Lines := nil;
+  if Assigned(FMemo) then Lines := FMemo.Lines;
+  Result := SaveDescriptionTo(TPath.Combine(FFolder, FFBDFileName), Lines);
+end;
+
+function TFBDDocument.SaveDescriptionTo(const FileName: string; AnnotationLines: TStrings): Boolean;
 var
   Bin : IXMLBinary;
   C: IXMLImageType;
@@ -499,11 +511,11 @@ begin
     with FFBD.Description.Titleinfo do
     begin
       Annotation.ChildNodes.Clear;
-      if Assigned(FMemo) then
+      if Assigned(AnnotationLines) then
       begin
-        for I := 0 to FMemo.Lines.Count - 1 do
+        for I := 0 to AnnotationLines.Count - 1 do
         begin
-          Str := FMemo.Lines[i];
+          Str := AnnotationLines[i];
           P := Annotation.P.Add;
           P.Text := Str;
         end;
@@ -540,7 +552,7 @@ begin
     XML := TXMLDocument.Create(nil);
     XML.Options := XML.Options + [doNodeAutoIndent];
     XML.LoadFromXML(FFBD.XML);
-    XML.SaveToFile(TPath.Combine(FFolder, FFBDFileName));
+    XML.SaveToFile(FileName);
     XML.Active := False;
 
     Result := True;

@@ -236,12 +236,20 @@ begin
     MemberBook.FileName:='literal[*]?';
     Members:=ExactBookDeletionMembers(MemberBook,['literal[*]?.fb2','literalX.fb2']);
     Require((Length(Members)=1) and (Members[0]='literal[*]?.fb2'),'Deletion treated literal member characters as a wildcard');
-    for var BadName in ['missing','Книга ё','КАТАЛОГ/Книга ё',''] do
+    MemberBook.FileName:='КАТАЛОГ/Книга ё';
+    Members:=ExactBookDeletionMembers(MemberBook,['каталог/Книга ё.fb2','other.fb2']);
+    Require((Length(Members)=1) and (Members[0]='каталог/Книга ё.fb2'),
+      'Deletion did not resolve a unique case-insensitive full archive path');
+    Rejected:=False;
+    try ExactBookDeletionMembers(MemberBook,['каталог/Книга ё.fb2','Каталог/Книга ё.fb2']);
+    except on E:EReadError do Rejected:=True; end;
+    Require(Rejected,'Deletion accepted two case-insensitive archive paths');
+    for var BadName in ['missing','Книга ё',''] do
     begin
       MemberBook.FileName:=BadName; MemberBook.InsideNo:=1; Rejected:=False;
       try ExactBookDeletionMembers(MemberBook,['каталог/Книга ё.fb2','other.fb2']);
       except on E:EReadError do Rejected:=True; end;
-      Require(Rejected,'Deletion fell back to a basename case-fold or ordinal for '+BadName);
+      Require(Rejected,'Deletion fell back to a basename or ordinal for '+BadName);
     end;
     MemberBook.FileName:='nested/book'; MemberBook.FileExt:='.epub';
     Members:=ExactBookDeletionMembers(MemberBook,['nested/book..epub','other/book.epub']);
@@ -261,13 +269,12 @@ begin
     try ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/book .epub']);
     except on E:EReadError do Rejected:=True; end;
     Require(Rejected,'Deletion accepted two equally plausible legacy archive members');
-    for var OtherPath in TArray<string>.Create('nested/BOOK.epub','nested/BOOK .epub') do
-    begin
-      Rejected:=False;
-      try ExactBookDeletionMembers(MemberBook,['nested/book..epub',OtherPath]);
-      except on E:EReadError do Rejected:=True; end;
-      Require(Rejected,'A legacy name could override a case-insensitive archive match');
-    end;
+    Members:=ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/BOOK.epub']);
+    Require(Members[0]='nested/BOOK.epub','A legacy alias overrode a unique case-insensitive full path');
+    Rejected:=False;
+    try ExactBookDeletionMembers(MemberBook,['nested/book..epub','nested/BOOK .epub']);
+    except on E:EReadError do Rejected:=True; end;
+    Require(Rejected,'Deletion accepted two case-insensitive legacy archive aliases');
     MemberBook.FileExt:='.fb2';
     MemberBook.FileName:='same'; Rejected:=False;
     try ExactBookDeletionMembers(MemberBook,['same.fb2','x/y.fb2','x\y.fb2']);
@@ -285,7 +292,7 @@ begin
     try ExactBookDeletionMembers(MemberBook,['one.fbd','unrelated.pdf']);
     except on E:EReadError do Rejected:=True; end;
     Require(Rejected,'FBD deletion paired unrelated filenames');
-    Writeln('PASS exact deletion member selection preserves Unicode full paths literal characters and FBD companions without basename case or ordinal fallback'); Flush(Output);
+    Writeln('PASS exact deletion member selection preserves Unicode full paths literal characters and FBD companions without basename or ordinal fallback'); Flush(Output);
 
     var InventoryPath:=Root+'read-only-inventory.zip';
     var InventoryZip:=TZipFile.Create;
@@ -315,6 +322,36 @@ begin
     Require(Rejected and (THashSHA2.GetHashStringFromFile(InventoryPath)=InventoryHash),
       'Cancelled metadata inventory modified its source');
     Writeln('PASS metadata-only ZIP inventory preserves source bytes and checks captured identity and cancellation before selection'); Flush(Output);
+
+    var LegacyPath:=Root+'unflagged-utf8.zip';
+    var LegacyName:='nested/100_–_110.doc';
+    InventoryZip:=TZipFile.Create;
+    try
+      InventoryZip.Open(LegacyPath,zmWrite);
+      InventoryZip.Encoding:=TEncoding.UTF8;
+      InventoryZip.UTF8Support:=False;
+      var Contents:=TStringStream.Create('Owned legacy entry',TEncoding.UTF8);
+      try InventoryZip.Add(Contents,LegacyName); finally Contents.Free; end;
+    finally InventoryZip.Free; end;
+    var Legacy:=ReadBookDeletionArchiveInventory(LegacyPath,ArchiveDeletionSourceIdentity(LegacyPath));
+    Require((Length(Legacy.Names)=1) and (Length(Legacy.UnflaggedUtf8Names)=1) and
+      (Legacy.UnflaggedUtf8Names[0]=LegacyName),'ZIP inventory lost UTF-8 bytes with the UTF-8 flag clear');
+    MemberBook.Folder:='unflagged-utf8.zip'; MemberBook.FileName:='nested/100_–_110'; MemberBook.FileExt:='.doc';
+    var MemberIndex:=TBookDeletionMemberIndex.Create(Legacy.Names,Legacy.UnflaggedUtf8Names);
+    try
+      Members:=MemberIndex.Resolve(MemberBook);
+      Require((Length(Members)=1) and (Members[0]=Legacy.Names[0]),
+        'Corrected catalogue name did not map to the original ZIP entry');
+    finally MemberIndex.Free; end;
+    if Legacy.Names[0]<>LegacyName then
+    begin
+      MemberIndex:=TBookDeletionMemberIndex.Create([Legacy.Names[0],LegacyName],[LegacyName,'']);
+      try
+        var Actual:string;
+        Require(not MemberIndex.TryResolveBookName(MemberBook,Actual),'An ambiguous decoded ZIP name was accepted');
+      finally MemberIndex.Free; end;
+    end;
+    Writeln('PASS unflagged UTF-8 ZIP names resolve to original entries and preserve ambiguity protection'); Flush(Output);
   finally
     Writer:=nil; Personal.Free; Catalog.Free; Collection:=nil; Other:=nil; User:=nil;
   end;

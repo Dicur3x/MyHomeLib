@@ -13,24 +13,26 @@ type
     FPreview: TListView;
     FAddFiles, FAddFolders, FRemove, FScanButton, FImportButton, FProblemButton: TButton;
     FFilter: TComboBox;
-    FExtensions: TEdit;
+    FExtensions, FFileNameMask: TEdit;
     FRecursive, FSkipDuplicates, FKeepSource: TCheckBox;
     FStatus: TLabel;
     FTimer: TTimer;
     FScan: TBookImportScan;
     FFiles: TArray<TBookImportFile>;
     FWarnings: TStringList;
-    FDuplicateCount: Integer;
+    FDuplicateCount, FExaminedCount: Integer;
     FCanceled, FScanned: Boolean;
     procedure ChooseSources(Sender: TObject);
     procedure RemoveSource(Sender: TObject);
     procedure OptionsChanged(Sender: TObject);
     procedure RefreshControls(Sender: TObject);
     procedure ShowProblems(Sender: TObject);
+    procedure ConfirmImport(Sender: TObject);
     procedure StartOrCancel(Sender: TObject);
     procedure Poll(Sender: TObject);
     procedure PreviewData(Sender: TObject; Item: TListItem);
     function GetKeepSource: Boolean;
+    function GetFileNameMask: string;
   public
     constructor CreateForCollection(Owner: TComponent; const Collection: TCollectionInfo;
       const Sources: TArray<string>);
@@ -38,6 +40,7 @@ type
     function CloseQuery: Boolean; override;
     function SelectedFiles: TArray<string>;
     property KeepSource: Boolean read GetKeepSource;
+    property FileNameMask: string read GetFileNameMask;
   end;
 
 implementation
@@ -130,6 +133,20 @@ begin
   FSkipDuplicates.Name := 'SkipImportDuplicates';
   FSkipDuplicates.ShowHint := True;
   FSkipDuplicates.Hint := 'Пропускает уже добавленные пути и одинаковые файлы в выборке или в папке копий HomeLibre.';
+  LabelControl := TLabel.Create(Self);
+  LabelControl.Parent := Options;
+  LabelControl.Caption := 'Маска имени';
+  LabelControl.SetBounds(314,165,85,18);
+  FFileNameMask := TEdit.Create(Self);
+  FFileNameMask.Name := 'ImportFileNameMask';
+  FFileNameMask.Parent := Options;
+  FFileNameMask.SetBounds(400,160,Options.ClientWidth-400,25);
+  FFileNameMask.Anchors := [akLeft,akTop,akRight];
+  FFileNameMask.TextHint := '{author} — {title} (необязательно)';
+  FFileNameMask.Hint := 'Заполняет в каталоге недостающие автора и название по имени файла. '+
+    'Пример: {author} — {title} для «Иван Петров — Книга.pdf». Можно поменять порядок или разделитель.';
+  FFileNameMask.ShowHint := True;
+  LabelControl.FocusControl := FFileNameMask;
 
   Actions := TPanel.Create(Self);
   Actions.Parent := Self;
@@ -137,6 +154,7 @@ begin
   Actions.BevelOuter := bvNone;
   Actions.Height := 90;
   FStatus := TLabel.Create(Self);
+  FStatus.Name := 'BookImportStatus';
   FStatus.Parent := Actions;
   FStatus.AutoSize := False;
   FStatus.WordWrap := True;
@@ -147,9 +165,8 @@ begin
   FKeepSource.ShowHint := True;
   FKeepSource.Hint := 'Если снять галочку, HomeLibre скопирует файлы в папку коллекции.';
   FProblemButton := AddButton(Actions,'Пропущенные файлы…',0,65,182,ShowProblems);
-  FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,52,148,nil);
+  FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,52,148,ConfirmImport);
   FImportButton.Name := 'ApplyImport';
-  FImportButton.ModalResult := mrOk;
   FImportButton.Anchors := [akTop,akRight];
   CloseButton := AddButton(Actions,'Закрыть',Actions.ClientWidth-94,52,94,nil);
   CloseButton.ModalResult := mrCancel;
@@ -244,6 +261,7 @@ begin
   FPreview.Items.Count := 0;
   FWarnings.Clear;
   FFiles := nil;
+  FExaminedCount := 0;
   FStatus.Caption := 'Выберите файлы или папки и нажмите «Сканировать».';
   RefreshControls(Sender);
 end;
@@ -257,6 +275,7 @@ begin
   FRecursive.Enabled := not Scanning;
   FFilter.Enabled := not Scanning;
   FExtensions.Enabled := not Scanning and (FFilter.ItemIndex<>Ord(iffAll));
+  FFileNameMask.Enabled := not Scanning;
   FProblemButton.Visible := not Scanning and (FWarnings.Count>0);
   FScanButton.Enabled := (FSources.Count>0) and not FCanceled;
   FImportButton.Enabled := False;
@@ -265,10 +284,11 @@ begin
   if FSkipDuplicates.Checked then Dec(AddCount,FDuplicateCount);
   FImportButton.Enabled := AddCount>0;
   if Length(FFiles)=0 then
-    FStatus.Caption := 'Подходящих файлов не найдено. Проверьте папки и фильтр форматов.'
+    FStatus.Caption := Format('Просмотрено файлов: %d. Подходящих файлов не найдено.'+sLineBreak+
+      'Проверьте папки и фильтр форматов.',[FExaminedCount])
   else
-    FStatus.Caption := Format('Найдено файлов: %d. Дубли: %d. К добавлению: %d. '+
-      'Архив может содержать несколько книг.',[Length(FFiles),FDuplicateCount,AddCount]);
+    FStatus.Caption := Format('Просмотрено файлов: %d · Подходит: %d · Дубли: %d · К добавлению: %d'+sLineBreak+
+      'В архиве может быть несколько книг.',[FExaminedCount,Length(FFiles),FDuplicateCount,AddCount]);
   FPreview.Invalidate;
 end;
 
@@ -276,6 +296,21 @@ procedure TfrmBookImport.ShowProblems(Sender: TObject);
 begin
   MHLShowInfo('Не удалось просканировать эти папки или принять эти файлы. '+
     'Показано до 30 путей.'+sLineBreak+sLineBreak+FWarnings.Text);
+end;
+
+procedure TfrmBookImport.ConfirmImport(Sender: TObject);
+begin
+  try
+    TImportFileNamePattern.Parse(FileNameMask);
+  except
+    on E: EArgumentException do
+    begin
+      FStatus.Caption := E.Message;
+      FFileNameMask.SetFocus;
+      Exit;
+    end;
+  end;
+  ModalResult := mrOk;
 end;
 
 procedure TfrmBookImport.StartOrCancel(Sender: TObject);
@@ -325,7 +360,10 @@ begin
             [FScan.Compared,FScan.Found]);
       end
       else
-        FStatus.Caption := Format('Ищем файлы… Найдено: %d.',[FScan.Found]);
+      begin
+        var Found := FScan.Found;
+        FStatus.Caption := Format('Ищем файлы… Просмотрено: %d · Подходит: %d',[FScan.Examined,Found]);
+      end;
     Exit;
   end;
   FTimer.Enabled := False;
@@ -334,6 +372,7 @@ begin
   begin
     FFiles := FScan.Files;
     FDuplicateCount := FScan.Duplicates;
+    FExaminedCount := FScan.Examined;
     FWarnings.Assign(FScan.Warnings);
     FPreview.Items.Count := Length(FFiles);
   end
@@ -380,6 +419,11 @@ end;
 function TfrmBookImport.GetKeepSource: Boolean;
 begin
   Result := FKeepSource.Checked;
+end;
+
+function TfrmBookImport.GetFileNameMask: string;
+begin
+  Result := FFileNameMask.Text;
 end;
 
 end.

@@ -2,7 +2,7 @@
 
 interface
 
-uses unit_MHLOperationStatus, System.Classes, System.SysUtils, Vcl.ExtCtrls, BookInfoPanel, unit_Globals;
+uses unit_MHLOperationStatus, System.Classes, System.SysUtils, Vcl.ExtCtrls, Vcl.Graphics, BookInfoPanel, unit_Globals;
 
 type
   // One background reader per view, with a single pending (latest) selection.
@@ -31,9 +31,12 @@ type
     property OnRequestComponent: TProc<string> read FOnRequestComponent write FOnRequestComponent;
   end;
 
+function StartBookCoverThumbnail(const Book: TBookRecord): TThread;
+function TakeBookCoverThumbnail(Worker: TThread): Vcl.Graphics.TBitmap;
+
 implementation
 
-uses Winapi.Windows, Winapi.ActiveX, Winapi.RichEdit, Vcl.Graphics, FictionBook_21, unit_FB2Utils,
+uses Winapi.Windows, Winapi.ActiveX, Winapi.RichEdit, System.Types, System.Math, FictionBook_21, unit_FB2Utils,
   System.IOUtils, System.StrUtils, System.Zip, unit_ReaderDocument, unit_ReaderRichEdit,
   unit_Interfaces, unit_ReaderCache, unit_Consts, System.Variants, dm_user,
   unit_BookMetadataCache, unit_PackageBookCover, unit_ReaderRaster, unit_ReaderPDFWorker,
@@ -75,6 +78,56 @@ type
 
 destructor TPreviewThread.Destroy;
 begin Cover.Free; inherited; end;
+
+function StartBookCoverThumbnail(const Book: TBookRecord): TThread;
+var Worker: TPreviewThread;
+begin
+  Worker := TPreviewThread.Create(True);
+  Worker.Book := Book;
+  Worker.NeedCover := True;
+  Worker.CoverOnly := True;
+  Worker.LocalSource := True;
+  Worker.Start;
+  Result := Worker;
+end;
+
+function TakeBookCoverThumbnail(Worker: TThread): Vcl.Graphics.TBitmap;
+var Preview: TPreviewThread; Image: TGraphic; Source: Vcl.Graphics.TBitmap; Scale: Double;
+begin
+  Result := nil;
+  Preview := Worker as TPreviewThread;
+  Source := nil;
+  try
+    Image := Preview.Cover;
+    if not Assigned(Image) and (Length(Preview.RasterPixels) > 0) and
+      (Preview.RasterWidth > 0) and (Preview.RasterHeight > 0) then
+    begin
+      Source := Vcl.Graphics.TBitmap.Create;
+      Source.PixelFormat := pf32bit;
+      Source.SetSize(Preview.RasterWidth, Preview.RasterHeight);
+      for var Y := 0 to Source.Height - 1 do
+        Move(Preview.RasterPixels[Y * Source.Width * 4],
+          Source.ScanLine[Y]^, Source.Width * 4);
+      Image := Source;
+    end;
+    if not Assigned(Image) or Image.Empty or (Image.Width <= 0) or (Image.Height <= 0) then Exit;
+    Scale := Min(1.0, Min(320 / Image.Width, 420 / Image.Height));
+    Result := Vcl.Graphics.TBitmap.Create;
+    try
+      Result.PixelFormat := pf24bit;
+      Result.SetSize(Max(1, Round(Image.Width * Scale)), Max(1, Round(Image.Height * Scale)));
+      Result.Canvas.Brush.Color := clWhite;
+      Result.Canvas.FillRect(Rect(0, 0, Result.Width, Result.Height));
+      SetStretchBltMode(Result.Canvas.Handle, HALFTONE);
+      Result.Canvas.StretchDraw(Rect(0, 0, Result.Width, Result.Height), Image);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
+  finally
+    Source.Free;
+  end;
+end;
 
 const PreviewMaxSourceBytes=8*1024*1024;
 
@@ -722,7 +775,7 @@ begin
 end;
 
 procedure TBookInfoPreview.DisplayCover(Sender: TObject);
-var Worker: TPreviewThread; Bitmap: TBitmap; RequiredComponent, CoverCaption: string;
+var Worker: TPreviewThread; Bitmap: Vcl.Graphics.TBitmap; RequiredComponent, CoverCaption: string;
   RequestComponent: TProc<string>;
 begin
   Worker:=TPreviewThread(Sender);
@@ -749,7 +802,7 @@ begin
     else FPanel.SetCoverSource('');
     if Length(Worker.RasterPixels)>0 then
     begin
-      Bitmap:=TBitmap.Create;
+    Bitmap:=Vcl.Graphics.TBitmap.Create;
       try
         Bitmap.PixelFormat:=pf32bit; Bitmap.SetSize(Worker.RasterWidth,Worker.RasterHeight);
         // VCL ScanLine already maps visual top-to-bottom rows to its DIB.

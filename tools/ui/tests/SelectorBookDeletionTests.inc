@@ -22,6 +22,8 @@ end;
 procedure TestSelectorBookDeletion;
 var Root:string; CID,OtherID,OnlineID:Integer; C,Other,Online:IBookCollection;
   A,B,Joint,Keep,Foreign,CycleBook,CycleOther,Imprint,SameCycle,LocalOnline,RemoteOnline:TBookRecord;
+  GenreOverlap,GenreChild,GenreOther,GenreOutside:TBookRecord;
+  GenreA,GenreB,GenreC,GenreD:TGenreData;
   Probe:TSelectorDeletionProbe; Menu:TMenuItem; SavedHide,SavedDelete,SavedDialogs:Boolean;
   function Add(const Collection:IBookCollection; const Token,Author,Series,Lang:string;
     Local,Deleted:Boolean; const SecondAuthor:string=''; const Folder:string=''; const Member:string=''):TBookRecord;
@@ -78,6 +80,69 @@ var Root:string; CID,OtherID,OnlineID:Integer; C,Other,Online:IBookCollection;
         Scalar(C,'SELECT SeriesID FROM Series WHERE SeriesTitle=?',[Name]));
     end;
   end;
+  procedure SelectGenres(const Codes:array of string);
+  var Count:Integer;
+  begin
+    ShowPage(PAGE_GENRES);
+    var Tree:=frmMain.tvGenres;
+    FillGenresTree(Tree,C.GetGenreIterator(gmInUse),False,Codes[0]);
+    Tree.FullExpand;
+    Tree.ClearSelection;
+    Count:=0;
+    var Node:=Tree.GetFirst;
+    while Assigned(Node) do
+    begin
+      var Data:=PGenreData(Tree.GetNodeData(Node));
+      for var Code in Codes do if Assigned(Data) and (Data^.GenreCode=Code) then
+      begin Tree.Selected[Node]:=True; Inc(Count); end;
+      Node:=Tree.GetNext(Node);
+    end;
+    Require((Count=Length(Codes)) and (Tree.SelectedCount=Count),'Genre tree did not retain the selected categories');
+  end;
+  procedure CheckBookRanges;
+  var Rows:array[0..4] of PVirtualNode;
+    procedure ClickRow(Index:Integer; Modifiers:NativeUInt);
+    begin
+      var Tree:=frmMain.tvBooksSR;
+      var R:=Tree.GetDisplayRect(Rows[Index],Tree.Header.MainColumn,True,True,True);
+      var P:=R.CenterPoint;
+      var Hit:THitInfo;
+      Tree.GetHitTestInfoAt(P.X,P.Y,True,Hit);
+      Require((Hit.HitNode=Rows[Index]) and (hiOnItemLabel in Hit.HitPositions),
+        'Range click missed the label of its book');
+      Tree.Perform(WM_LBUTTONDOWN,MK_LBUTTON or Modifiers,MakeLParam(P.X,P.Y));
+      Tree.Perform(WM_LBUTTONUP,Modifiers,MakeLParam(P.X,P.Y));
+    end;
+  begin
+    ShowPage(PAGE_SEARCH);
+    Settings.TreeModes[PAGE_SEARCH]:=tmFlat;
+    frmMain.DoClearFilter(False);
+    frmMain.edFTitle.Text:='range-fixture-';
+    frmMain.btnApplyFilter.Click;
+    var Tree:=frmMain.tvBooksSR;
+    var Row:=Tree.GetFirstVisible;
+    for var I:=0 to High(Rows) do
+    begin
+      Require(Assigned(Row),'Range test could not find five books');
+      Rows[I]:=Row;
+      Row:=Tree.GetNextVisible(Row);
+    end;
+    frmMain.Show;
+    frmMain.Update;
+    ClickRow(0,0);
+    Require((Tree.SelectedCount=1) and Tree.Selected[Rows[0]],'Plain click did not select the starting book');
+    ClickRow(1,MK_CONTROL or MK_SHIFT);
+    Require((Tree.SelectedCount=2) and Tree.Selected[Rows[0]] and Tree.Selected[Rows[1]],
+      'Ctrl+Shift did not extend the first range');
+    ClickRow(3,MK_CONTROL);
+    Require((Tree.SelectedCount=3) and Tree.Selected[Rows[3]],'Ctrl did not start a second range without clearing the first');
+    ClickRow(4,MK_CONTROL or MK_SHIFT);
+    Require((Tree.SelectedCount=4) and Tree.Selected[Rows[0]] and Tree.Selected[Rows[1]] and
+      not Tree.Selected[Rows[2]] and Tree.Selected[Rows[3]] and Tree.Selected[Rows[4]],
+      'Ctrl+Shift discarded a previous range or selected an unrelated book');
+    for var Clicked in Rows do Require(Tree.CheckState[Clicked]<>csCheckedNormal,
+      'Ctrl+Shift toggled a checkbox instead of extending the row selection');
+  end;
   procedure Execute(const Scope:string; Count,ExpectedConfirmations,ExpectedWarnings:Integer;
     Accept,Files:Boolean);
   var Started:UInt64; Progress:TComponent;
@@ -101,7 +166,7 @@ var Root:string; CID,OtherID,OnlineID:Integer; C,Other,Online:IBookCollection;
       end;
       Require((Probe.Preparations=1) and (Probe.Confirmations=ExpectedConfirmations) and
         (Probe.Warnings=ExpectedWarnings),'Unexpected selector deletion flow: '+Probe.Failure);
-      if Scope<>'' then Require(Probe.LastConfirmation.Contains(Scope),'Confirmation omitted author or series scope');
+      if Scope<>'' then Require(Probe.LastConfirmation.Contains(Scope),'Confirmation omitted the selected scope');
       if ExpectedWarnings=0 then Require(Probe.Failure='',Probe.Failure);
     finally Probe.Timer.Enabled:=False; end;
   end;
@@ -132,6 +197,19 @@ begin
   Imprint:=Add(C,'imprint-selected','Scope Other','Different cycle','ru',True,False);
   SameCycle:=Add(C,'imprint-name-as-cycle','Scope Other','Scope Imprint','ru',True,False);
   var Series:TBookSeries; TSeriesHelper.Add(Series,0,'Scope Imprint',1,True); C.SetBookPublisherSeries(Imprint.BookKey,Series);
+  GenreA:=C.EnsureGenre('delete_fixture_a','Genre A','Genre root A');
+  GenreB:=C.EnsureGenre('delete_fixture_b','Genre B','Genre root B');
+  GenreC:=C.EnsureGenre('delete_fixture_c','Genre C','Genre root A');
+  GenreD:=C.EnsureGenre('delete_fixture_d','Genre D','Genre root B');
+  GenreOverlap:=Add(C,'genre-overlap','Scope Other','','ru',True,False);
+  C.SetBookGenres(GenreOverlap.BookKey.BookID,TBookGenres.Create(GenreA,GenreB),True);
+  GenreChild:=Add(C,'genre-child','Scope Other','','ru',True,False);
+  C.SetBookGenres(GenreChild.BookKey.BookID,TBookGenres.Create(GenreC),True);
+  GenreOther:=Add(C,'genre-other','Scope Other','','ru',True,False);
+  C.SetBookGenres(GenreOther.BookKey.BookID,TBookGenres.Create(GenreB),True);
+  GenreOutside:=Add(C,'genre-outside','Scope Other','','ru',True,False);
+  C.SetBookGenres(GenreOutside.BookKey.BookID,TBookGenres.Create(GenreD),True);
+  for var I:=0 to 4 do Add(C,'range-fixture-'+IntToStr(I),'Scope Other','','ru',True,False);
   LocalOnline:=Add(Online,'online-downloaded','Scope Online Author','','ru',True,False);
   RemoteOnline:=Add(Online,'online-unavailable','Scope Online Author','','en',False,False);
   // The intentionally unavailable record has no downloaded file, although
@@ -180,14 +258,22 @@ begin
     finally Zip.Free; end;
     SelectSeries(True,'Scope Imprint'); Execute('Книжные серии: Scope Imprint',1,1,0,True,False);
     Require(not Exists(C,Imprint) and Exists(C,SameCycle),'Publisher series deletion was confused with a same-name cycle');
-    ShowPage(PAGE_GENRES); frmMain.pmAuthorPopup(frmMain.pmAuthor);
-    Require(not Menu.Visible,'Genre selector exposes unrelated deletion command');
+    SelectGenres([GenreA.ParentCode,GenreB.GenreCode]);
+    Execute('Поджанры также входят в выбор.',3,1,0,False,True);
+    Require(Exists(C,GenreOverlap) and Exists(C,GenreChild) and Exists(C,GenreOther) and Exists(C,GenreOutside),
+      'Genre confirmation cancel changed the catalogue');
+    Execute('Жанры: ',3,1,0,True,False);
+    Require(not Exists(C,GenreOverlap) and not Exists(C,GenreChild) and not Exists(C,GenreOther) and
+      Exists(C,GenreOutside) and FileExists(GenreOverlap.GetBookFileName) and FileExists(GenreChild.GetBookFileName),
+      'Genre deletion did not protect other genres or preserve files in record-only mode');
+    CheckBookRanges;
     ChangeCollection(OnlineID); SelectAuthors(Online,['Scope Online Author']);
     Execute('Только загруженные книги',1,1,0,True,False);
     Require(Exists(Online,LocalOnline) and Exists(Online,RemoteOnline) and not FileExists(LocalOnline.GetBookFileName) and
       (Online.GetReview(LocalOnline.BookKey)='Keep online note — ё'),'Online selector deletion lost a record or note');
     Require(Settings.HideDeletedBooks and not Settings.DeleteFiles,'Selector operation changed view or file preferences');
     Writeln('PASS selector menu deletion covers authors all languages coauthors series publisher scopes online downloads and cancellation');
+    Writeln('PASS overlapping genres and subgenres are deduplicated and Ctrl+Shift preserves previous book ranges');
   finally
     Application.OnModalBegin:=Probe.SavedModal; Probe.Timer.Free; Probe.Free;
     Settings.HideDeletedBooks:=SavedHide; Settings.DeleteFiles:=SavedDelete; Vcl.Dialogs.UseLatestCommonDialogs:=SavedDialogs;

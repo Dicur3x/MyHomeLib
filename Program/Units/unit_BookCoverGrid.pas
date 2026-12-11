@@ -1,0 +1,379 @@
+﻿unit unit_BookCoverGrid;
+
+interface
+
+uses Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.Generics.Collections,
+  Vcl.Controls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Grids, VirtualTrees.Types, BookTreeView;
+
+type
+  TBookCoverGrid = class(TDrawGrid)
+  private
+    FTree: TBookTree;
+    FNodes: TList<PVirtualNode>;
+    FImages: TObjectDictionary<PVirtualNode, TBitmap>;
+    FQueue: TQueue<PVirtualNode>;
+    FTimer: TTimer;
+    FVersion, FActionVersion: UInt64;
+    FIndexing, FIndexStarted, FBookHit: Boolean;
+    FNextNode, FLoading, FReveal: PVirtualNode;
+    FWorker: TThread;
+    FAnchor, FTileWidth, FWheelRemainder: Integer;
+    FOnRead, FOnDelete: TNotifyEvent;
+    procedure Tick(Sender: TObject);
+    procedure UpdateGridSize;
+    procedure SelectBook(Index: Integer; Shift: TShiftState);
+    procedure WMMouseWheel(var Message: TWMMouseWheel); message WM_MOUSEWHEEL;
+  protected
+    procedure Resize; override;
+    procedure DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState); override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure DblClick; override;
+    procedure KeyDown(var Key: Word; Shift: TShiftState); override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
+    procedure Attach(Tree: TBookTree);
+    procedure RefreshOrder(Tree: TBookTree);
+    procedure SetCoverSize(Size: Integer);
+    property Tree: TBookTree read FTree;
+    property OnRead: TNotifyEvent read FOnRead write FOnRead;
+    property OnDelete: TNotifyEvent read FOnDelete write FOnDelete;
+  end;
+
+implementation
+
+uses System.SysUtils, System.Math, System.UITypes, VirtualTrees, unit_Globals, unit_BookInfoPreview, unit_MHLTheme;
+
+constructor TBookCoverGrid.Create(AOwner: TComponent);
+begin
+  inherited;
+  Visible := False;
+  Align := alClient;
+  DefaultDrawing := False;
+  Options := [];
+  ScrollBars := TScrollStyle.ssVertical;
+  FixedCols := 0;
+  FixedRows := 0;
+  ColCount := 1;
+  RowCount := 1;
+  DoubleBuffered := True;
+  FAnchor := -1;
+  FTileWidth := 132;
+  FNodes := TList<PVirtualNode>.Create;
+  FImages := TObjectDictionary<PVirtualNode, TBitmap>.Create([doOwnsValues]);
+  FQueue := TQueue<PVirtualNode>.Create;
+  FTimer := TTimer.Create(Self);
+  FTimer.Enabled := False;
+  FTimer.Interval := 35;
+  FTimer.OnTimer := Tick;
+end;
+
+destructor TBookCoverGrid.Destroy;
+begin
+  Attach(nil);
+  FreeAndNil(FWorker);
+  FreeAndNil(FQueue);
+  FreeAndNil(FImages);
+  FreeAndNil(FNodes);
+  inherited;
+end;
+
+procedure TBookCoverGrid.Attach(Tree: TBookTree);
+begin
+  if FTree = Tree then Exit;
+  if Assigned(FTree) then
+  begin
+    FTree.Visible := True;
+    if Assigned(FTree.FocusedNode) then FTree.ScrollIntoView(FTree.FocusedNode, True);
+  end;
+  Visible := False;
+  FTree := Tree;
+  RefreshOrder(Tree);
+  FTimer.Enabled := Assigned(Tree);
+  if not Assigned(Tree) then Exit;
+  Parent := Tree.Parent;
+  Color := Tree.Color;
+  Font.Assign(Tree.Font);
+  Tree.Visible := False;
+  Visible := True;
+  UpdateGridSize;
+end;
+
+procedure TBookCoverGrid.RefreshOrder(Tree: TBookTree);
+begin
+  if FTree <> Tree then Exit;
+  if Assigned(FWorker) then FWorker.Terminate;
+  FLoading := nil;
+  FNodes.Clear;
+  FImages.Clear;
+  FQueue.Clear;
+  FNextNode := nil;
+  FReveal := nil;
+  FIndexStarted := False;
+  FIndexing := Assigned(FTree);
+  if FIndexing then
+  begin
+    FVersion := FTree.DataVersion;
+    FReveal := FTree.FocusedNode;
+  end;
+  FAnchor := -1;
+  TopRow := 0;
+  RowCount := 1;
+  Invalidate;
+end;
+
+procedure TBookCoverGrid.UpdateGridSize;
+var Width, Columns, PrevFirst: Integer;
+begin
+  if not Assigned(FNodes) or (ClientWidth <= 0) then Exit;
+  PrevFirst := TopRow * ColCount;
+  Width := Max(1, MulDiv(FTileWidth, CurrentPPI, 96));
+  Columns := Max(1, (ClientWidth - GetSystemMetrics(SM_CXVSCROLL)) div Width);
+  if ColCount <> Columns then ColCount := Columns;
+  DefaultColWidth := Max(1, (ClientWidth - 2) div Columns);
+  DefaultRowHeight := MulDiv((FTileWidth * 3 div 2) + 35, CurrentPPI, 96);
+  RowCount := Max(1, (FNodes.Count + Columns - 1) div Columns);
+  if TopRow <> Min(RowCount - 1, PrevFirst div Columns) then
+    TopRow := Min(RowCount - 1, PrevFirst div Columns);
+end;
+
+procedure TBookCoverGrid.SetCoverSize(Size: Integer);
+begin
+  FTileWidth := Size;
+  UpdateGridSize;
+  Invalidate;
+end;
+
+procedure TBookCoverGrid.Resize;
+begin
+  inherited;
+  UpdateGridSize;
+end;
+
+procedure TBookCoverGrid.Tick(Sender: TObject);
+const CachedThumbs = 80;
+var Started: UInt64; Index, First, Last, RevealIndex: Integer; Node: PVirtualNode; Book: PBookRecord;
+  Thumb: TBitmap;
+begin
+  if not Assigned(FTree) or not Showing or not Enabled then Exit;
+  if FTree.DataVersion <> FVersion then RefreshOrder(FTree);
+  if FIndexing then
+  begin
+    Started := GetTickCount64;
+    RevealIndex := -1;
+    if not FIndexStarted then
+    begin
+      FNextNode := FTree.GetFirstVisible;
+      FIndexStarted := True;
+    end;
+    while Assigned(FNextNode) do
+    begin
+      Node := FNextNode;
+      FNextNode := FTree.GetNextVisible(Node);
+      Book := FTree.GetNodeData(Node);
+      if Assigned(Book) and (Book^.NodeType = ntBookInfo) then
+      begin
+        if Node = FReveal then
+        begin
+          RevealIndex := FNodes.Count;
+          FReveal := nil;
+        end;
+        FNodes.Add(Node);
+      end;
+      if GetTickCount64 - Started >= 8 then Break;
+    end;
+    FIndexing := Assigned(FNextNode);
+    FVersion := FTree.DataVersion;
+    UpdateGridSize;
+    if RevealIndex >= 0 then
+    begin
+      Col := RevealIndex mod ColCount;
+      Row := RevealIndex div ColCount;
+    end;
+    Invalidate;
+  end;
+  if FTree.ActionVersion <> FActionVersion then
+  begin
+    FActionVersion := FTree.ActionVersion;
+    Invalidate;
+  end;
+  if Assigned(FWorker) then
+  begin
+    if not FWorker.Finished then Exit;
+    try
+      if Assigned(FLoading) then
+      begin
+        Thumb := nil;
+        try Thumb := TakeBookCoverThumbnail(FWorker); except end;
+        FImages.Add(FLoading, Thumb);
+        FQueue.Enqueue(FLoading);
+        while FQueue.Count > CachedThumbs do FImages.Remove(FQueue.Dequeue);
+        Invalidate;
+      end;
+    finally
+      FreeAndNil(FWorker);
+      FLoading := nil;
+    end;
+  end;
+  First := TopRow * ColCount;
+  Last := Min(FNodes.Count - 1, (TopRow + (ClientHeight div Max(1, DefaultRowHeight)) + 2) * ColCount - 1);
+  for Index := First to Last do
+  begin
+    Node := FNodes[Index];
+    if FImages.ContainsKey(Node) then Continue;
+    Book := FTree.GetNodeData(Node);
+    if not Assigned(Book) or not (bpIsLocal in Book^.BookProps) then Continue;
+    FWorker := StartBookCoverThumbnail(Book^);
+    FLoading := Node;
+    Break;
+  end;
+end;
+
+procedure TBookCoverGrid.DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState);
+var Index, Gap, TextHeight, W, H: Integer; Node: PVirtualNode; Book: PBookRecord;
+  Thumb: TBitmap; Cover, Line: TRect; Selected: Boolean; Title, Subtitle: string;
+begin
+  Canvas.Brush.Color := Color;
+  if Assigned(FTree) then Canvas.Brush.Color := FTree.Color;
+  Canvas.FillRect(ARect);
+  Index := ARow * ColCount + ACol;
+  if not Assigned(FTree) or (FVersion <> FTree.DataVersion) or (Index >= FNodes.Count) then Exit;
+  Node := FNodes[Index];
+  Book := FTree.GetNodeData(Node);
+  if not Assigned(Book) then Exit;
+  Gap := MulDiv(7, CurrentPPI, 96);
+  InflateRect(ARect, -2, -2);
+  Selected := (Node = FTree.FocusedNode) or FTree.Selected[Node] or
+    (Node^.CheckState in [csCheckedNormal, csCheckedPressed]);
+  Canvas.Font.Assign(FTree.Font);
+  if Selected then
+  begin
+    Canvas.Brush.Color := MHLThemeSelection;
+    Canvas.FillRect(ARect);
+    Canvas.Font.Color := MHLThemeSelectionText;
+  end;
+  TextHeight := Canvas.TextHeight('Ag');
+  Cover := Rect(ARect.Left + Gap, ARect.Top + Gap, ARect.Right - Gap, ARect.Bottom - 2 * TextHeight - Gap * 2);
+  if not FImages.TryGetValue(Node, Thumb) then Thumb := nil;
+  if Assigned(Thumb) then
+  begin
+    W := Min(Cover.Width, MulDiv(Cover.Height, Thumb.Width, Thumb.Height));
+    H := MulDiv(W, Thumb.Height, Thumb.Width);
+    Line := Rect(Cover.Left + (Cover.Width-W) div 2, Cover.Top + (Cover.Height-H) div 2,
+      Cover.Left + (Cover.Width+W) div 2, Cover.Top + (Cover.Height+H) div 2);
+    SetStretchBltMode(Canvas.Handle, HALFTONE);
+    Canvas.StretchDraw(Line, Thumb);
+  end
+  else
+  begin
+    W := Min(Cover.Width, Cover.Height * 2 div 3);
+    Cover.Left := Cover.Left + (Cover.Width-W) div 2;
+    Cover.Right := Cover.Left + W;
+    Canvas.Brush.Color := MHLThemeBackground;
+    Canvas.FillRect(Cover);
+    Canvas.Font.Color := MHLThemeText;
+    Subtitle := UpperCase(Copy(Book^.FileExt, 2, MaxInt));
+    DrawText(Canvas.Handle, PChar(Subtitle), Length(Subtitle), Cover,
+      DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
+    if Selected then Canvas.Font.Color := MHLThemeSelectionText
+    else Canvas.Font.Color := FTree.Font.Color;
+  end;
+  SetBkMode(Canvas.Handle, TRANSPARENT);
+  Line := Rect(ARect.Left+Gap, Cover.Bottom+3, ARect.Right-Gap, Cover.Bottom+3+TextHeight);
+  Title := Book^.Title;
+  DrawText(Canvas.Handle, PChar(Title), Length(Title), Line,
+    DT_END_ELLIPSIS or DT_SINGLELINE or DT_NOPREFIX);
+  OffsetRect(Line, 0, TextHeight);
+  Subtitle := UpperCase(Copy(Book^.FileExt, 2, MaxInt));
+  if Book^.AuthorCount > 0 then Subtitle := Book^.Authors[0].GetFullName + ' · ' + Subtitle;
+  DrawText(Canvas.Handle, PChar(Subtitle), Length(Subtitle), Line,
+    DT_END_ELLIPSIS or DT_SINGLELINE or DT_NOPREFIX);
+end;
+
+procedure TBookCoverGrid.SelectBook(Index: Integer; Shift: TShiftState);
+var Node: PVirtualNode;
+begin
+  if not Assigned(FTree) or (FVersion <> FTree.DataVersion) or
+    (Index < 0) or (Index >= FNodes.Count) then Exit;
+  FReveal := nil;
+  Node := FNodes[Index];
+  FTree.BeginUpdate;
+  try
+    if (ssShift in Shift) and (FAnchor >= 0) then
+      for var I := Min(FAnchor, Index) to Max(FAnchor, Index) do
+        FNodes[I]^.CheckState := csCheckedNormal
+    else
+    begin
+      FAnchor := Index;
+      if ssCtrl in Shift then
+        if Node^.CheckState in [csCheckedNormal, csCheckedPressed] then
+          Node^.CheckState := csUncheckedNormal
+        else Node^.CheckState := csCheckedNormal;
+    end;
+    FTree.ClearSelection;
+    FTree.FocusedNode := Node;
+    FTree.Selected[Node] := True;
+  finally
+    FTree.EndUpdate;
+  end;
+  Col := Index mod ColCount;
+  Row := Index div ColCount;
+  Invalidate;
+end;
+
+procedure TBookCoverGrid.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var Cell: TGridCoord; Index: Integer;
+begin
+  inherited;
+  FBookHit := False;
+  if not (Button in [mbLeft, mbRight]) then Exit;
+  Cell := MouseCoord(X, Y);
+  Index := Cell.Y * ColCount + Cell.X;
+  if (Cell.X >= 0) and (Cell.Y >= 0) and (Index < FNodes.Count) then
+  begin
+    FBookHit := Button = mbLeft;
+    SelectBook(Index, Shift);
+  end;
+end;
+
+procedure TBookCoverGrid.DblClick;
+begin
+  inherited;
+  if FBookHit and Assigned(FOnRead) then FOnRead(Self);
+end;
+
+procedure TBookCoverGrid.KeyDown(var Key: Word; Shift: TShiftState);
+var Index: Integer;
+begin
+  if (Shift = [ssCtrl]) and (Key in [VK_LEFT, VK_RIGHT]) then
+  begin inherited; Exit; end;
+  Index := Row * ColCount + Col;
+  case Key of
+    VK_LEFT: SelectBook(Index - 1, Shift);
+    VK_RIGHT: SelectBook(Index + 1, Shift);
+    VK_UP: SelectBook(Index - ColCount, Shift);
+    VK_DOWN: SelectBook(Index + ColCount, Shift);
+    VK_HOME: SelectBook(0, Shift);
+    VK_END: SelectBook(FNodes.Count - 1, Shift);
+    VK_SPACE: SelectBook(Index, [ssCtrl]);
+    VK_RETURN: if Assigned(FOnRead) then FOnRead(Self);
+    VK_DELETE: if Assigned(FOnDelete) then FOnDelete(Self);
+  else
+    inherited;
+    Exit;
+  end;
+  Key := 0;
+end;
+
+procedure TBookCoverGrid.WMMouseWheel(var Message: TWMMouseWheel);
+var Steps: Integer;
+begin
+  FReveal := nil;
+  Inc(FWheelRemainder, Message.WheelDelta);
+  Steps := FWheelRemainder div WHEEL_DELTA;
+  FWheelRemainder := FWheelRemainder mod WHEEL_DELTA;
+  if Steps <> 0 then TopRow := EnsureRange(TopRow - Steps, 0, RowCount - 1);
+  Message.Result := 1;
+end;
+
+end.

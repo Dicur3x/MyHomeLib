@@ -15,7 +15,7 @@ uses
   unit_StartupCatalog, unit_FLibraryCompat, unit_BookCompressionRestored, unit_BookViewSessions,
   unit_LibraryUpdateIdentity, unit_LibraryUpdateSources, unit_LibraryUpdateFetch, unit_LibraryUpdateReview, unit_LibraryUpdateHistory, unit_LibraryUpdateJournal, unit_Lib_Updates, frm_LibraryUpdateSources,
   NativeRegressionGuard, System.SysUtils, System.StrUtils, System.Classes, System.Types, System.IOUtils, System.IniFiles, System.JSON, System.Net.HttpClient, System.Net.URLClient, System.Generics.Collections, System.Variants, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl, Winapi.RichEdit, Winapi.ActiveX, Winapi.ShlObj,
-  Vcl.Forms, Vcl.Dialogs, Vcl.Themes, Vcl.Styles, Vcl.Clipbrd, Vcl.CheckLst, Vcl.Graphics, Vcl.Menus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Controls, Vcl.StdCtrls, Vcl.ActnList,
+  Vcl.Forms, Vcl.Dialogs, Vcl.Themes, Vcl.Styles, Vcl.Clipbrd, Vcl.CheckLst, Vcl.Graphics, Vcl.Menus, Vcl.ComCtrls, Vcl.ExtCtrls, Vcl.Controls, Vcl.StdCtrls, Vcl.ActnList, Vcl.Buttons,
   VirtualTrees, VirtualTrees.Types, VirtualTrees.BaseTree, BookTreeView, BookInfoPanel, unit_MHLTheme, unit_FirstUseGuide, unit_ContextToolGuide, unit_HelpTopics, unit_MHLThemePalette, frm_InterfaceColors, unit_BookGallery, unit_UpdateNotes, unit_UpdateTextCache,
   System.SyncObjs, System.Zip, System.Hash, System.NetEncoding, System.Diagnostics, System.Math, System.DateUtils, Vcl.Imaging.pngimage, Vcl.Imaging.jpeg,
   unit_BookDeletionReferences, unit_BookDeletionOperation, unit_BookDeletionDialog, unit_BookDeletionSpace,
@@ -29,7 +29,7 @@ uses
   unit_SystemDatabase_SQLite,
   unit_WorkerThread, unit_CollectionWorkerThread, unit_libupdateThread, unit_ImportFB2Thread, unit_LiveFolders, unit_LiveFolderScan, unit_CalibreLibrary,
   unit_ImportFBDThread, unit_ImportMetabibThread,
-  unit_BookImportScan, frm_BookImport,
+  unit_BookImportScan, frm_BookImport, unit_BookCoverGrid, unit_BookFbdCopies,
   unit_ReaderPalette, unit_ReaderRaster, unit_ReaderPDF, unit_ReaderLaunch, unit_ReaderDOC, unit_ReaderOffice, unit_ReaderKindle, unit_ReaderFormats, unit_ReaderLegacy, unit_ReaderSession, unit_ReaderSessionRunner, unit_ReaderRestartState,
   unit_MetadataSyncTypes, unit_CollectionMetadataSync, frm_BookMetadataFill, unit_NCWParams,
   unit_FB2PublisherMetadataReader, unit_PublisherSeriesSource, unit_SevenZipMetadata, unit_PackageBookMetadata, unit_ReaderAnnotations, unit_ReaderNoteBooks,
@@ -5004,7 +5004,8 @@ end;
 
 procedure TestAdjacentSeriesSelection(const Collection: IBookCollection; OneID, TwoID: Integer);
 var Node, FirstBook: PVirtualNode; Data: PSeriesData; Book: PBookRecord;
-  I: Integer; Name: string;
+  I: Integer; Name: string; PublisherSeries: TBookSeries; BookID: Integer;
+  Publisher: TPublisherSeriesView;
   procedure SelectSeries(const SeriesName: string);
   begin
     Node := frmMain.tvSeries.GetFirst;
@@ -5029,11 +5030,81 @@ var Node, FirstBook: PVirtualNode; Data: PSeriesData; Book: PBookRecord;
     Require(Assigned(FirstBook), 'Adjacent series has no books');
     Require(frmMain.tvBooksS.FocusedNode = FirstBook, 'New series selected its second book');
   end;
+
+  procedure CheckNavigation(Tree: TVirtualStringTree; Books: TBookTree; Title: TLabel;
+    const NameSuffix: string; IsAuthor: Boolean);
+  var PreviousButton, NextButton: TSpeedButton; First, Hidden, Next, Last: PVirtualNode;
+    Key: Word;
+
+    procedure CheckSelection(Expected: PVirtualNode);
+    var Caption: string;
+    begin
+      Require((Tree.FocusedNode=Expected) and (Tree.GetFirstSelected=Expected) and
+        (Tree.SelectedCount=1),'Navigation did not select exactly the requested row in '+NameSuffix);
+      if IsAuthor then Caption:=PAuthorData(Tree.GetNodeData(Expected))^.GetFullName
+      else Caption:=PSeriesData(Tree.GetNodeData(Expected))^.SeriesTitle;
+      Require((Title.Caption=Caption) and Assigned(Books.FocusedNode),
+        'The book list did not follow its selector in '+NameSuffix);
+    end;
+
+  begin
+    PreviousButton:=frmMain.FindComponent('btnPrevious'+NameSuffix) as TSpeedButton;
+    NextButton:=frmMain.FindComponent('btnNext'+NameSuffix) as TSpeedButton;
+    Require(Assigned(PreviousButton) and Assigned(NextButton) and PreviousButton.Visible and
+      NextButton.Visible and (PreviousButton.Left+PreviousButton.Width<=NextButton.Left) and
+      (NextButton.Left+NextButton.Width<=Title.Left),'Navigation arrows overlap the header in '+NameSuffix);
+    First:=Tree.GetFirstVisible;
+    Require(Assigned(First),'No first row in '+NameSuffix);
+    Hidden:=Tree.GetNextVisibleSibling(First);
+    Require(Assigned(Hidden),'No intermediate row in '+NameSuffix);
+    Next:=Tree.GetNextVisibleSibling(Hidden);
+    Require(Assigned(Next),'No third row in '+NameSuffix);
+    Last:=Tree.GetLastVisible;
+    Tree.ClearSelection;
+    Tree.Selected[First]:=True;
+    PreviousButton.Action.Update;
+    NextButton.Action.Update;
+    Require(not PreviousButton.Enabled and NextButton.Enabled,'Wrong first-row arrow state in '+NameSuffix);
+    Key:=VK_LEFT;
+    Books.OnKeyDown(Books, Key, [ssCtrl]);
+    CheckSelection(First);
+    Require(Key=0,'An edge shortcut reached the book list in '+NameSuffix);
+    Tree.IsFiltered[Hidden]:=True;
+    try
+      NextButton.Click;
+      CheckSelection(Next);
+      PreviousButton.Action.Update;
+      PreviousButton.Click;
+      CheckSelection(First);
+      Key:=VK_RIGHT;
+      Books.OnKeyDown(Books, Key, [ssCtrl]);
+      CheckSelection(Next);
+      Require(Key=0,'The shortcut became a book action in '+NameSuffix);
+      Key:=VK_LEFT;
+      Tree.OnKeyDown(Tree, Key, [ssCtrl]);
+      CheckSelection(First);
+      Require(Key=0,'The selector did not consume its shortcut in '+NameSuffix);
+    finally
+      Tree.IsFiltered[Hidden]:=False;
+    end;
+    Tree.ClearSelection;
+    Tree.Selected[Last]:=True;
+    NextButton.Action.Update;
+    Require(not NextButton.Enabled,'Next wraps at the end of '+NameSuffix);
+    Key:=VK_RIGHT;
+    Books.OnKeyDown(Books, Key, [ssCtrl]);
+    CheckSelection(Last);
+  end;
 begin
   for I := 1 to 3 do
   begin
     AddBook(Collection, 'First group ' + IntToStr(I), 'Selection', 'ru', 'Alpha selection base', 'prose_contemporary');
     AddBook(Collection, 'Second group ' + IntToStr(I), 'Selection', 'ru', 'Alpha selection base[a]', 'prose_contemporary');
+    BookID:=AddBook(Collection,'Navigation book '+IntToStr(I),'Navigation '+IntToStr(I),
+      'ru','Navigation series '+IntToStr(I),'prose_contemporary');
+    PublisherSeries:=nil;
+    TSeriesHelper.Add(PublisherSeries,0,'Navigation publisher series '+IntToStr(I),1,False);
+    Collection.SetBookPublisherSeries(CreateBookKey(BookID,OneID),PublisherSeries);
   end;
   ChangeCollection(TwoID); ChangeCollection(OneID);
   ShowPage(PAGE_SERIES);
@@ -5045,6 +5116,15 @@ begin
     SelectSeries(Name);
   end;
   Writeln('PASS adjacent series consistently select the first book without a mutable saved-key race');
+  CheckNavigation(frmMain.tvSeries,frmMain.tvBooksS,frmMain.lblSeries,'Series',False);
+  ShowPage(PAGE_AUTHORS);
+  frmMain.OnSetAuthorFilter(frmMain.FindComponent('tbarAuthorsEngLetter15'));
+  CheckNavigation(frmMain.tvAuthors,frmMain.tvBooksA,frmMain.lblAuthor,'Author',True);
+  Publisher:=PublisherView;
+  frmMain.pgControl.ActivePage:=Publisher.Tab;
+  frmMain.pgControlChange(nil);
+  CheckNavigation(Publisher.SeriesTree,Publisher.Books,Publisher.Title,'PublisherSeries',False);
+  Writeln('PASS arrows and Ctrl+arrows navigate visible authors and both series lists without wrapping');
 end;
 
 procedure RequestRootGenreBooks;
@@ -6594,11 +6674,125 @@ begin
   Writeln('PASS adding a book before first group visit preserves its language filter');
 end;
 
+procedure TestCoverGridAndGroupMarks;
+var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
+begin
+  ShowPage(PAGE_AUTHORS);
+  frmMain.Show;
+  Require(not TPanel(frmMain.FindComponent('BookViewModeBar')).ShowCaption,
+    'Book view toolbar exposes an internal component name');
+  Tree := frmMain.tvBooksA;
+  TRadioButton(frmMain.FindComponent('BookCoverModeButton')).Checked := True;
+  Grid := TBookCoverGrid(frmMain.FindComponent('BookCoverGrid'));
+  Require(Assigned(Grid) and Grid.Visible and not Tree.Visible and (Grid.Tree = Tree),
+    'Cover mode did not replace the active book table');
+  for var I := 1 to 25 do
+  begin
+    Application.ProcessMessages;
+    Sleep(12);
+  end;
+  B := Grid.CellRect(0,0);
+  Cell := MakeLParam(B.Left + 8, B.Top + 8);
+  Grid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, Cell);
+  Grid.Perform(WM_LBUTTONUP, 0, Cell);
+  Node := Tree.FocusedNode;
+  Require(Assigned(Node) and Tree.Selected[Node], 'The cover click did not focus the source book');
+  TMenuItem(frmMain.FindComponent('miMarkVisibleGroupBooks')).Click;
+  Node := Tree.GetFirstVisible;
+  while Assigned(Node) do
+  begin
+    if PBookRecord(Tree.GetNodeData(Node))^.NodeType = ntBookInfo then
+      Require(Node^.CheckState = csCheckedNormal, 'The group command missed a visible book');
+    Node := Tree.GetNextVisible(Node);
+  end;
+  TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
+  Node := Tree.FocusedNode;
+  Require(Tree.Visible and not Grid.Visible and Assigned(Node) and
+    (Node^.CheckState = csCheckedNormal), 'Returning to list lost the book or its check mark');
+  TMenuItem(frmMain.FindComponent('miClearVisibleGroupBooks')).Click;
+  Require(Node^.CheckState = csUncheckedNormal, 'The group command did not clear the mark');
+  TRadioButton(frmMain.FindComponent('BookCoverModeButton')).Checked := True;
+  ShowPage(PAGE_SERIES);
+  Require(Grid.Visible and (Grid.Tree = frmMain.tvBooksS) and Tree.Visible,
+    'Cover view did not follow the active catalogue tab');
+  TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
+  Writeln('PASS cover mode keeps the tree selection and visible group marks across views');
+end;
+
+procedure TestFbdCopies;
+const Payload = 'Unchanged raw book payload';
+var Folder, Target, Source, Cover, XML: string; Book: TBookRecord; Options: TFbdCopyOptions;
+  View: TFbdCopyItem; Image: Vcl.Graphics.TBitmap; Png: TPngImage; Archive: TZipFile; Data, Original: TBytes;
+begin
+  Folder := TPath.Combine(Settings.DataPath, 'fbd-copy-fixture');
+  Target := TPath.Combine(Folder, 'export');
+  ForceDirectories(Target);
+  Source := TPath.Combine(Folder, 'Романов Антон - Записки.txt');
+  Cover := ChangeFileExt(Source, '.png');
+  TFile.WriteAllText(Source, Payload, TEncoding.UTF8);
+  Image := Vcl.Graphics.TBitmap.Create;
+  Png := TPngImage.Create;
+  try
+    Image.SetSize(40, 60);
+    Image.Canvas.Brush.Color := clBlue;
+    Image.Canvas.FillRect(Rect(0, 0, 40, 60));
+    Png.Assign(Image);
+    Png.SaveToFile(Cover);
+  finally
+    Png.Free;
+    Image.Free;
+  end;
+  Book := Default(TBookRecord);
+  Book.BookProps := [bpIsLocal];
+  Book.CollectionRoot := IncludeTrailingPathDelimiter(Folder);
+  Book.FileName := 'Романов Антон - Записки';
+  Book.FileExt := '.txt';
+  Book.Title := 'Название в каталоге';
+  Book.Annotation := 'Аннотация из каталога';
+  Book.Lang := 'ru';
+  Book.Publisher := 'Издательство';
+  Book.ISBN := '12345';
+  Options := Default(TFbdCopyOptions);
+  Options.Pattern := TImportFileNamePattern.Parse('{author} - {title}');
+  Options.UsePattern := True;
+  Options.Destination := Target;
+  Options.IncludeCover := True;
+  Options.UseCatalogueNames := True;
+  Options.MakeZip := True;
+  View := FbdCopyPreview(Book, Options);
+  Require((View.Title = 'Записки') and (View.Author = 'Романов Антон') and
+    (View.FileName = 'Романов Антон — Записки.zip'), 'FBD preview did not apply the name mask');
+  Require(WriteFbdCopy(Book, Options, nil) = fcrSaved, 'FBD ZIP copy was not created');
+  Archive := TZipFile.Create;
+  try
+    Archive.Open(TPath.Combine(Target, View.FileName), zmRead);
+    Archive.Read(0, Data);
+    Original := TFile.ReadAllBytes(Source);
+    Require((Length(Data) = Length(Original)) and CompareMem(Pointer(Data), Pointer(Original), Length(Data)),
+      'The ZIP did not preserve the source bytes');
+    Archive.Read(1, Data);
+    XML := TEncoding.UTF8.GetString(Data);
+    Require(XML.Contains('Записки') and XML.Contains('Аннотация из каталога') and
+      XML.Contains('12345') and XML.Contains('image/png') and XML.Contains('cover.png'),
+      'FBD omitted text metadata or the discovered cover');
+  finally
+    Archive.Free;
+  end;
+  Require(WriteFbdCopy(Book, Options, nil) = fcrExists, 'FBD batch overwrote an output collision');
+  Options.MakeZip := False;
+  Require(WriteFbdCopy(Book, Options, nil) = fcrSaved, 'Standalone FBD was not written');
+  Require(FileExists(TPath.Combine(Target, Book.FileName + '.fbd')) and FileExists(Cover) and
+    (TFile.ReadAllText(Source, TEncoding.UTF8) = Payload) and
+    (Length(TDirectory.GetFiles(Target, '*.tmp')) = 0), 'FBD left temporary or altered source files');
+  Writeln('PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions');
+end;
+
 procedure TestGenreLink;
 var
   Book: PBookRecord;
   BookID: Integer;
-  GenreCode: string;
+  GenreCode, RootCode: string;
+  RootNode: PVirtualNode;
 begin
   Book := frmMain.tvBooksA.GetNodeData(frmMain.tvBooksA.FocusedNode);
   Require(Assigned(Book) and (Length(Book.Genres) = 1), 'The linked book has no genre');
@@ -6612,6 +6806,21 @@ begin
   Book := frmMain.tvBooksG.GetNodeData(frmMain.tvBooksG.FocusedNode);
   Require(Assigned(Book) and (Book.BookKey.BookID = BookID), 'Genre link did not retain the requested book');
   Writeln('PASS genre link restores the requested genre, language and book');
+
+  RootNode := frmMain.tvGenres.FocusedNode;
+  while RootNode.Parent <> frmMain.tvGenres.RootNode do RootNode := RootNode.Parent;
+  RootCode := PGenreData(frmMain.tvGenres.GetNodeData(RootNode))^.GenreCode;
+  Require(RootCode <> GenreCode, 'Genre link fixture has no enclosing genre');
+  frmMain.cbLangSelectG.ItemIndex := frmMain.cbLangSelectG.Items.IndexOf('uk');
+  Require(frmMain.cbLangSelectG.ItemIndex > 0, 'Genre link fixture has no alternate language');
+  frmMain.cbLangSelectG.OnChange(frmMain.cbLangSelectG);
+  ShowPage(PAGE_AUTHORS);
+  frmMain.ipnlAuthors.OnGenreLinkClicked(frmMain.ipnlAuthors, RootCode, Low(TSysLinkType));
+  Book := frmMain.tvBooksG.GetNodeData(frmMain.tvBooksG.FocusedNode);
+  Require(Assigned(Book) and (Book.BookKey.BookID = BookID) and
+    (frmMain.tvGenres.SelectedCount = 1) and (frmMain.tvGenres.GetFirstSelected = RootNode) and
+    (frmMain.cbLangSelectG.ItemIndex = 0), 'Explicit root link lost the book behind a previous genre or language');
+  Writeln('PASS genre link opens the linked book in a root genre with a different previous language filter');
 end;
 
 procedure TestGenreOrder(const Collection: IBookCollection; UnknownBook: Integer);
@@ -7628,6 +7837,8 @@ begin
       else if ParamStr(1) = 'fb2-encoding' then TestFB2Encoding
       else if ParamStr(1) = 'local-book-import' then TestLocalBookImport
       else if ParamStr(1) = 'unified-book-import' then TestUnifiedBookImport(One)
+      else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks
+      else if ParamStr(1) = 'fbd-copies' then TestFbdCopies
       else if ParamStr(1) = 'explorer-file-drop' then TestExplorerFileDrop(One, Two)
       else if ParamStr(1) = 'book-deletion-identity' then TestBookDeletionIdentity
       else if ParamStr(1) = 'book-deletion-preparation' then TestBookDeletionPreparation

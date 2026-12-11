@@ -80,7 +80,7 @@ uses
   System.ImageList,
   dm_Images, VirtualTrees.BaseAncestorVCL, VirtualTrees.BaseTree,
   VirtualTrees.AncestorVCL,
-  unit_Localization, unit_BookInfoPreview, unit_MHLTheme, System.Generics.Collections,
+  unit_Localization, unit_BookInfoPreview, unit_BookCoverGrid, unit_MHLTheme, System.Generics.Collections,
   unit_AuthorFavorites, unit_AuthorFavoriteRefresh, unit_ReaderAnnotations, unit_ReaderSession,
   unit_BookSaveContinuation, unit_BookReviewPreview, unit_CollectionPacking, unit_BookCompressionContinuation,
   unit_BookCompressionOperation, frm_BookCompression, unit_CollectionTransferCleanup, unit_LibraryUpdateContinuation;
@@ -826,6 +826,13 @@ type
     FPublisherListLoaded: Boolean;
     FBookInfoUpdateCount: Integer;
     FBookPreviews: array[0..PAGE_PUBLISHERS] of TBookInfoPreview;
+    FCoverGrid: TBookCoverGrid;
+    FBookModeBar: TPanel;
+    FListModeButton, FCoverModeButton: TRadioButton;
+    FGroupBooksButton: TButton;
+    FCoverSize: TComboBox;
+    FBookModeMenu: TMenuItem;
+    FCoverMode: Boolean;
     FSearchPreviewBook: TBookKey;
     FBookReviews: array[0..PAGE_PUBLISHERS] of TBookReviewPreview;
     FBookListCancel: TButton;
@@ -888,6 +895,21 @@ type
     procedure Selection(SelState: Boolean);
     procedure LocateAuthor(const Text: string);
     procedure LocateSeries(const Text: string);
+    procedure CreateSelectorNavigation;
+    procedure CreateBookModeBar;
+    procedure UpdateBookModeBar;
+    procedure BookModeClick(Sender: TObject);
+    procedure BookCoverSizeChanged(Sender: TObject);
+    procedure BookGridKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure GroupBooksClick(Sender: TObject);
+    procedure GroupBookMarksClick(Sender: TObject);
+    procedure PrepareFbdCopiesClick(Sender: TObject);
+    function ActiveNavigationSelector: TVirtualStringTree;
+    function AdjacentSelectorNode(Tree: TVirtualStringTree; Backward: Boolean): PVirtualNode;
+    procedure MoveSelector(Backward: Boolean);
+    procedure SelectorNavigationExecute(Sender: TObject);
+    procedure SelectorNavigationUpdate(Sender: TObject);
+    function HandleSelectorNavigationKey(var Key: Word; Shift: TShiftState): Boolean;
     procedure CreatePublisherSeriesView;
     procedure CreatePublishersView;
     procedure PublisherNameSelected(Sender: TObject);
@@ -1165,6 +1187,8 @@ type
     FLastGenreIsTopLevelContainer: Boolean;
     FRootGenreBooksRequested: Boolean;
     FLastGenreBookID: TBookKey;
+    FGenreBookLinkActive: Boolean;
+    FGenreBookLinkLanguage: string;
     FLastGroupID: Integer;
     FLastGroupBookID: TBookKey;
 
@@ -1471,7 +1495,7 @@ uses
   unit_SearchUtils,
   frm_LegacyUserDataPreview,
   unit_WriteFb2Info,
-  frm_ConverToFBD,
+  frm_ConverToFBD, frm_BookFbdCopies,
   unit_Lib_Updates,
   frm_EditGroup,
   unit_SystemDatabase_Abstract,
@@ -2300,6 +2324,323 @@ begin
   else Result := AuthorsView;
 end;
 
+procedure TfrmMain.CreateSelectorNavigation;
+var PreviousAction, NextAction: TAction;
+
+  function NewAction(const Caption: string; Direction: Integer): TAction;
+  begin
+    Result := TAction.Create(Self);
+    Result.ActionList := Actions;
+    Result.Caption := Caption;
+    Result.Tag := Direction;
+    Result.Enabled := False;
+    Result.OnExecute := SelectorNavigationExecute;
+    Result.OnUpdate := SelectorNavigationUpdate;
+  end;
+
+  procedure AddButtons(Title: TLabel; const NameSuffix, PreviousHint, NextHint: string);
+
+    procedure AddButton(Action: TAction; const NamePrefix, HintText: string; Left: Integer);
+    var Button: TSpeedButton;
+    begin
+      Button := TSpeedButton.Create(Self);
+      Button.Name := NamePrefix+NameSuffix;
+      Button.Parent := Title.Parent;
+      Button.Left := MulDiv(Left, CurrentPPI, 96);
+      Button.Width := MulDiv(23, CurrentPPI, 96);
+      Button.AlignWithMargins := True;
+      Button.Margins.SetBounds(0, MulDiv(2, CurrentPPI, 96), MulDiv(3, CurrentPPI, 96), MulDiv(2, CurrentPPI, 96));
+      Button.Align := alLeft;
+      Button.Action := Action;
+      Button.Hint := HintText;
+      Button.ShowHint := True;
+    end;
+
+  begin
+    Title.AutoSize := False;
+    Title.ShowAccelChar := False;
+    Title.EllipsisPosition := epEndEllipsis;
+    Title.Align := alClient;
+    AddButton(PreviousAction, 'btnPrevious', PreviousHint+' (Ctrl+←)', 0);
+    AddButton(NextAction, 'btnNext', NextHint+' (Ctrl+→)', 26);
+  end;
+
+begin
+  PreviousAction := NewAction('‹', -1);
+  NextAction := NewAction('›', 1);
+  AddButtons(lblAuthor, 'Author', 'Предыдущий автор', 'Следующий автор');
+  AddButtons(lblSeries, 'Series', 'Предыдущая серия', 'Следующая серия');
+  AddButtons(FPublisher.Title, 'PublisherSeries', 'Предыдущая книжная серия', 'Следующая книжная серия');
+end;
+
+function TfrmMain.ActiveNavigationSelector: TVirtualStringTree;
+begin
+  case ActiveView of
+    AuthorsView: Result := tvAuthors;
+    SeriesView: Result := tvSeries;
+    PublisherSeriesView: Result := FPublisher.SeriesTree;
+  else
+    Result := nil;
+  end;
+end;
+
+function TfrmMain.AdjacentSelectorNode(Tree: TVirtualStringTree; Backward: Boolean): PVirtualNode;
+var Current: PVirtualNode;
+begin
+  Result := nil;
+  if not Assigned(Tree) or not Assigned(FCollection) or FStartupLoading or FInvisible or
+    FFormBusy or FBookListLoading then Exit;
+
+  Current := Tree.FocusedNode;
+  if Assigned(Current) and Tree.IsVisible[Current] and not Tree.IsEffectivelyFiltered[Current] then
+  begin
+    if Backward then Result := Tree.GetPreviousVisibleSiblingNoInit(Current)
+    else Result := Tree.GetNextVisibleSiblingNoInit(Current);
+  end
+  else if Backward then Result := Tree.GetLastVisibleNoInit
+  else Result := Tree.GetFirstVisibleNoInit;
+end;
+
+procedure TfrmMain.MoveSelector(Backward: Boolean);
+var Tree: TVirtualStringTree; Node: PVirtualNode;
+begin
+  Tree := ActiveNavigationSelector;
+  Node := AdjacentSelectorNode(Tree, Backward);
+  if not Assigned(Node) then Exit;
+  Tree.ClearSelection;
+  Tree.Selected[Node] := True;
+end;
+
+procedure TfrmMain.SelectorNavigationExecute(Sender: TObject);
+begin
+  MoveSelector((Sender as TAction).Tag < 0);
+end;
+
+procedure TfrmMain.SelectorNavigationUpdate(Sender: TObject);
+var Action: TAction;
+begin
+  Action := Sender as TAction;
+  Action.Enabled := AdjacentSelectorNode(ActiveNavigationSelector, Action.Tag < 0) <> nil;
+end;
+
+function TfrmMain.HandleSelectorNavigationKey(var Key: Word; Shift: TShiftState): Boolean;
+begin
+  Result := (Shift = [ssCtrl]) and (Key in [VK_LEFT, VK_RIGHT]) and (ActiveNavigationSelector <> nil);
+  if not Result then Exit;
+  MoveSelector(Key = VK_LEFT);
+  Key := 0;
+end;
+
+procedure TfrmMain.CreateBookModeBar;
+var Item: TMenuItem; GroupMenu: TPopupMenu;
+
+  function ModeButton(const ControlName, Text: string; Left, Width: Integer): TRadioButton;
+  begin
+    Result := TRadioButton.Create(Self);
+    Result.Name := ControlName;
+    Result.Parent := FBookModeBar;
+    Result.Caption := Text;
+    Result.Left := MulDiv(Left, CurrentPPI, 96);
+    Result.Width := MulDiv(Width, CurrentPPI, 96);
+    Result.Align := alLeft;
+    Result.AlignWithMargins := True;
+    Result.Margins.SetBounds(MulDiv(5, CurrentPPI, 96), 0, 0, 0);
+  end;
+
+  procedure AddGroupItem(const Name, Text: string; Tag: Integer; Handler: TNotifyEvent);
+  begin
+    Item := TMenuItem.Create(Self);
+    Item.Name := Name;
+    Item.Caption := Text;
+    Item.Tag := Tag;
+    Item.OnClick := Handler;
+    GroupMenu.Items.Add(Item);
+  end;
+begin
+  FBookModeBar := TPanel.Create(Self);
+  FBookModeBar.Name := 'BookViewModeBar';
+  FBookModeBar.Visible := False;
+  FBookModeBar.Caption := '';
+  FBookModeBar.ShowCaption := False;
+  FBookModeBar.Parent := tvBooksA.Parent;
+  FBookModeBar.Top := tvBooksA.Top;
+  FBookModeBar.Align := alTop;
+  FBookModeBar.BevelOuter := bvNone;
+  FBookModeBar.Height := MulDiv(28, CurrentPPI, 96);
+  FListModeButton := ModeButton('BookListModeButton', 'Список', 0, 70);
+  FCoverModeButton := ModeButton('BookCoverModeButton', 'Обложки', 75, 88);
+  FListModeButton.Checked := True;
+  FListModeButton.OnClick := BookModeClick;
+  FCoverModeButton.OnClick := BookModeClick;
+  FCoverSize := TComboBox.Create(Self);
+  FCoverSize.Parent := FBookModeBar;
+  FCoverSize.Style := csDropDownList;
+  FCoverSize.Width := MulDiv(107, CurrentPPI, 96);
+  FCoverSize.Left := MulDiv(170, CurrentPPI, 96);
+  FCoverSize.Align := alLeft;
+  FCoverSize.Items.Add('Мелкие');
+  FCoverSize.Items.Add('Средние');
+  FCoverSize.Items.Add('Крупные');
+  FCoverSize.ItemIndex := 1;
+  FCoverSize.OnChange := BookCoverSizeChanged;
+  FCoverSize.Hint := 'Размер обложек';
+  FCoverSize.ShowHint := True;
+  FCoverSize.Visible := False;
+  FGroupBooksButton := TButton.Create(Self);
+  FGroupBooksButton.Name := 'GroupBooksButton';
+  FGroupBooksButton.Parent := FBookModeBar;
+  FGroupBooksButton.Align := alRight;
+  FGroupBooksButton.AlignWithMargins := True;
+  FGroupBooksButton.Margins.SetBounds(1,1,1,1);
+  FGroupBooksButton.Width := MulDiv(122, CurrentPPI, 96);
+  FGroupBooksButton.OnClick := GroupBooksClick;
+  GroupMenu := TPopupMenu.Create(Self);
+  FGroupBooksButton.PopupMenu := GroupMenu;
+  AddGroupItem('miMarkVisibleGroupBooks', 'Отметить видимые книги', 1, GroupBookMarksClick);
+  AddGroupItem('miClearVisibleGroupBooks', 'Снять отметки с видимых книг', 0, GroupBookMarksClick);
+  AddGroupItem('miGroupBooksSeparator', '-', 0, nil);
+  AddGroupItem('miSaveVisibleGroupBooks', 'Сохранить как…', 0, SendToDeviceExecute);
+  AddGroupItem('miFbdVisibleGroupBooks', 'Подготовить копии с FBD…', 0, PrepareFbdCopiesClick);
+  FCoverGrid := TBookCoverGrid.Create(Self);
+  FCoverGrid.Name := 'BookCoverGrid';
+  FCoverGrid.Parent := tvBooksA.Parent;
+  FCoverGrid.PopupMenu := pmMain;
+  FCoverGrid.OnKeyDown := BookGridKeyDown;
+  FCoverGrid.OnRead := ReadBuiltinExecute;
+  FCoverGrid.OnDelete := acBookDelete.OnExecute;
+  Item := TMenuItem.Create(Self);
+  Item.Name := 'miPrepareFbdCopies';
+  Item.Caption := 'Подготовить копии с FBD…';
+  Item.OnClick := PrepareFbdCopiesClick;
+  FBD2.Parent.Insert(FBD2.MenuIndex + 1, Item);
+  FBookModeMenu := TMenuItem.Create(Self);
+  FBookModeMenu.Name := 'miBookCoverMode';
+  FBookModeMenu.Caption := 'Обложки книг';
+  FBookModeMenu.OnClick := BookModeClick;
+  miView.Add(FBookModeMenu);
+end;
+
+procedure TfrmMain.UpdateBookModeBar;
+var Tree: TBookTree;
+begin
+  if not Assigned(FBookModeBar) then Exit;
+  if ActiveView = DownloadView then
+  begin
+    FCoverGrid.Attach(nil);
+    FBookModeBar.Visible := False;
+    FBookModeMenu.Enabled := False;
+    Exit;
+  end;
+  Tree := GetViewTree(ActiveView);
+  if FBookModeBar.Parent <> Tree.Parent then
+  begin
+    FCoverGrid.Attach(nil);
+    FBookModeBar.Align := alNone;
+    FBookModeBar.Parent := Tree.Parent;
+    FBookModeBar.Top := Tree.Top;
+    FBookModeBar.Align := alTop;
+  end;
+  FBookModeBar.Visible := True;
+  FBookModeMenu.Enabled := True;
+  FBookModeMenu.Checked := FCoverMode;
+  FCoverSize.Visible := FCoverMode;
+  FGroupBooksButton.Visible := ActiveNavigationSelector <> nil;
+  if ActiveView = AuthorsView then FGroupBooksButton.Caption := 'Книги автора ▾'
+  else FGroupBooksButton.Caption := 'Книги серии ▾';
+  if FCoverMode then FCoverGrid.Attach(Tree) else FCoverGrid.Attach(nil);
+end;
+
+procedure TfrmMain.BookModeClick(Sender: TObject);
+var Tree: TBookTree;
+begin
+  if Sender = FBookModeMenu then
+  begin
+    if FCoverMode then FListModeButton.Checked := True else FCoverModeButton.Checked := True;
+    Exit;
+  end;
+  FCoverMode := Sender = FCoverModeButton;
+  UpdateBookModeBar;
+  if FCoverMode then
+  begin
+    if FCoverGrid.CanFocus then FCoverGrid.SetFocus;
+  end
+  else
+  begin
+    Tree := GetViewTree(ActiveView);
+    if Tree.CanFocus then Tree.SetFocus;
+  end;
+end;
+
+procedure TfrmMain.BookCoverSizeChanged(Sender: TObject);
+const Sizes: array[0..2] of Integer = (100, 132, 174);
+begin
+  if FCoverSize.ItemIndex >= 0 then FCoverGrid.SetCoverSize(Sizes[FCoverSize.ItemIndex]);
+end;
+
+procedure TfrmMain.GroupBooksClick(Sender: TObject);
+var P: TPoint; Tree: TBookTree; Mark: Boolean;
+begin
+  if not Assigned(FCollection) or FFormBusy or FBookListLoading or (ActiveNavigationSelector = nil) then Exit;
+  Tree := GetViewTree(ActiveView);
+  if not NextVisibleBookMark(Tree, Mark) then Exit;
+  P := FGroupBooksButton.ClientToScreen(Point(0, FGroupBooksButton.Height));
+  FGroupBooksButton.PopupMenu.Popup(P.X, P.Y);
+end;
+
+procedure TfrmMain.GroupBookMarksClick(Sender: TObject);
+var Tree: TBookTree; Node: PVirtualNode; Data: PBookRecord; State: TCheckState;
+begin
+  Tree := GetViewTree(ActiveView);
+  if (Sender as TMenuItem).Tag = 1 then State := csCheckedNormal else State := csUncheckedNormal;
+  Tree.BeginUpdate;
+  try
+    Node := Tree.GetFirstVisible;
+    while Assigned(Node) do
+    begin
+      Data := Tree.GetNodeData(Node);
+      if Assigned(Data) and (Data^.NodeType = ntBookInfo) then Node^.CheckState := State;
+      Node := Tree.GetNextVisible(Node);
+    end;
+  finally
+    Tree.EndUpdate;
+  end;
+  Tree.Invalidate;
+  if Assigned(FCoverGrid) and (FCoverGrid.Tree = Tree) then FCoverGrid.Invalidate;
+end;
+
+procedure TfrmMain.BookGridKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  HandleSelectorNavigationKey(Key, Shift);
+end;
+
+procedure TfrmMain.PrepareFbdCopiesClick(Sender: TObject);
+var Tree: TBookTree; Books: TList<TBookRecord>; Node: PVirtualNode; Data: PBookRecord;
+begin
+  if not Assigned(FCollection) or FFormBusy or FStartupLoading or FBookListLoading or
+    (ActiveView = DownloadView) then Exit;
+  Tree := GetViewTree(ActiveView);
+  Books := TList<TBookRecord>.Create;
+  try
+    Node := Tree.GetFirstVisible;
+    while Assigned(Node) do
+    begin
+      Data := Tree.GetNodeData(Node);
+      if IsSelectedBookNode(Node, Data) and
+        ((Tree <> tvBooksF) or CatalogBookMatchesSaved(Data^, False)) then Books.Add(Data^);
+      Node := Tree.GetNextVisible(Node);
+    end;
+    if Books.Count = 0 then
+    begin
+      Data := SelectedBookForFileAction;
+      if Assigned(Data) and ((Tree <> tvBooksF) or CatalogBookMatchesSaved(Data^, False)) then Books.Add(Data^);
+    end;
+    if Books.Count > 0 then ShowFbdCopies(Self, Books.ToArray)
+    else MHLShowInfo('Выберите книги в списке.');
+  finally
+    Books.Free;
+  end;
+end;
+
 procedure TfrmMain.CreatePublisherSeriesView;
 begin
   FPublisher := TPublisherSeriesView.CreateView(Self, pgControl, tvSeries, tvBooksS, PAGE_PUBLISHER_SERIES);
@@ -2507,6 +2848,7 @@ end;
 
 procedure TfrmMain.PublisherSeriesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if (Sender = FPublisher.SeriesTree) and HandleSelectorNavigationKey(Key, Shift) then Exit;
   if (Sender = FPublisher.Search) and (Key in [VK_UP, VK_DOWN]) then
   begin
     FPublisher.SeriesTree.Perform(WM_KEYDOWN, Key, 0);
@@ -3249,7 +3591,7 @@ procedure TfrmMain.GenreLinkClicked(Sender: TObject; const Link: string; LinkTyp
 var
   savedCursor: TCursor;
   WasInvisible: Boolean;
-  genreCode: string;
+  BookLanguage: string;
   node: PVirtualNode;
   genreData: PGenreData;
   bookTree: TBookTree;
@@ -3259,11 +3601,14 @@ begin
   Assert(Assigned(FCollection));
 
   GetActiveTree(bookTree);
-  node := bookTree.GetFirstSelected;
+  if not Assigned(bookTree) then Exit;
+  node := bookTree.FocusedNode;
+  if not Assigned(node) then node := bookTree.GetFirstSelected;
   bookData := bookTree.GetNodeData(node);
   if not Assigned(bookData) or (bookData^.nodeType <> ntBookInfo) then
     Exit;
   bookKey := bookData^.BookKey;
+  BookLanguage := bookData^.Lang;
 
   if (ActiveView = GenresView) and (FLastGenreCode = Link) and
      (bookKey.DatabaseID = FCollection.CollectionID) then Exit;
@@ -3279,41 +3624,49 @@ begin
     WasInvisible := FInvisible;
     FInvisible := True;
     try
-    if GenresView in FStaleSelectors then
-    begin
-      ReloadGenreSelector;
-      Exclude(FStaleSelectors, GenresView);
-    end;
-    genreCode := Link;
-    node := tvGenres.GetFirst;
-    while Assigned(node) do
-    begin
-      genreData := tvGenres.GetNodeData(node);
-      Assert(Assigned(genreData));
-      if genreData^.GenreCode = genreCode then
+      if GenresView in FStaleSelectors then
       begin
-        tvGenres.Selected[node] := True;
-        tvGenres.FocusedNode := node;
-        lblGenreTitle.Caption := genreData^.GenreAlias;
-        FLastGenreCode := genreCode;
-        FLastGenreIsContainer := genreData^.HasSubgenres or (node^.ChildCount > 0);
-        FLastGenreIsTopLevelContainer :=
-          (genreData^.ParentCode = '0') and FLastGenreIsContainer;
-        FRootGenreBooksRequested := False;
-        Break;
+        ReloadGenreSelector;
+        Exclude(FStaleSelectors, GenresView);
       end;
-      node := tvGenres.GetNext(node);
-    end;
+      node := tvGenres.GetFirst;
+      while Assigned(node) and (PGenreData(tvGenres.GetNodeData(node))^.GenreCode <> Link) do
+        node := tvGenres.GetNext(node);
+      if not Assigned(node) then Exit;
 
-    // Concrete genres are loaded immediately. Top-level genres remain
-    // collapsed and empty until the user explicitly asks to show them.
-    FLastGenreBookID := bookKey;
-    Exclude(FLoadedBookViews, GenresView);
-    ActivateView(GenresView);
+      genreData := tvGenres.GetNodeData(node);
+      tvGenres.BeginSynch;
+      try
+        tvGenres.ClearSelection;
+        tvGenres.FullyVisible[node] := True;
+        tvGenres.Selected[node] := True;
+        tvGenres.ScrollIntoView(node, True);
+      finally
+        tvGenres.EndSynch;
+      end;
+      lblGenreTitle.Caption := genreData^.GenreAlias;
+      FLastGenreCode := Link;
+      FLastGenreIsContainer := genreData^.HasSubgenres or (node^.ChildCount > 0);
+      FLastGenreIsTopLevelContainer := (genreData^.ParentCode = '0') and FLastGenreIsContainer;
+      // A link from a book explicitly opens the list, including a root genre.
+      FRootGenreBooksRequested := FLastGenreIsTopLevelContainer;
+
+      if (cbLangSelectG.ItemIndex > 0) and not SameText(cbLangSelectG.Text, BookLanguage) then
+        cbLangSelectG.ItemIndex := 0;
+      FLastGenreBookID := bookKey;
+      Exclude(FLoadedBookViews, GenresView);
+      ActivateView(GenresView);
     finally
       FInvisible := WasInvisible;
     end;
-    pgControlChange(nil);
+    FGenreBookLinkLanguage := BookLanguage;
+    FGenreBookLinkActive := True;
+    try
+      pgControlChange(nil);
+    finally
+      FGenreBookLinkActive := False;
+      FGenreBookLinkLanguage := '';
+    end;
   finally
     Screen.Cursor := savedCursor;
   end;
@@ -6640,6 +6993,8 @@ begin
 
   CreatePublisherSeriesView;
   CreatePublishersView;
+  CreateSelectorNavigation;
+  CreateBookModeBar;
   for var Tree in TArray<TBookTree>.Create(tvBooksA, tvBooksS, tvBooksG, tvBooksF, tvBooksSR, FPublisher.Books, FPublishers.Books) do
   begin
     Tree.TreeOptions.MiscOptions := Tree.TreeOptions.MiscOptions + [toAcceptOLEDrop];
@@ -7077,6 +7432,7 @@ end;
 procedure TfrmMain.FormDestroy(Sender: TObject);
 var I: Integer; Message: TMsg;
 begin
+  FreeAndNil(FCoverGrid);
   StopGenreCounts;
   FreeAndNil(FGenreCountsTimer);
   FreeAndNil(FLiveFolderTimer);
@@ -7375,6 +7731,7 @@ begin
   else begin Tree.Header.SortDirection := sdAscending; Tree.SortKeys := nil; end;
   FSortSettings[Tree.Tag].Column := Primary; FSortSettings[Tree.Tag].Direction := Tree.Header.SortDirection;
   SortVisibleTree(Tree, Primary, Tree.Header.SortDirection);
+  if Assigned(FCoverGrid) then FCoverGrid.RefreshOrder(Tree);
   if FBookListCancelled then
   begin
     Tree.SortKeys := nil;
@@ -7570,6 +7927,7 @@ end;
 
 procedure TfrmMain.tvAuthorsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if HandleSelectorNavigationKey(Key, Shift) then Exit;
   if Key = VK_RETURN then
   begin
     frmMain.ActiveControl := tvBooksA;
@@ -7642,6 +8000,7 @@ end;
 
 procedure TfrmMain.tvSeriesKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if HandleSelectorNavigationKey(Key, Shift) then Exit;
   if Key = VK_RETURN then
   begin
     frmMain.ActiveControl := tvBooksS;
@@ -8057,6 +8416,7 @@ var
   Node: PVirtualNode;
   Data: PBookRecord;
 begin
+  if HandleSelectorNavigationKey(Key, Shift) then Exit;
   if Key = VK_INSERT then
   begin
     Tree := (Sender as TBookTree);
@@ -8079,12 +8439,6 @@ begin
   else if (Key in [VK_RIGHT, VK_LEFT]) and (ssCtrl in Shift) then
   begin
     case ActiveView of
-      AuthorsView:
-        Left := tvAuthors;
-      SeriesView:
-        Left := tvSeries;
-      PublisherSeriesView:
-        Left := FPublisher.SeriesTree;
       GenresView:
         Left := tvGenres;
       FavoritesView:
@@ -8122,7 +8476,8 @@ var
   Tree: TBookTree;
   Selected: PVirtualNode;
 begin
-  if (Button = mbLeft) and (ssShift in Shift) then
+  // Ctrl+Shift extends the current row selection in Virtual Treeview.
+  if (Button = mbLeft) and (ssShift in Shift) and not (ssCtrl in Shift) then
   begin
     Tree := Sender as TBookTree;
     Selected := nil;
@@ -9890,7 +10245,9 @@ begin
     FPendingLangFilters[View] := -1;
     if (PendingLangIndex >= 0) and
        (PendingLangIndex < LangSelector.Items.Count) and
-       (PendingLangIndex <> LangSelector.ItemIndex) then
+       (PendingLangIndex <> LangSelector.ItemIndex) and
+       ((View <> GenresView) or not FGenreBookLinkActive or
+        (PendingLangIndex = 0) or SameText(LangSelector.Items[PendingLangIndex], FGenreBookLinkLanguage)) then
     begin
       LangSelector.ItemIndex := PendingLangIndex;
       cbLangSelectAChange(LangSelector);
@@ -10884,6 +11241,7 @@ begin
     AuthorsView: begin Tree:=tvAuthors; Mode:=bmByAuthor; end;
     SeriesView: begin Tree:=tvSeries; Mode:=bmBySeries; end;
     PublisherSeriesView: begin Tree:=FPublisher.SeriesTree; Mode:=bmByPublisherSeries; end;
+    GenresView: begin Tree:=tvGenres; Mode:=bmByGenre; end;
   else Exit; end;
   Selection:=TList<TBookDeletionSelector>.Create;
   try
@@ -10893,11 +11251,22 @@ begin
       var Data:=Tree.GetNodeData(Node);
       if Assigned(Data) and not Tree.IsEffectivelyFiltered[Node] then
       begin
-        if Mode=bmByAuthor then
-        begin Item.ID:=PAuthorData(Data)^.AuthorID; Item.Name:=PAuthorData(Data)^.GetFullName; end
+        Item:=Default(TBookDeletionSelector);
+        case Mode of
+          bmByAuthor:
+            begin Item.ID:=PAuthorData(Data)^.AuthorID; Item.Name:=PAuthorData(Data)^.GetFullName; end;
+          bmByGenre:
+            begin
+              var Genre:=PGenreData(Data);
+              Item.GenreCode:=Genre^.GenreCode;
+              Item.Name:=Genre^.GenreAlias;
+              Item.IncludeSubgenres:=(Genre^.HasSubgenres or (Node^.ChildCount>0)) and
+                ((Genre^.ParentCode='0') or IncludeNestedGenreBooks);
+            end;
         else
-        begin Item.ID:=PSeriesData(Data)^.SeriesID; Item.Name:=PSeriesData(Data)^.SeriesTitle; end;
-        if (Item.ID>0) and (Item.Name<>'') then Selection.Add(Item);
+          begin Item.ID:=PSeriesData(Data)^.SeriesID; Item.Name:=PSeriesData(Data)^.SeriesTitle; end;
+        end;
+        if ((Item.ID>0) or (Item.GenreCode<>'')) and (Item.Name<>'') then Selection.Add(Item);
       end;
       Node:=Tree.GetNextSelected(Node);
     end;
@@ -11018,17 +11387,39 @@ begin
         else if IsArchiveBookSource(Book) then Inc(Archives);
       Names:=Copy(Selectors[0].Name,1,100);
       if Length(Selectors[0].Name)>100 then Names:=Names+'…';
-      if Length(Selectors)>1 then Names:=Names+Format(' и ещё %d',[Length(Selectors)-1]);
+      var IncludeSubgenres:=False;
+      if Mode=bmByGenre then
+      begin
+        IncludeSubgenres:=Selectors[0].IncludeSubgenres;
+        var Shown:=1;
+        for var I:=1 to High(Selectors) do
+        begin
+          IncludeSubgenres:=IncludeSubgenres or Selectors[I].IncludeSubgenres;
+          if (Shown=I) and (Length(Names)+Length(Selectors[I].Name)+2<=180) then
+          begin
+            Names:=Names+', '+Selectors[I].Name;
+            Inc(Shown);
+          end;
+        end;
+        if Shown<Length(Selectors) then Names:=Names+Format(' и ещё %d',[Length(Selectors)-Shown]);
+      end
+      else if Length(Selectors)>1 then Names:=Names+Format(' и ещё %d',[Length(Selectors)-1]);
       case Mode of
         bmByAuthor: Scope:='Авторы: '+Names;
         bmBySeries: Scope:='Серии: '+Names;
+        bmByGenre: Scope:='Жанры: '+Names;
         else Scope:='Книжные серии: '+Names;
       end;
       Scope:=Scope+sLineBreak;
+      if IncludeSubgenres then Scope:=Scope+'Поджанры также входят в выбор.'+sLineBreak;
       if RemoveRecords then
       begin
-        if Mode=bmByAuthor then Scope:=Scope+'Все их книги в этой коллекции, включая соавторство. '
-        else Scope:=Scope+'Все книги этих серий в этой коллекции. ';
+        case Mode of
+          bmByAuthor: Scope:=Scope+'Все их книги в этой коллекции, включая соавторство. ';
+          bmByGenre: Scope:=Scope+'Все книги, относящиеся к выбранным жанрам в этой коллекции. ';
+        else
+          Scope:=Scope+'Все книги этих серий в этой коллекции. ';
+        end;
         Scope:=Scope+'Фильтры списка не ограничивают выбор.';
       end
       else Scope:=Scope+'Только загруженные книги на всех языках. Записи онлайн-каталога сохраняются.';
@@ -12396,6 +12787,7 @@ var
   Committed, KeepSource: Boolean;
   Dialog: TfrmBookImport;
   SelectedFiles: TArray<string>;
+  FileNameMask: string;
 begin
   if CompressionBlocksCatalogChange then Exit;
   if not Assigned(FCollection) or (FCollection.CollectionID<>CollectionID) then Exit;
@@ -12411,6 +12803,7 @@ begin
     if Dialog.ShowModal<>mrOk then Exit;
     SelectedFiles := Dialog.SelectedFiles;
     KeepSource := Dialog.KeepSource;
+    FileNameMask := Dialog.FileNameMask;
   finally
     Dialog.Free;
   end;
@@ -12419,7 +12812,7 @@ begin
   FFormBusy := True;
   try
     UpdatePositions;
-    unit_Import.ImportSelectedBooks(CollectionID, SelectedFiles, Committed, KeepSource);
+    unit_Import.ImportSelectedBooks(CollectionID, SelectedFiles, Committed, KeepSource, FileNameMask);
   finally
     FFormBusy := False;
   end;
@@ -14398,7 +14791,7 @@ begin
     end;
   end;
   FSelectorDeleteMenu.Visible:=Assigned(FCollection) and (IsLocal or IsOnline) and
-    (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView]);
+    (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,GenresView]);
   FSelectorDeleteSeparator.Visible:=FSelectorDeleteMenu.Visible;
   if FSelectorDeleteMenu.Visible then
   begin
@@ -14409,6 +14802,7 @@ begin
       bmByAuthor: FSelectorDeleteMenu.Caption:='Удалить книги выбранных авторов…';
       bmBySeries: FSelectorDeleteMenu.Caption:='Удалить книги выбранных серий…';
       bmByPublisherSeries: FSelectorDeleteMenu.Caption:='Удалить книги выбранных книжных серий…';
+      bmByGenre: FSelectorDeleteMenu.Caption:='Удалить книги выбранных жанров…';
     end;
   end;
 end;
@@ -14825,6 +15219,7 @@ end;
 procedure TfrmMain.SetBookListTotals(Tree: TBookTree; VisibleCount, TotalCount: Integer);
 var Text, FilterNames: string; TotalLabel: TLabel; Button: TButton; Filters: TBookColumnFilters;
 begin
+  if Assigned(FCoverGrid) then FCoverGrid.RefreshOrder(Tree);
   Filters := TBookColumnFilters.ForTree(Tree);
   UpdateBookFilterIndicators(Tree);
   Tree.Invalidate;
@@ -15190,6 +15585,7 @@ begin
   BookViewResize(nil);
 
   EnsureActiveBookViewLoaded(True);
+  UpdateBookModeBar;
   UpdateBookToolbarForView;
   miGoToAuthor.Visible := ActiveView in [SeriesView, PublisherSeriesView, PublishersView, GenresView, SearchView, FavoritesView];
 

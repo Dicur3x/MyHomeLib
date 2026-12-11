@@ -77,17 +77,19 @@ begin
 end;
 
 procedure TCheckedArchive.LoadInventory(const Cancelled:TFunc<Boolean>; var InventoryChars:Int64);
-var Inventory: TArray<string>;
+var Inventory: TBookDeletionArchiveInventory;
 begin
   if Assigned(MemberIndex) then Exit;
-  Inventory:=ReadBookDeletionInventory(Task.Archive,Task.SourceIdentity,Cancelled);
-  for var Name in Inventory do
+  Inventory:=ReadBookDeletionArchiveInventory(Task.Archive,Task.SourceIdentity,Cancelled);
+  for var I:=0 to High(Inventory.Names) do
   begin
-    Inc(InventoryChars,Length(Name));
+    Inc(InventoryChars,Length(Inventory.Names[I]));
+    if Inventory.UnflaggedUtf8Names<>nil then
+      Inc(InventoryChars,Length(Inventory.UnflaggedUtf8Names[I]));
     if InventoryChars>8*1024*1024 then
       raise EReadError.Create('Слишком много имён в выбранных архивах. Удалите книги меньшими группами.');
   end;
-  MemberIndex:=TBookDeletionMemberIndex.Create(Inventory);
+  MemberIndex:=TBookDeletionMemberIndex.Create(Inventory.Names,Inventory.UnflaggedUtf8Names);
 end;
 
 function SourceKey(const Path: string): string;

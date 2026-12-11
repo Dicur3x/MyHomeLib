@@ -144,6 +144,21 @@ begin
   var Report:=TForm(frmMain.FindComponent('BookDeletionReport'));
   Require(Assigned(Report) and Report.Visible and (Report.FormStyle=fsStayOnTop) and
     IsWindowEnabled(frmMain.Handle),'Deletion result is hidden behind windows or blocks the catalogue');
+  var ReportText:=Report.FindComponent('BookDeletionReportText') as TMemo;
+  var CopyReport:=Report.FindComponent('CopyBookDeletionReport') as TButton;
+  Require(Assigned(CopyReport) and CopyReport.Visible and CopyReport.Enabled,
+    'Deletion report has no copy button');
+  var PreviousClipboard:=Clipboard.AsText;
+  try
+    ShowBookDeletionReport(frmMain,'Удаление остановлено','Архив ZIP: точный путь недоступен.');
+    ReportText.SelStart:=0;
+    ReportText.SelLength:=3;
+    CopyReport.Click;
+    Require(Clipboard.AsText='Удаление остановлено'+sLineBreak+sLineBreak+
+      'Архив ZIP: точный путь недоступен.','Copy did not include the full current report');
+  finally
+    Clipboard.AsText:=PreviousClipboard;
+  end;
   TButton(Report.FindComponent('PinBookDeletionReport')).Click;
   Require(Report.FormStyle=fsNormal,'Deletion result cannot be unpinned');
   Report.Close;

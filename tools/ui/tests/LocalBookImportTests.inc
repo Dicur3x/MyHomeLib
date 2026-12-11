@@ -94,6 +94,10 @@ begin
   var ImportButton := Active.FindComponent('ApplyImport') as TButton;
   if ImportButton.Enabled then
   begin
+    var Status := Active.FindComponent('BookImportStatus') as TLabel;
+    Require(Assigned(Status) and string(Status.Caption).Contains(
+      Format('Просмотрено файлов: %d',[Length(ExpectedSources)])),
+      'The import preview does not show the number of examined files');
     PromptSeen := True;
     ImportButton.Click;
   end;
@@ -433,6 +437,8 @@ var
   Options: TBookImportOptions;
   Scan: TBookImportScan;
   Worker: TImportLocalBookThread;
+  FromName, WithOpf, Unmatched, ParsedAuthor, ParsedTitle, SourceHash: string;
+  Matched, Preserved, Kept, InvalidMask: Boolean;
 begin
   RequireIsolatedRegression;
   Root := TPath.Combine(Settings.AppPath,'unified-import');
@@ -476,6 +482,7 @@ begin
     Scan.WaitFor;
     Require(Scan.ErrorMessage='','Import scan failed: '+Scan.ErrorMessage);
     Require((Scan.Found=5) and (Scan.Duplicates=2),'Preview must skip identical bytes and the previously copied input');
+    Require(Scan.Examined=7,'The examined count must include ignored formats and explicit file visits');
     for var BookFile in Scan.Files do
       if SameFileName(BookFile.Path,Edition) then
         Require(not BookFile.Duplicate,'The preview discarded an equally sized different edition');
@@ -490,6 +497,7 @@ begin
     Scan.WaitFor;
     Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,PackedFile),
       'Compound extension filter included the wrong files');
+    Require(Scan.Examined=7,'The examined count must advance for files excluded by a narrow filter');
   finally
     Scan.Free;
   end;
@@ -502,10 +510,64 @@ begin
     Scan.WaitFor;
     Require((Scan.ErrorMessage='') and (Scan.Found=2) and (Scan.Duplicates=1),
       'Non-recursive exclusions did not respect multiple explicitly selected folders');
+    Require(Scan.Examined=4,'The examined count included files in skipped folders');
   finally
     Scan.Free;
   end;
   Writeln('PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash');
+
+  var ReversePattern := TImportFileNamePattern.Parse('{title} - {author}');
+  Require(ReversePattern.TryMatch('Одна глава - другая - Иван Петров',ParsedAuthor,ParsedTitle) and
+    (ParsedAuthor='Иван Петров') and (ParsedTitle='Одна глава - другая'),
+    'The reverse filename mask did not preserve the separator in the title');
+  InvalidMask := False;
+  try
+    TImportFileNamePattern.Parse('{author} — {author}');
+  except
+    on E: EArgumentException do InvalidMask := True;
+  end;
+  Require(InvalidMask,'An invalid filename mask was accepted');
+
+  FromName := TPath.Combine(Nested,'Иван Петров — Письма — выпуск первый.txt');
+  WithOpf := TPath.Combine(Nested,'Иван Петров — Лишнее название.txt');
+  Unmatched := TPath.Combine(Nested,'Без разделителя.txt');
+  TFile.WriteAllText(FromName,'Filename fixture',TEncoding.UTF8);
+  TFile.WriteAllText(WithOpf,'Companion fixture',TEncoding.UTF8);
+  TFile.WriteAllText(Unmatched,'Unmatched filename fixture',TEncoding.UTF8);
+  TFile.WriteAllText(ChangeFileExt(WithOpf,'.opf'),
+    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'+
+    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'+
+    '<dc:identifier id="id">urn:home-libre:filename-mask</dc:identifier>'+
+    '<dc:title>Название из OPF</dc:title><dc:creator>Лев Толстой</dc:creator><dc:language>ru</dc:language>'+
+    '</metadata></package>',TEncoding.UTF8);
+  SourceHash := THashSHA2.GetHashStringFromFile(FromName);
+  Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[FromName,WithOpf,Unmatched],
+    True,'{author} — {title}');
+  try
+    Worker.Start;
+    Worker.WaitFor;
+    Require(Worker.CommittedChanges,'Filename mask import did not commit');
+  finally
+    Worker.Free;
+  end;
+  Matched := False;
+  Preserved := False;
+  Kept := False;
+  for var Entry in Catalog.CaptureLocalBooks do
+  begin
+    var Book := Entry.Book;
+    if SameFileName(Book.GetBookFileName,FromName) then
+      Matched := (Book.Title='Письма — выпуск первый') and (Book.AuthorCount=1) and
+        (Book.Authors[0].LastName='Петров') and (Book.Authors[0].FirstName='Иван')
+    else if SameFileName(Book.GetBookFileName,WithOpf) then
+      Preserved := (Book.Title='Название из OPF') and (Book.AuthorCount=1) and
+        (Book.Authors[0].LastName='Толстой')
+    else if SameFileName(Book.GetBookFileName,Unmatched) then
+      Kept := Book.Title='Без разделителя';
+  end;
+  Require(Matched and Preserved and Kept and (THashSHA2.GetHashStringFromFile(FromName)=SourceHash),
+    'Filename mask did not fill missing catalogue fields, preserve OPF or leave unmatched files intact');
+  Writeln('PASS filename masks fill missing title and author in the catalogue and preserve OPF and source bytes');
 end;
 
 type

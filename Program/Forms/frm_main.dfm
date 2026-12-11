@@ -548,7 +548,7 @@
           PopupMenu = pmMain
           ShowHint = False
           TabOrder = 1
-          TreeOptions.SelectionOptions = [toDisableDrawSelection, toFullRowSelect, toMultiSelect, toRightClickSelect, toSiblingSelectConstraint]
+          TreeOptions.SelectionOptions = [toDisableDrawSelection, toFullRowSelect, toMultiSelect, toRightClickSelect]
           OnChange = tvBooksTreeChange
           OnDblClick = ReadBookExecute
           OnHeaderClick = tvBooksTreeHeaderClick
@@ -2013,6 +2013,7 @@
           PopupMenu = pmAuthor
           TabOrder = 0
           TreeOptions.PaintOptions = [toPopupMode, toShowButtons, toShowDropmark, toShowRoot, toShowTreeLines, toThemeAware, toUseBlendedImages]
+          TreeOptions.SelectionOptions = [toFullRowSelect, toMultiSelect, toRightClickSelect]
           OnChange = tvGenresChange
           OnKeyDown = tvGenresKeyDown
           Touch.InteractiveGestures = [igPan, igPressAndTap]

@@ -239,9 +239,11 @@ begin
         Report('Чтение списка файлов архива',Group.Archive,Done,Groups.Count);
         // Inventories are loaded one archive at a time, even if selected books
         // came in a mixed order. No whole-library filename cache is retained.
-        var Inventory:=ReadBookDeletionInventory(Group.Archive,Group.Identity,
+        var ArchiveInventory:=ReadBookDeletionArchiveInventory(Group.Archive,Group.Identity,
           function:Boolean begin Result:=Cancelled; end);
-        var MemberIndex:=TBookDeletionMemberIndex.Create(Inventory);
+        var Inventory:=ArchiveInventory.Names;
+        var MemberIndex:=TBookDeletionMemberIndex.Create(Inventory,ArchiveInventory.UnflaggedUtf8Names);
+        ArchiveInventory:=Default(TBookDeletionArchiveInventory);
         try
           for var Row in Group.Rows do
           begin

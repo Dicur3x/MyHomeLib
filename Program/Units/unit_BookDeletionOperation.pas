@@ -384,8 +384,9 @@ var Retained: TDictionary<string,Byte>; Containers: TDictionary<string,Byte>;
       if Source<>LastSource then
       begin
         FreeAndNil(MemberIndex);
-        MemberIndex:=TBookDeletionMemberIndex.Create(ReadBookDeletionInventory(Path,Source,
-          function:Boolean begin Result:=Stopping; end));
+        var Inventory:=ReadBookDeletionArchiveInventory(Path,Source,
+          function:Boolean begin Result:=Stopping; end);
+        MemberIndex:=TBookDeletionMemberIndex.Create(Inventory.Names,Inventory.UnflaggedUtf8Names);
         LastSource:=Source;
       end;
       Members:=MemberIndex.Resolve(Book);

@@ -31,7 +31,7 @@ procedure ImportFB2(const CollectionID: Integer; const ArchiveFormat: TArchiveFo
   out CommittedChanges: Boolean); overload;
 
 procedure ImportSelectedBooks(const CollectionID: Integer; const FileNames: TArray<string>;
-  out CommittedChanges: Boolean; const KeepSource: Boolean = False);
+  out CommittedChanges: Boolean; const KeepSource: Boolean = False; const FileNameMask: string = '');
 procedure ImportFBD(const CollectionID: Integer); overload;
 procedure ImportFBD(const CollectionID: Integer; out CommittedChanges: Boolean); overload;
 
@@ -68,9 +68,9 @@ begin
 end;
 
 procedure ImportSelectedBooks(const CollectionID: Integer; const FileNames: TArray<string>;
-  out CommittedChanges: Boolean; const KeepSource: Boolean);
+  out CommittedChanges: Boolean; const KeepSource: Boolean; const FileNameMask: string);
 begin
-  RunImport(TImportLocalBookThread.Create(CollectionID,FileNames,KeepSource),CommittedChanges);
+  RunImport(TImportLocalBookThread.Create(CollectionID,FileNames,KeepSource,FileNameMask),CommittedChanges);
 end;
 
 procedure ImportFB2(const CollectionID: Integer; const ArchiveFormat: TArchiveFormat);

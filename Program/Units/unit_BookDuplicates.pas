@@ -2055,8 +2055,9 @@ begin
         if SourceID<>LastArchive then
         begin
           FreeAndNil(MemberIndex);
-          MemberIndex:=TBookDeletionMemberIndex.Create(ReadBookDeletionInventory(FileName,SourceID,
-            function:Boolean begin Result:=QueryCanceled; end));
+          var Inventory:=ReadBookDeletionArchiveInventory(FileName,SourceID,
+            function:Boolean begin Result:=QueryCanceled; end);
+          MemberIndex:=TBookDeletionMemberIndex.Create(Inventory.Names,Inventory.UnflaggedUtf8Names);
           LastArchive:=SourceID;
         end;
         MemberIndex.Resolve(Preferred);

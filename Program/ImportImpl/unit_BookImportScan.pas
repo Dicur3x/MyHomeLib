@@ -7,6 +7,15 @@ uses System.Classes, System.SysUtils, System.Generics.Collections, unit_Globals;
 type
   TImportFormatFilter = (iffAll, iffInclude, iffExclude);
 
+  TImportFileNamePattern = record
+  private
+    FSeparator: string;
+    FAuthorFirst: Boolean;
+  public
+    class function Parse(const Text: string): TImportFileNamePattern; static;
+    function TryMatch(const Stem: string; out Author, Title: string): Boolean;
+  end;
+
   TBookImportOptions = record
     Sources, Extensions: TArray<string>;
     Filter: TImportFormatFilter;
@@ -23,6 +32,7 @@ type
   private
     FCollection: TCollectionInfo;
     FOptions: TBookImportOptions;
+    FExamined: Integer;
     FFound: Integer;
     FCompared: Integer;
     FCatalogRows: Integer;
@@ -31,6 +41,7 @@ type
     FFiles: TArray<TBookImportFile>;
     FWarnings: TStringList;
     FError: string;
+    function GetExamined: Integer;
     function GetFound: Integer;
     function GetCompared: Integer;
     function GetCatalogRows: Integer;
@@ -46,6 +57,7 @@ type
   public
     constructor Create(const Collection: TCollectionInfo; const Options: TBookImportOptions);
     destructor Destroy; override;
+    property Examined: Integer read GetExamined;
     property Found: Integer read GetFound;
     property Compared: Integer read GetCompared;
     property CatalogRows: Integer read GetCatalogRows;
@@ -66,6 +78,61 @@ implementation
 uses Winapi.Windows, System.IOUtils, System.Hash, System.SyncObjs, SQLiteWrap,
   unit_CalibreLibrary, unit_LiveFolderScan, unit_ReaderFormats, unit_ReaderOffice,
   unit_ReaderCache, unit_MHLArchiveHelpers, unit_ZipMemberDeletion;
+
+class function TImportFileNamePattern.Parse(const Text: string): TImportFileNamePattern;
+const AuthorField = '{author}'; TitleField = '{title}';
+var Mask, FirstField, LastField: string;
+begin
+  Result := Default(TImportFileNamePattern);
+  Mask := Text.Trim;
+  if Mask = '' then Exit;
+
+  Result.FAuthorFirst := Mask.StartsWith(AuthorField);
+  if Result.FAuthorFirst then
+  begin
+    FirstField := AuthorField;
+    LastField := TitleField;
+  end
+  else
+  begin
+    FirstField := TitleField;
+    LastField := AuthorField;
+  end;
+  if Mask.StartsWith(FirstField) and Mask.EndsWith(LastField) then
+  begin
+    Result.FSeparator := Copy(Mask, Length(FirstField)+1,
+      Length(Mask)-Length(FirstField)-Length(LastField));
+    if (Result.FSeparator.Trim <> '') and not Result.FSeparator.Contains('{') and
+      not Result.FSeparator.Contains('}') then Exit;
+  end;
+  raise EArgumentException.Create('Укажите {author} и {title} через разделитель. Пример: {author} — {title}.');
+end;
+
+function TImportFileNamePattern.TryMatch(const Stem: string; out Author, Title: string): Boolean;
+var Divider: Integer; First, Last: string;
+begin
+  Author := '';
+  Title := '';
+  if FSeparator = '' then Exit(False);
+  if FAuthorFirst then Divider := Pos(FSeparator, Stem)
+  else Divider := Stem.LastIndexOf(FSeparator)+1;
+  if Divider <= 1 then Exit(False);
+
+  First := Copy(Stem, 1, Divider-1).Trim;
+  Last := Copy(Stem, Divider+Length(FSeparator), MaxInt).Trim;
+  if (First = '') or (Last = '') then Exit(False);
+  if FAuthorFirst then
+  begin
+    Author := First;
+    Title := Last;
+  end
+  else
+  begin
+    Author := Last;
+    Title := First;
+  end;
+  Result := True;
+end;
 
 function IsLocalImportFormat(const Extension: string): Boolean;
 begin
@@ -112,6 +179,11 @@ destructor TBookImportScan.Destroy;
 begin
   inherited;
   FWarnings.Free;
+end;
+
+function TBookImportScan.GetExamined: Integer;
+begin
+  Result := TInterlocked.CompareExchange(FExamined,0,0);
 end;
 
 function TBookImportScan.GetFound: Integer;
@@ -167,6 +239,7 @@ begin
   AddFile := procedure(Path: string; Size: Int64; ExplicitFile: Boolean)
   begin
     CheckCanceled;
+    TInterlocked.Increment(FExamined);
     var Extension := ExtractFileExt(Path).ToLowerInvariant;
     if not IsLocalImportFormat(Extension) then
     begin

@@ -64,6 +64,7 @@ type
     FPin:TButton;
     FDisplayedText: string;
     procedure TogglePin(Sender:TObject);
+    procedure CopyReportClick(Sender:TObject);
     procedure CloseClick(Sender:TObject);
     procedure SetReportText(const Text:string);
   protected
@@ -301,13 +302,16 @@ begin
   Position:=poScreenCenter;
   BorderStyle:=bsSizeable; BorderIcons:=[biSystemMenu,biMinimize];
   Font.Name:='Segoe UI'; Font.Size:=9; ClientWidth:=620; ClientHeight:=360;
-  Constraints.MinWidth:=420; Constraints.MinHeight:=260;
+  Constraints.MinWidth:=470; Constraints.MinHeight:=260;
   Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom;
   Footer.Height:=50; Footer.BevelOuter:=bvNone;
   Button:=TButton.Create(Self); Button.Parent:=Footer; Button.Caption:='Закрыть';
   Button.SetBounds(484,10,120,30); Button.Anchors:=[akTop,akRight]; Button.OnClick:=CloseClick;
   FPin:=TButton.Create(Self); FPin.Parent:=Footer; FPin.Name:='PinBookDeletionReport';
-  FPin.SetBounds(12,10,150,30); FPin.Caption:='Открепить'; FPin.OnClick:=TogglePin;
+  FPin.SetBounds(12,10,128,30); FPin.Caption:='Открепить'; FPin.OnClick:=TogglePin;
+  Button:=TButton.Create(Self); Button.Parent:=Footer; Button.Name:='CopyBookDeletionReport';
+  Button.SetBounds(150,10,140,30); Button.Caption:='Копировать отчёт';
+  Button.OnClick:=CopyReportClick;
   FText:=TMemo.Create(Self); FText.Name:='BookDeletionReportText'; FText.Parent:=Self;
   FText.Align:=alClient; FText.ReadOnly:=True; FText.ScrollBars:=ssVertical;
   ApplyMHLControlTheme(Self);
@@ -360,6 +364,16 @@ procedure TBookDeletionReport.TogglePin(Sender:TObject);
 begin
   if FormStyle=fsStayOnTop then begin FormStyle:=fsNormal; FPin.Caption:='Поверх окон'; end
   else begin FormStyle:=fsStayOnTop; FPin.Caption:='Открепить'; end;
+end;
+
+procedure TBookDeletionReport.CopyReportClick(Sender:TObject);
+begin
+  try
+    Clipboard.AsText:=FDisplayedText;
+  except
+    on E: EClipboardException do
+      MHLShowError('Не удалось скопировать отчёт: '+E.Message);
+  end;
 end;
 
 procedure TBookDeletionReport.CloseClick(Sender:TObject);

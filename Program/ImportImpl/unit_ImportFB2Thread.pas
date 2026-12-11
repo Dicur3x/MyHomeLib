@@ -27,7 +27,7 @@ uses
   Classes,
   unit_ImportFB2ThreadBase,
   unit_Globals,
-  unit_MHLArchiveHelpers, unit_FB2PublisherMetadataReader, unit_CalibreLibrary;
+  unit_MHLArchiveHelpers, unit_FB2PublisherMetadataReader, unit_CalibreLibrary, unit_BookImportScan;
 
 type
 
@@ -54,6 +54,7 @@ type
   private
     FSources: TArray<string>;
     FKeepSource: Boolean;
+    FFileNamePattern: TImportFileNamePattern;
     FCalibreRoot: string;
     FCalibreLibrary: TCalibreLibrary;
     procedure AddSelectedBook(const DisplayName, RelativeFolder, Name, Extension, LocalID: string;
@@ -68,7 +69,7 @@ type
     procedure WorkFunction; override;
   public
     constructor Create(const CollectionID: Integer; const Sources: TArray<string>;
-      const KeepSource: Boolean = False);
+      const KeepSource: Boolean = False; const FileNameMask: string = '');
   end;
 
 implementation
@@ -87,8 +88,7 @@ uses
   dm_user,
   unit_Templater,
   unit_ReaderFormats, unit_ReaderOffice, unit_ReaderCache, unit_CollectionPacking,
-  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap,
-  unit_BookImportScan;
+  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap;
 
 resourcestring
   rstrStructureError         = 'Ошибка структуры FB2 «%s»: %s';
@@ -703,11 +703,12 @@ begin
 end;
 
 constructor TImportLocalBookThread.Create(const CollectionID: Integer; const Sources: TArray<string>;
-  const KeepSource: Boolean);
+  const KeepSource: Boolean; const FileNameMask: string);
 begin
   inherited Create(CollectionID,afZip);
   FSources := Copy(Sources);
   FKeepSource := KeepSource;
+  FFileNamePattern := TImportFileNamePattern.Parse(FileNameMask);
 end;
 
 function ImportBookOpf(const Source: string): string;
@@ -848,10 +849,14 @@ procedure TImportLocalBookThread.AddSelectedBook(const DisplayName, RelativeFold
   const Metadata: TFB2CatalogMetadata; const MetadataExtension: string);
 var
   Book: TBookRecord;
+  MatchedName: Boolean;
+  FileAuthor, FileTitle: string;
 begin
   Book.Clear;
   Book.LibID := LocalID;
-  Book.Title := ChangeFileExt(ExtractFileName(DisplayName),'');
+  MatchedName := FFileNamePattern.TryMatch(
+    ChangeFileExt(ExtractFileName(DisplayName.Replace('/', PathDelim)), ''), FileAuthor, FileTitle);
+  if not MatchedName then Book.Title := ChangeFileExt(ExtractFileName(DisplayName),'');
   Book.Folder := RelativeFolder;
   Book.FileName := Name;
   Book.FileExt := Extension;
@@ -867,6 +872,11 @@ begin
     Book.FileExt := Extension;
   end;
   ApplyCompanionMetadata(Metadata,Book);
+  if MatchedName then
+  begin
+    if Book.Title.Trim = '' then Book.Title := FileTitle;
+    if Length(Book.Authors) = 0 then AddEpubAuthor(Book.Authors, FileAuthor, '');
+  end;
 
   if Canceled then Abort;
   if FCollection.InsertBook(Book,False,False,FImportCache)=0 then

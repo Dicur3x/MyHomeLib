@@ -107,6 +107,7 @@ modes.push('component-inventory-ui');
 // Interactive foreground/idle lifecycle check, opt in through its explicit mode.
 if (viewsMode==='component-monthly-lifecycle') modes.push('component-monthly-lifecycle');
 modes.push('explorer-file-drop', 'unified-book-import');
+if (viewsMode === 'cover-grid' || viewsMode === 'fbd-copies') modes.push(viewsMode);
 if (process.env.HOMELIB_FORMAT_COMPONENT_PACKAGES || viewsMode === 'component-receipts') modes.push('component-receipts');
 modes.push('ibk-components');
 modes.push('ibk-download-live');
@@ -137,6 +138,8 @@ const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-up
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "unified-book-import": ["PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash"],
+  "cover-grid": ["PASS cover mode keeps the tree selection and visible group marks across views"],
+  "fbd-copies": ["PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions"],
   "missing-record-selection": ["PASS owner-data missing book preview enables Delete for a native Shift range"],
   "backup-restore": ["PASS snapshot restore creates an isolated catalog"],
   'library-update-apply': [

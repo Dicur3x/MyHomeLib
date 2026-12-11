@@ -9,6 +9,8 @@ type
   TBookDeletionSelector = record
     ID: Integer;
     Name: string;
+    GenreCode: string;
+    IncludeSubgenres: Boolean;
   end;
 
   TBookDeletionSelection = class(TCollectionWorker)
@@ -36,20 +38,27 @@ constructor TBookDeletionSelection.Create(const Info:TCollectionInfo; Mode:TBook
   const Selectors:TArray<TBookDeletionSelector>; RemoveRecords:Boolean);
 begin
   inherited Create(Info.ID);
-  if not (Mode in [bmByAuthor,bmBySeries,bmByPublisherSeries]) or
+  if not (Mode in [bmByAuthor,bmBySeries,bmByPublisherSeries,bmByGenre]) or
     (Length(Selectors)=0) or (Length(Selectors)>1024) then
-    raise EArgumentException.Create('Выберите от 1 до 1024 авторов или серий.');
+    raise EArgumentException.Create('Выберите от 1 до 1024 авторов, серий или жанров.');
   FMode:=Mode; FRemoveRecords:=RemoveRecords; FSelectors:=Copy(Selectors);
   FCatalogueFile:=ExpandFileName(Info.DBFileName);
   FCatalogueKey:=Copy(ArchiveDeletionSourceIdentity(FCatalogueFile),1,25);
   for var Selector in FSelectors do
-    if (Selector.ID<=0) or (Selector.Name='') then
-      raise EArgumentException.Create('Выберите автора или названную серию.');
+    if (Selector.Name='') or ((Mode=bmByGenre) and (Selector.GenreCode='')) or
+      ((Mode<>bmByGenre) and (Selector.ID<=0)) then
+      raise EArgumentException.Create('Выберите автора, названную серию или жанр.');
 end;
 
 procedure TBookDeletionSelection.CheckSelector(DB:TSQLiteDatabase; const Selector:TBookDeletionSelector);
 var Query:TSQLiteQuery; CurrentName,SQL:string;
 begin
+  if FMode=bmByGenre then
+  begin
+    if DB.QuerySingleInt('SELECT count(*) FROM Genres WHERE GenreCode=?',[Selector.GenreCode])<>1 then
+      raise EReadError.Create('Жанр изменился. Повторите выбор.');
+    Exit;
+  end;
   case FMode of
     bmByAuthor: SQL:='SELECT LastName,FirstName,MiddleName FROM Authors WHERE AuthorID=?';
     bmBySeries: SQL:='SELECT SeriesTitle FROM Series WHERE SeriesID=?';
@@ -79,7 +88,7 @@ begin
   var Info:=FSystemData.GetCollectionInfo(FCollectionID);
   if not SameFileName(ExpandFileName(Info.DBFileName),FCatalogueFile) or
     (Copy(ArchiveDeletionSourceIdentity(FCatalogueFile),1,25)<>FCatalogueKey) then
-    raise EReadError.Create('Коллекция была заменена. Повторите выбор авторов или серий.');
+    raise EReadError.Create('Коллекция была заменена. Повторите выбор.');
   // This collection belongs to this read worker, not the visible Main view.
   FCollection.SetHideDeleted(False); FCollection.SetShowLocalOnly(not FRemoveRecords);
   // View iterators write temporary match rows. Observe only committed
@@ -92,8 +101,16 @@ begin
     for var I:=0 to High(FSelectors) do
     begin
       if Canceled then Abort;
-      CheckSelector(Observer,FSelectors[I]); Filter.ValueInt:=FSelectors[I].ID;
-      Iterator:=FCollection.GetBookIterator(FMode,False,@Filter);
+      var Selector:=FSelectors[I];
+      CheckSelector(Observer,Selector);
+      var Mode:=FMode;
+      if Mode=bmByGenre then
+      begin
+        Filter.ValueString:=Selector.GenreCode;
+        if Selector.IncludeSubgenres then Mode:=bmByGenreRecursive;
+      end
+      else Filter.ValueInt:=Selector.ID;
+      Iterator:=FCollection.GetBookIterator(Mode,False,@Filter);
       while Iterator.Next(Book) do
       begin
         if Canceled then Abort;
@@ -101,12 +118,12 @@ begin
           raise EReadError.Create('Получена книга из другой коллекции. Удаление не началось.');
         if Seen.ContainsKey(Book.BookKey.BookID) then Continue;
         if Books.Count>=100000 then
-          raise EReadError.Create('В выборе больше 100000 книг. Выберите меньше авторов или серий.');
+          raise EReadError.Create('В выборе больше 100000 книг. Сократите выбор.');
         Seen.Add(Book.BookKey.BookID,0); Books.Add(Book);
         if Books.Count mod 100=0 then SetComment(Format('Найдено книг: %d',[Books.Count]));
       end;
       Iterator:=nil;
-      SetComment(Format('Найдено книг: %d · проверено авторов или серий: %d из %d',
+      SetComment(Format('Найдено книг: %d · проверено позиций: %d из %d',
         [Books.Count,I+1,Length(FSelectors)]));
     end;
     if Canceled then Abort;

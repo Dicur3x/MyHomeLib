@@ -9,12 +9,13 @@ type
   private
     FNames: TDictionary<string,string>;
     FFoldedNames: TDictionary<string,string>;
+    FUtf8Names: TDictionary<string,string>;
     FLegacyNames: TDictionary<string,string>;
     FInventory: TArray<string>;
     function Exact(const Name: string): string;
     function TryResolveName(const Name: string; out Member: string; out Ambiguous: Boolean): Boolean;
   public
-    constructor Create(const Inventory: TArray<string>);
+    constructor Create(const Inventory: TArray<string>; const UnflaggedUtf8Names: TArray<string> = nil);
     destructor Destroy; override;
     function TryResolveBookName(const Book: TBookRecord; out Member: string): Boolean;
     function Resolve(const Book: TBookRecord): TArray<string>;
@@ -38,7 +39,7 @@ begin
     (Book.GetBookFormat(TPath.Combine(Book.CollectionRoot, Book.Folder)) = bfRaw);
 end;
 
-constructor TBookDeletionMemberIndex.Create(const Inventory:TArray<string>);
+constructor TBookDeletionMemberIndex.Create(const Inventory,UnflaggedUtf8Names:TArray<string>);
 begin
   inherited Create;
   if (Length(Inventory)=0) or (Length(Inventory)>200000) then
@@ -57,12 +58,27 @@ begin
       if not FFoldedNames.TryAdd(Folded,Name) then FFoldedNames[Folded]:='';
     end;
   end;
+  if UnflaggedUtf8Names<>nil then
+  begin
+    if Length(UnflaggedUtf8Names)<>Length(Inventory) then
+      raise EReadError.Create('Неверный список имён ZIP.');
+    FUtf8Names:=TDictionary<string,string>.Create;
+    for var I:=0 to High(UnflaggedUtf8Names) do
+    begin
+      var Alias:=UnflaggedUtf8Names[I];
+      var Path:=Inventory[I];
+      if (Alias='') or (Alias=Path) or Path.EndsWith('/') or Path.EndsWith('\') then Continue;
+      var Key:=Alias.Replace('\','/').ToUpperInvariant;
+      if not FUtf8Names.TryAdd(Key,Path) then FUtf8Names[Key]:='';
+    end;
+  end;
   FInventory:=Inventory;
 end;
 
 destructor TBookDeletionMemberIndex.Destroy;
 begin
   FLegacyNames.Free;
+  FUtf8Names.Free;
   FFoldedNames.Free;
   FNames.Free;
   inherited;
@@ -70,7 +86,7 @@ end;
 
 function TBookDeletionMemberIndex.TryResolveName(const Name: string; out Member: string;
   out Ambiguous: Boolean): Boolean;
-var Key, Extension, Stem, ImportedExtension, MatchKey: string;
+var Key, Extension, Stem, ImportedExtension, MatchKey, Utf8Member, DirectMember: string;
 
   procedure AddAlias(const Alias, Path: string);
   var Folded, Previous: string;
@@ -86,9 +102,17 @@ var Key, Extension, Stem, ImportedExtension, MatchKey: string;
 begin
   Ambiguous:=False;
   Key:=Name.Replace('\','/');
+  MatchKey:=Key.ToUpperInvariant;
+  if Assigned(FUtf8Names) and FUtf8Names.TryGetValue(MatchKey,Utf8Member) then
+  begin
+    Ambiguous:=(Utf8Member='') or (FFoldedNames.TryGetValue(MatchKey,DirectMember) and
+      (DirectMember<>Utf8Member));
+    if Ambiguous then Exit(False);
+    Member:=Utf8Member;
+    Exit(True);
+  end;
   if FNames.TryGetValue(Key,Member) then
     Exit(not (Member.EndsWith('/') or Member.EndsWith('\')));
-  MatchKey:=Key.ToUpperInvariant;
   if FFoldedNames.TryGetValue(MatchKey,Member) then
   begin
     Ambiguous:=Member='';
