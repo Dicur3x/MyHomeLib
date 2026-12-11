@@ -61,7 +61,8 @@ type
       const Size, ArchiveIndex: Integer; Input: TStream; const Metadata: TFB2CatalogMetadata;
       const MetadataExtension: string = '');
   protected
-    function ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
+    function ImportSource(const Source, OpfFile, CalibreRoot: string;
+      SkipUnreadableMembers: Boolean = False): Integer;
     function ReadCompanionMetadata(const Source, OpfFile, CalibreRoot: string;
       out Metadata: TFB2CatalogMetadata): Boolean;
     procedure ApplyCompanionMetadata(const Metadata: TFB2CatalogMetadata; var Book: TBookRecord);
@@ -81,6 +82,7 @@ uses
   System.JSON,
   System.NetEncoding,
   System.RegularExpressions,
+  System.Zip, Xml.xmldom,
   unit_WorkerThread,
   FictionBook_21,
   unit_Helpers,
@@ -88,7 +90,10 @@ uses
   dm_user,
   unit_Templater,
   unit_ReaderFormats, unit_ReaderOffice, unit_ReaderCache, unit_CollectionPacking,
-  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, SQLiteWrap;
+  unit_LibrarySourceID, unit_PackageBookMetadata, unit_ZipMemberDeletion, unit_MHLExternalTools, SQLiteWrap;
+
+type
+  EUnreadableImportBook = class(EReadError);
 
 resourcestring
   rstrStructureError         = 'Ошибка структуры FB2 «%s»: %s';
@@ -123,7 +128,6 @@ procedure TImportFB2Thread.ProcessFileList;
 var
   i: Integer;
   R: TBookRecord;
-  book: IXMLFictionBook;
   FileName: string;
   CreatedFileName: string;
   BookID: Integer;
@@ -149,19 +153,15 @@ begin
       CreatedFileName := '';
 
       try
+        var Source: TFileStream := TFileStream.Create(FFiles[i],fmOpenRead or fmShareDenyWrite);
+        try ReadImportedMetadata(Source,R); finally Source.Free; end;
         if Settings.EnableSort then
         begin
           R.Folder := ExtractFilePath(FFiles[i]);
-          book := LoadFictionBook(FFiles[i]);
-          GetBookInfo(book, R);
           SortFiles(R, FFiles[i], CreatedFileName);
         end
         else
-        begin
           R.Folder := ExtractRelativePath(FCollectionRoot, ExtractFilePath(FFiles[i]));
-          book := LoadFictionBook(FFiles[i]);
-          GetBookInfo(book, R);
-        end;
         BookID := FCollection.InsertBook(R, True, True, FImportCache);
         if BookID <> 0 then
           Inc(Added)
@@ -238,8 +238,9 @@ var
   Details, MetadataFormat: string;
   Signature: Cardinal;
   Status: TFB2MetadataStatus;
+  BookXML: IXMLFictionBook;
 begin
-  MetadataFormat := Book.FileExt;
+  MetadataFormat := Book.FileExt.ToLowerInvariant;
   if MetadataFormat = FB2_EXTENSION then
   begin
     Input.Position := 0;
@@ -249,7 +250,14 @@ begin
     if Signature <> $04034B50 then
     begin
       var DamagedBinaries: Integer;
-      GetBookInfo(LoadFictionBook(Input,DamagedBinaries),Book);
+      try
+        BookXML := LoadFictionBook(Input,DamagedBinaries);
+      except
+        on E: EDOMParseError do raise EUnreadableImportBook.Create(E.Message);
+        on E: EReadError do raise EUnreadableImportBook.Create(E.Message);
+        on E: EEncodingError do raise EUnreadableImportBook.Create(E.Message);
+      end;
+      GetBookInfo(BookXML,Book);
       if DamagedBinaries>0 then
         Teletype(Format('«%s». Повреждённых вложений: %d. При чтении они пропускаются. Исходный файл сохранён.',
           [Book.Title,DamagedBinaries]),tsWarning);
@@ -263,8 +271,8 @@ begin
   Status := ReadPackageMetadata(Input,MetadataFormat,Metadata,Details,True,
     function: Boolean begin Result := Canceled; end);
   if Status=fmsCanceled then Abort;
-  if (Status<>fmsComplete) and (Book.FileExt=FB2_EXTENSION) then
-    raise EReadError.Create('Вместо FB2 внутри найден архив без читаемого описания EPUB. '+Details);
+  if (Status<>fmsComplete) and SameText(Book.FileExt,FB2_EXTENSION) then
+    raise EUnreadableImportBook.Create('Вместо FB2 внутри найден архив без читаемого описания EPUB. '+Details);
   if Status=fmsComplete then
   begin
     if Metadata.Title <> '' then Book.Title := Metadata.Title;
@@ -887,7 +895,8 @@ begin
     raise EInvalidOperation.CreateFmt('Не удалось добавить книгу «%s».',[Book.Title]);
 end;
 
-function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
+function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string;
+  SkipUnreadableMembers: Boolean): Integer;
 const
   MaxMetadataMember = 256*1024*1024;
 var
@@ -896,7 +905,7 @@ var
   Attr: DWORD;
   Archive: TMHLZip;
   Input: TStream;
-  Added: Integer;
+  Added, Skipped: Integer;
   Metadata, MemberMetadata: TFB2CatalogMetadata;
   HasMetadata: Boolean;
 begin
@@ -958,6 +967,7 @@ begin
     FCollection.BeginBulkOperation;
     try
       Added := 0;
+      Skipped := 0;
       SetComment('Добавляем книгу в каталог…');
       // Index members only when the archive can be reopened at its original
       // name. A renamed archive is opened by signature from its single entry.
@@ -993,24 +1003,35 @@ begin
               Member := Archive.FileNames[I];
               MemberExt := LowerCase(ExtractFileExt(Member));
               if not IsLocalImportFormat(MemberExt) or IsMetadataContainer(MemberExt) then Continue;
-              var MemberSize := Archive.FileSizes[I];
-              if MemberSize=0 then
-                raise EReadError.CreateFmt('Файл «%s» пуст или слишком велик для каталога.',[Member]);
-              if Added=0 then ID := LocalID else ID := NewLocalBookID(FKeepSource);
               Input := nil;
               try
-                if (MemberExt=FB2_EXTENSION) or IsMetadataPackage(MemberExt) then
-                begin
-                  if MemberSize>MaxMetadataMember then
-                    raise EReadError.CreateFmt('Файл «%s» слишком велик для чтения описания.',[Member]);
-                  Input := Archive.ExtractToStream(I);
+                try
+                  var MemberSize := Archive.FileSizes[I];
+                  if MemberSize<=0 then
+                    raise EUnreadableImportBook.Create('Файл пуст или слишком велик для каталога.');
+                  if Added=0 then ID := LocalID else ID := NewLocalBookID(FKeepSource);
+                  if (MemberExt=FB2_EXTENSION) or IsMetadataPackage(MemberExt) then
+                  begin
+                    if MemberSize>MaxMetadataMember then
+                      raise EUnreadableImportBook.Create('Файл слишком велик для чтения описания.');
+                    Input := Archive.ExtractToStream(I);
+                  end;
+                  AddSelectedBook(Member,RelativePath,Copy(Member,1,Length(Member)-Length(MemberExt)),
+                    MemberExt,ID,MemberSize,I,Input,MemberMetadata);
+                  Inc(Added);
+                except
+                  on E: EMHLComponentRequired do raise;
+                  on E: Exception do
+                  begin
+                    if Canceled or not SkipUnreadableMembers or
+                      not ((E is EUnreadableImportBook) or (E is EZipException) or (E is EMHLExternalToolError)) then raise;
+                    Inc(Skipped);
+                    Teletype(Format(rstrArchiveBookError,[Member,ExtractFileName(Source),E.Message]),tsWarning);
+                  end;
                 end;
-                AddSelectedBook(Member,RelativePath,Copy(Member,1,Length(Member)-Length(MemberExt)),
-                  MemberExt,ID,MemberSize,I,Input,MemberMetadata);
               finally
                 Input.Free;
               end;
-              Inc(Added);
             end;
           end;
         finally
@@ -1030,7 +1051,11 @@ begin
           Input.Free;
         end;
       end;
-      if Added=0 then raise EReadError.Create('В архиве нет поддерживаемых книг.');
+      if Added=0 then
+      begin
+        if Skipped>0 then raise EReadError.Create('В архиве не удалось прочитать ни одной книги.');
+        raise EReadError.Create('В архиве нет поддерживаемых книг.');
+      end;
       if Canceled then Abort;
       FCollection.EndBulkOperation(True);
     except
@@ -1045,6 +1070,8 @@ begin
     end;
     if not FKeepSource then ForgetCreatedFile(Path,False);
     CollectionCommitted(FCollectionID);
+    if Skipped>0 then
+      Teletype(Format('«%s». Добавлено книг: %d. Пропущено: %d.',[ExtractFileName(Source),Added,Skipped]),tsInfo);
     Result := Added;
   finally
     RollbackFileOperations;
@@ -1076,7 +1103,7 @@ begin
       if Canceled then Break;
       try
         var FullPath := TPath.GetFullPath(Source);
-        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath)));
+        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath),True));
       except
         on E: Exception do
         begin

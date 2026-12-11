@@ -527,151 +527,6 @@ begin
   finally B.Free; end;
 end;
 
-function ReaderHtmlEntityCode(const Name: string): Word;
-type TEntity = record
-  Name: string;
-  Code: Word;
-end;
-const
-  // HTML 4 names, sorted by ordinal name. XML already handles its built-in entities.
-  Entities: array[0..247] of TEntity = (
-    (Name: 'AElig'; Code: 198), (Name: 'Aacute'; Code: 193), (Name: 'Acirc'; Code: 194),
-    (Name: 'Agrave'; Code: 192), (Name: 'Alpha'; Code: 913), (Name: 'Aring'; Code: 197),
-    (Name: 'Atilde'; Code: 195), (Name: 'Auml'; Code: 196), (Name: 'Beta'; Code: 914),
-    (Name: 'Ccedil'; Code: 199), (Name: 'Chi'; Code: 935), (Name: 'Dagger'; Code: 8225),
-    (Name: 'Delta'; Code: 916), (Name: 'ETH'; Code: 208), (Name: 'Eacute'; Code: 201),
-    (Name: 'Ecirc'; Code: 202), (Name: 'Egrave'; Code: 200), (Name: 'Epsilon'; Code: 917),
-    (Name: 'Eta'; Code: 919), (Name: 'Euml'; Code: 203), (Name: 'Gamma'; Code: 915),
-    (Name: 'Iacute'; Code: 205), (Name: 'Icirc'; Code: 206), (Name: 'Igrave'; Code: 204),
-    (Name: 'Iota'; Code: 921), (Name: 'Iuml'; Code: 207), (Name: 'Kappa'; Code: 922),
-    (Name: 'Lambda'; Code: 923), (Name: 'Mu'; Code: 924), (Name: 'Ntilde'; Code: 209),
-    (Name: 'Nu'; Code: 925), (Name: 'OElig'; Code: 338), (Name: 'Oacute'; Code: 211),
-    (Name: 'Ocirc'; Code: 212), (Name: 'Ograve'; Code: 210), (Name: 'Omega'; Code: 937),
-    (Name: 'Omicron'; Code: 927), (Name: 'Oslash'; Code: 216), (Name: 'Otilde'; Code: 213),
-    (Name: 'Ouml'; Code: 214), (Name: 'Phi'; Code: 934), (Name: 'Pi'; Code: 928),
-    (Name: 'Prime'; Code: 8243), (Name: 'Psi'; Code: 936), (Name: 'Rho'; Code: 929),
-    (Name: 'Scaron'; Code: 352), (Name: 'Sigma'; Code: 931), (Name: 'THORN'; Code: 222),
-    (Name: 'Tau'; Code: 932), (Name: 'Theta'; Code: 920), (Name: 'Uacute'; Code: 218),
-    (Name: 'Ucirc'; Code: 219), (Name: 'Ugrave'; Code: 217), (Name: 'Upsilon'; Code: 933),
-    (Name: 'Uuml'; Code: 220), (Name: 'Xi'; Code: 926), (Name: 'Yacute'; Code: 221),
-    (Name: 'Yuml'; Code: 376), (Name: 'Zeta'; Code: 918), (Name: 'aacute'; Code: 225),
-    (Name: 'acirc'; Code: 226), (Name: 'acute'; Code: 180), (Name: 'aelig'; Code: 230),
-    (Name: 'agrave'; Code: 224), (Name: 'alefsym'; Code: 8501), (Name: 'alpha'; Code: 945),
-    (Name: 'and'; Code: 8743), (Name: 'ang'; Code: 8736), (Name: 'aring'; Code: 229),
-    (Name: 'asymp'; Code: 8776), (Name: 'atilde'; Code: 227), (Name: 'auml'; Code: 228),
-    (Name: 'bdquo'; Code: 8222), (Name: 'beta'; Code: 946), (Name: 'brvbar'; Code: 166),
-    (Name: 'bull'; Code: 8226), (Name: 'cap'; Code: 8745), (Name: 'ccedil'; Code: 231),
-    (Name: 'cedil'; Code: 184), (Name: 'cent'; Code: 162), (Name: 'chi'; Code: 967),
-    (Name: 'circ'; Code: 710), (Name: 'clubs'; Code: 9827), (Name: 'cong'; Code: 8773),
-    (Name: 'copy'; Code: 169), (Name: 'crarr'; Code: 8629), (Name: 'cup'; Code: 8746),
-    (Name: 'curren'; Code: 164), (Name: 'dArr'; Code: 8659), (Name: 'dagger'; Code: 8224),
-    (Name: 'darr'; Code: 8595), (Name: 'deg'; Code: 176), (Name: 'delta'; Code: 948),
-    (Name: 'diams'; Code: 9830), (Name: 'divide'; Code: 247), (Name: 'eacute'; Code: 233),
-    (Name: 'ecirc'; Code: 234), (Name: 'egrave'; Code: 232), (Name: 'empty'; Code: 8709),
-    (Name: 'emsp'; Code: 8195), (Name: 'ensp'; Code: 8194), (Name: 'epsilon'; Code: 949),
-    (Name: 'equiv'; Code: 8801), (Name: 'eta'; Code: 951), (Name: 'eth'; Code: 240),
-    (Name: 'euml'; Code: 235), (Name: 'euro'; Code: 8364), (Name: 'exist'; Code: 8707),
-    (Name: 'fnof'; Code: 402), (Name: 'forall'; Code: 8704), (Name: 'frac12'; Code: 189),
-    (Name: 'frac14'; Code: 188), (Name: 'frac34'; Code: 190), (Name: 'frasl'; Code: 8260),
-    (Name: 'gamma'; Code: 947), (Name: 'ge'; Code: 8805), (Name: 'hArr'; Code: 8660),
-    (Name: 'harr'; Code: 8596), (Name: 'hearts'; Code: 9829), (Name: 'hellip'; Code: 8230),
-    (Name: 'iacute'; Code: 237), (Name: 'icirc'; Code: 238), (Name: 'iexcl'; Code: 161),
-    (Name: 'igrave'; Code: 236), (Name: 'image'; Code: 8465), (Name: 'infin'; Code: 8734),
-    (Name: 'int'; Code: 8747), (Name: 'iota'; Code: 953), (Name: 'iquest'; Code: 191),
-    (Name: 'isin'; Code: 8712), (Name: 'iuml'; Code: 239), (Name: 'kappa'; Code: 954),
-    (Name: 'lArr'; Code: 8656), (Name: 'lambda'; Code: 955), (Name: 'lang'; Code: 9001),
-    (Name: 'laquo'; Code: 171), (Name: 'larr'; Code: 8592), (Name: 'lceil'; Code: 8968),
-    (Name: 'ldquo'; Code: 8220), (Name: 'le'; Code: 8804), (Name: 'lfloor'; Code: 8970),
-    (Name: 'lowast'; Code: 8727), (Name: 'loz'; Code: 9674), (Name: 'lrm'; Code: 8206),
-    (Name: 'lsaquo'; Code: 8249), (Name: 'lsquo'; Code: 8216), (Name: 'macr'; Code: 175),
-    (Name: 'mdash'; Code: 8212), (Name: 'micro'; Code: 181), (Name: 'middot'; Code: 183),
-    (Name: 'minus'; Code: 8722), (Name: 'mu'; Code: 956), (Name: 'nabla'; Code: 8711),
-    (Name: 'nbsp'; Code: 160), (Name: 'ndash'; Code: 8211), (Name: 'ne'; Code: 8800),
-    (Name: 'ni'; Code: 8715), (Name: 'not'; Code: 172), (Name: 'notin'; Code: 8713),
-    (Name: 'nsub'; Code: 8836), (Name: 'ntilde'; Code: 241), (Name: 'nu'; Code: 957),
-    (Name: 'oacute'; Code: 243), (Name: 'ocirc'; Code: 244), (Name: 'oelig'; Code: 339),
-    (Name: 'ograve'; Code: 242), (Name: 'oline'; Code: 8254), (Name: 'omega'; Code: 969),
-    (Name: 'omicron'; Code: 959), (Name: 'oplus'; Code: 8853), (Name: 'or'; Code: 8744),
-    (Name: 'ordf'; Code: 170), (Name: 'ordm'; Code: 186), (Name: 'oslash'; Code: 248),
-    (Name: 'otilde'; Code: 245), (Name: 'otimes'; Code: 8855), (Name: 'ouml'; Code: 246),
-    (Name: 'para'; Code: 182), (Name: 'part'; Code: 8706), (Name: 'permil'; Code: 8240),
-    (Name: 'perp'; Code: 8869), (Name: 'phi'; Code: 966), (Name: 'pi'; Code: 960),
-    (Name: 'piv'; Code: 982), (Name: 'plusmn'; Code: 177), (Name: 'pound'; Code: 163),
-    (Name: 'prime'; Code: 8242), (Name: 'prod'; Code: 8719), (Name: 'prop'; Code: 8733),
-    (Name: 'psi'; Code: 968), (Name: 'rArr'; Code: 8658), (Name: 'radic'; Code: 8730),
-    (Name: 'rang'; Code: 9002), (Name: 'raquo'; Code: 187), (Name: 'rarr'; Code: 8594),
-    (Name: 'rceil'; Code: 8969), (Name: 'rdquo'; Code: 8221), (Name: 'real'; Code: 8476),
-    (Name: 'reg'; Code: 174), (Name: 'rfloor'; Code: 8971), (Name: 'rho'; Code: 961),
-    (Name: 'rlm'; Code: 8207), (Name: 'rsaquo'; Code: 8250), (Name: 'rsquo'; Code: 8217),
-    (Name: 'sbquo'; Code: 8218), (Name: 'scaron'; Code: 353), (Name: 'sdot'; Code: 8901),
-    (Name: 'sect'; Code: 167), (Name: 'shy'; Code: 173), (Name: 'sigma'; Code: 963),
-    (Name: 'sigmaf'; Code: 962), (Name: 'sim'; Code: 8764), (Name: 'spades'; Code: 9824),
-    (Name: 'sub'; Code: 8834), (Name: 'sube'; Code: 8838), (Name: 'sum'; Code: 8721),
-    (Name: 'sup'; Code: 8835), (Name: 'sup1'; Code: 185), (Name: 'sup2'; Code: 178),
-    (Name: 'sup3'; Code: 179), (Name: 'supe'; Code: 8839), (Name: 'szlig'; Code: 223),
-    (Name: 'tau'; Code: 964), (Name: 'there4'; Code: 8756), (Name: 'theta'; Code: 952),
-    (Name: 'thetasym'; Code: 977), (Name: 'thinsp'; Code: 8201), (Name: 'thorn'; Code: 254),
-    (Name: 'tilde'; Code: 732), (Name: 'times'; Code: 215), (Name: 'trade'; Code: 8482),
-    (Name: 'uArr'; Code: 8657), (Name: 'uacute'; Code: 250), (Name: 'uarr'; Code: 8593),
-    (Name: 'ucirc'; Code: 251), (Name: 'ugrave'; Code: 249), (Name: 'uml'; Code: 168),
-    (Name: 'upsih'; Code: 978), (Name: 'upsilon'; Code: 965), (Name: 'uuml'; Code: 252),
-    (Name: 'weierp'; Code: 8472), (Name: 'xi'; Code: 958), (Name: 'yacute'; Code: 253),
-    (Name: 'yen'; Code: 165), (Name: 'yuml'; Code: 255), (Name: 'zeta'; Code: 950),
-    (Name: 'zwj'; Code: 8205), (Name: 'zwnj'; Code: 8204)
-  );
-var First, Last, Middle, Order: Integer;
-begin
-  First:=Low(Entities); Last:=High(Entities);
-  while First<=Last do
-  begin
-    Middle:=(First+Last) div 2;
-    Order:=CompareStr(Name,Entities[Middle].Name);
-    if Order=0 then Exit(Entities[Middle].Code);
-    if Order<0 then Last:=Middle-1 else First:=Middle+1;
-  end;
-  Result:=0;
-end;
-
-function NormalizeReaderXML(const Value: string): string;
-var M: TMatch; B: TStringBuilder; Start, Finish: Integer; Quote: Char; Code: Word;
-begin
-  B:=TStringBuilder.Create; Start:=1;
-  try
-    // Literal text, comments and processing instructions are opaque. HTML
-    // entities and external DTD declarations only affect actual XML markup.
-    for M in TRegEx.Matches(Value,
-      '<!\[CDATA\[.*?\]\]>|<!--.*?-->|<\?.*?\?>|<!DOCTYPE|&(?!amp;|lt;|gt;|quot;|apos;)([A-Za-z][A-Za-z0-9]{0,7});',
-      [roSingleLine]) do
-    begin
-      if M.Index<Start then Continue;
-      B.Append(Copy(Value,Start,M.Index-Start));
-      if M.Value='<!DOCTYPE' then
-      begin
-        Finish:=M.Index+9; Quote:=#0;
-        while Finish<=Length(Value) do
-        begin
-          if Quote<>#0 then begin if Value[Finish]=Quote then Quote:=#0; end
-          else if CharInSet(Value[Finish],['"',#39]) then Quote:=Value[Finish]
-          else if Value[Finish]='[' then raise Exception.Create('Документы с внутренними DTD пока открываются внешней читалкой.')
-          else if Value[Finish]='>' then Break;
-          Inc(Finish);
-        end;
-        if Finish>Length(Value) then raise Exception.Create('Некорректное объявление DTD.');
-        Start:=Finish+1;
-      end
-      else
-      begin
-        Code:=0;
-        if M.Groups.Count>1 then Code:=ReaderHtmlEntityCode(M.Groups[1].Value);
-        if Code>0 then B.Append('&#').Append(Integer(Code)).Append(';')
-        else B.Append(M.Value);
-        Start:=M.Index+M.Length;
-      end;
-    end;
-    B.Append(Copy(Value,Start,MaxInt)); Result:=B.ToString;
-  finally B.Free; end;
-end;
-
 function CloseEpubVoidElements(const Value: string; out OtherTags: Boolean): string;
 const Markup = '<!\[CDATA\[.*?\]\]>|<!--.*?-->|<\?.*?\?>|'+
   '<(/?)([\w:-]+)(?=[\s/>])(?:"[^"]*"|''[^'']*''|[^<>"'']++)*>([ \t\r\n]*</\2[ \t\r\n]*>)?';
@@ -1014,7 +869,7 @@ begin
     M:=TRegEx.Match(Copy(S,1,512),'^<\?xml\s+[^?]*?\?>');
     if M.Success then Delete(S,1,M.Length);
   end;
-  S:=NormalizeReaderXML(S);
+  S:=NormalizeBookXML(S);
   Result:=ReaderXMLParser;
   if Assigned(MissingEpubBody) then MissingEpubBody^:=False;
   if Result.loadXML(S) then Exit;
@@ -6674,7 +6529,7 @@ var Document: IXMLDOMDocument3; Root, Node, Manifest, Spine, Item: IXMLDOMNode;
         Start:=1;
         for var Entity in NamedEntities.Matches(Text) do
         begin
-          Code:=ReaderHtmlEntityCode(Entity.Groups[1].Value);
+          Code:=BookHtmlEntityCode(Entity.Groups[1].Value);
           if Code=0 then Continue;
           Expanded.Append(Copy(Text,Start,Entity.Index-Start));
           Expanded.Append('&#').Append(Integer(Code)).Append(';');

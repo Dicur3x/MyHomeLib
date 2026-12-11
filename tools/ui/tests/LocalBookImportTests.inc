@@ -572,6 +572,82 @@ begin
     'Filename mask did not fill missing catalogue fields, preserve OPF or leave unmatched files intact');
   Writeln('PASS filename masks fill missing title and author in the catalogue and preserve OPF and source bytes');
 
+  var MixedArchive := TPath.Combine(Nested,'partly readable.zip');
+  var UnreadableArchive := TPath.Combine(Nested,'unreadable.zip');
+  Archive := TZipFile.Create;
+  try
+    Archive.Open(MixedArchive,zmWrite);
+    var BrokenFB2 := TEncoding.UTF8.GetBytes('<FictionBook><body>'+ #0 +'</body>');
+    Archive.Add(BrokenFB2,'broken.fb2');
+    Archive.Add(TEncoding.UTF8.GetBytes('First readable book'),'first.txt');
+    Archive.Add(TBytes(nil),'empty.txt');
+    Archive.Add(TEncoding.UTF8.GetBytes('Second readable book'),'second.txt');
+    Archive.Close;
+    Archive.Open(UnreadableArchive,zmWrite);
+    Archive.Add(BrokenFB2,'broken.fb2');
+    Archive.Close;
+  finally Archive.Free; end;
+  var OriginalArchiveHash := THashSHA2.GetHashStringFromFile(MixedArchive);
+  var ArchiveReport := TStringList.Create;
+  Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[MixedArchive,UnreadableArchive],True);
+  try
+    TOORun(Worker,False,ArchiveReport);
+    Require(Worker.Success and Worker.CommittedChanges and
+      ArchiveReport.Text.Contains('broken.fb2') and ArchiveReport.Text.Contains('empty.txt') and
+      ArchiveReport.Text.Contains('Добавлено книг: 2. Пропущено: 2.') and
+      ArchiveReport.Text.Contains('В архиве не удалось прочитать ни одной книги.'),
+      'Archive results did not distinguish imported members, skipped members and archives without any readable books');
+  finally
+    Worker.Free;
+    ArchiveReport.Free;
+  end;
+  var MemberCount := 0;
+  for var Entry in Catalog.CaptureLocalBooks do
+  begin
+    var Book := Entry.Book;
+    Require(not SameFileName(Book.GetBookFileName,UnreadableArchive),'An unreadable archive left a catalogue row');
+    if not SameFileName(Book.GetBookFileName,MixedArchive) then Continue;
+    Inc(MemberCount);
+    Require(Book.IsLinkedSource and (((Book.FileName='first') and (Book.InsideNo=1)) or
+      ((Book.FileName='second') and (Book.InsideNo=3))),'An archive member lost its exact source identity');
+  end;
+  Require((MemberCount=2) and (THashSHA2.GetHashStringFromFile(MixedArchive)=OriginalArchiveHash),
+    'A damaged member blocked other books or changed the original archive');
+  Writeln('PASS archive import skips unreadable entries and preserves readable members and source bytes');
+
+  var SevenZipTool := TPath.Combine(Settings.AppPath,'tools\7zip\7z.exe');
+  if FileExists(SevenZipTool) then
+  begin
+    var SevenZipArchive := TPath.Combine(Nested,'partly readable.7z');
+    var InvalidBook := TPath.Combine(Nested,'broken.fb2');
+    var ValidBook := TPath.Combine(Nested,'readable.txt');
+    TFile.WriteAllText(InvalidBook,'<FictionBook><body>'+#0+'</body>',TEncoding.UTF8);
+    TFile.WriteAllText(ValidBook,'Readable text in a mixed 7z archive',TEncoding.UTF8);
+    var Output := TMemoryStream.Create;
+    try RunExternalToolToStream(SevenZipTool,['a','-t7z','-ms=off',SevenZipArchive,InvalidBook,ValidBook],Output);
+    finally Output.Free; end;
+    var OriginalSevenZipHash := THashSHA2.GetHashStringFromFile(SevenZipArchive);
+    Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[SevenZipArchive]);
+    try
+      TOORun(Worker);
+      Require(Worker.Success and Worker.CommittedChanges,'A damaged 7z member blocked the other book');
+    finally Worker.Free; end;
+    var SevenZipBookCount := 0;
+    for var Entry in Catalog.CaptureLocalBooks do
+      if Entry.Book.GetBookFileName.EndsWith('.7z',True) then
+      begin
+        Inc(SevenZipBookCount);
+        var Prepared := PrepareReaderFile(Entry.Book,True);
+        Require(not Entry.Book.IsLinkedSource and SameFileName(Entry.Book.FileName,'readable') and
+          (THashSHA2.GetHashStringFromFile(Prepared)=THashSHA2.GetHashStringFromFile(ValidBook)) and
+          (THashSHA2.GetHashStringFromFile(Entry.Book.GetBookFileName)=OriginalSevenZipHash),
+          'Partial import changed the identity or contents of the readable 7z member');
+      end;
+    Require((SevenZipBookCount=1) and (THashSHA2.GetHashStringFromFile(SevenZipArchive)=OriginalSevenZipHash),
+      'Partial 7z import changed the archive or retained an unreadable member');
+    Writeln('PASS 7z import keeps the readable member and reopens its exact bytes');
+  end;
+
   var RecoveryFixtures := GetEnvironmentVariable('HOMELIB_FB2_ZERO_FIXTURES');
   if RecoveryFixtures<>'' then
   begin

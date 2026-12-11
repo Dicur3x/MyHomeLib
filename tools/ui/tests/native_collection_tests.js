@@ -504,8 +504,9 @@ function stage(folder, executable, mode = '') {
     fs.mkdirSync(path.join(folder,'tools/7zip'),{recursive:true});
     fs.copyFileSync(archiveDll,path.join(folder,'tools/7zip/7z.dll'));
   }
-  if (mode === 'collection-exact-files')
-    fs.copyFileSync(path.join(runtime,'tools/7zip/7z.exe'),path.join(folder,'tools/7zip/7z.exe'));
+  const archiveTool = path.join(runtime,'tools/7zip/7z.exe');
+  if (mode === 'collection-exact-files' || (mode === 'unified-book-import' && fs.existsSync(archiveDll) && fs.existsSync(archiveTool)))
+    fs.copyFileSync(archiveTool,path.join(folder,'tools/7zip/7z.exe'));
   const decoder = path.join(runtime, "tools", "webp", "libwebp.dll");
   if (!['minimum-save','kindle-save','save-module-restart','save-settings-sync','sql-catalogue-download'].includes(mode)) {
     if (!fs.existsSync(decoder) || machine(decoder) !== architecture) throw new Error("WebP decoder is absent or has the wrong architecture.");

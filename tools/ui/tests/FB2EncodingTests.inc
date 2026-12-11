@@ -88,6 +88,19 @@ begin
       'TXT export lost the repaired FB2 text');
     Require(TFile.ReadAllText(ReadFile,TEncoding.UTF8)=RepairSource,'FB2 markup recovery changed its source');
 
+    var NamedEntities := Sample.Replace('windows-1251','UTF-8').Replace(UTF8Title,UTF8Title+'&hellip;').Replace(
+      CyrillicBody,CyrillicBody+'&nbsp;&hellip;');
+    TFile.WriteAllText(ReadFile,NamedEntities,TEncoding.UTF8);
+    Require(LoadFictionBook(ReadFile).Description.Titleinfo.Booktitle.Text=UTF8Title+'…',
+      'Import could not recover the named entity already supported by the reader');
+    Reader.Load(ReadFile);
+    Require(Reader.PlainText.Contains(CyrillicBody+#$00A0+'…'),'Reader changed the supported entity in the book text');
+    Member:=TFileStream.Create(ReadFile,fmOpenRead or fmShareDenyWrite);
+    try ConvertToTxt(Folder+'named-entities.txt',enUTF8,Member); finally Member.Free; end;
+    Require(TFile.ReadAllText(Folder+'named-entities.txt',TEncoding.UTF8).Contains(CyrillicBody+#$00A0+'…') and
+      (TFile.ReadAllText(ReadFile,TEncoding.UTF8)=NamedEntities),'Export changed the recovered text or original source');
+    Writeln('PASS import, reader and TXT export agree on supported named entities in FB2');
+
     var TailSource:=Sample.Replace('windows-1251','UTF-8').Replace(
       '<section><p>','<section><!-- </section> --><section><p>').Replace('</section></body></FictionBook>','')+#13#10;
     TFile.WriteAllText(ReadFile,TailSource,TEncoding.UTF8);
