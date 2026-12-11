@@ -8,6 +8,7 @@ uses System.SysUtils, Winapi.Windows;
 type
   TLiveFolderFile = record
     Path, Identity, Revision, MetadataRevision: string;
+    PendingArchiveMembers: TArray<string>;
     Ready: Boolean;
   end;
 
@@ -20,7 +21,7 @@ type
   TLiveFolderChange = record
     Source: TLiveFolderFile;
     PreviousPath: string; // Empty for a new file. No action removes a file or a record.
-    AlreadyTracked, MetadataChanged: Boolean;
+    AlreadyTracked, MetadataChanged, ArchiveChanged: Boolean;
   end;
 
 function ScanLiveFolder(const Root: string; const SupportsFile: TFunc<string,Boolean>;
@@ -284,12 +285,15 @@ begin
       Change.Source := Item;
       Change.PreviousPath := '';
       Change.MetadataChanged := Item.MetadataRevision<>'';
+      Change.ArchiveChanged := False;
       Change.AlreadyTracked := Registered.TryGetValue(Key,Old);
       if Change.AlreadyTracked then
       begin
         if (Item.Identity=Old.Identity) and (Item.Revision=Old.Revision) and
           (Item.MetadataRevision=Old.MetadataRevision) then Continue;
         Change.MetadataChanged := Change.MetadataChanged and (Item.MetadataRevision<>Old.MetadataRevision);
+        Change.Source.PendingArchiveMembers := Old.PendingArchiveMembers;
+        Change.ArchiveChanged := (Item.Identity<>Old.Identity) or (Item.Revision<>Old.Revision);
       end
       else if (Item.Identity<>'') and KnownIDs.TryGetValue(Item.Identity,Known) then
       begin
@@ -297,6 +301,9 @@ begin
           (NowMatch.Count<>1) or Present.ContainsKey(PathKey(Known.Path)) or
           not SameText(ExtractFileExt(Known.Path),ExtractFileExt(Item.Path)) then Continue;
         Change.PreviousPath := Known.Path;
+        Old := Registered[PathKey(Known.Path)];
+        Change.Source.PendingArchiveMembers := Old.PendingArchiveMembers;
+        Change.ArchiveChanged := Item.Revision<>Old.Revision;
       end;
       Changes.Add(Change);
     end;

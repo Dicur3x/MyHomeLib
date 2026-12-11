@@ -46,7 +46,7 @@ type
     FStorePath: string;
     FWatch: TLiveFolderWatch;
     FPrevious, FCurrent: TLiveFolderSnapshot;
-    FChangedFiles: Integer;
+    FChangedFiles, FSkippedArchiveBooks: Integer;
     FErrorMessage: string;
     FRetryDelay: UInt64;
     function RefreshCalibreCard(const Source, OpfFile: string; Key: TBookKey): Boolean;
@@ -57,6 +57,7 @@ type
       const Previous, Current: TLiveFolderSnapshot);
     destructor Destroy; override;
     property ChangedFiles: Integer read FChangedFiles;
+    property SkippedArchiveBooks: Integer read FSkippedArchiveBooks;
     property ErrorMessage: string read FErrorMessage;
     property RetryDelay: UInt64 read FRetryDelay;
   end;
@@ -97,7 +98,7 @@ function LiveFolderMatches(const Watch: TLiveFolderWatch; const Collection: TCol
 implementation
 
 uses
-  Winapi.Windows, System.IOUtils, unit_CollectionPacking, unit_Consts, unit_MHLArchiveHelpers,
+  Winapi.Windows, System.IOUtils, System.JSON, unit_CollectionPacking, unit_Consts, unit_MHLArchiveHelpers,
   unit_ZipMemberDeletion, unit_CalibreLibrary, unit_FB2PublisherMetadataReader;
 
 const
@@ -130,9 +131,12 @@ begin
     'RootIdentity TEXT NOT NULL DEFAULT '''')');
   FDB.ExecSQL('CREATE TABLE IF NOT EXISTS WatchedFiles (WatchID INTEGER NOT NULL REFERENCES Watches(ID) '+
     'ON DELETE CASCADE, PathKey TEXT NOT NULL, Path TEXT NOT NULL, Identity TEXT NOT NULL,'+
-    'Revision TEXT NOT NULL, MetadataRevision TEXT NOT NULL DEFAULT '''', PRIMARY KEY(WatchID,PathKey))');
+    'Revision TEXT NOT NULL, MetadataRevision TEXT NOT NULL DEFAULT '''', '+
+    'PendingArchiveMembers TEXT NOT NULL DEFAULT '''', PRIMARY KEY(WatchID,PathKey))');
   if FDB.QuerySingleInt('SELECT COUNT(*) FROM pragma_table_info(''WatchedFiles'') WHERE name=''MetadataRevision''')=0 then
     FDB.ExecSQL('ALTER TABLE WatchedFiles ADD COLUMN MetadataRevision TEXT NOT NULL DEFAULT ''''');
+  if FDB.QuerySingleInt('SELECT COUNT(*) FROM pragma_table_info(''WatchedFiles'') WHERE name=''PendingArchiveMembers''')=0 then
+    FDB.ExecSQL('ALTER TABLE WatchedFiles ADD COLUMN PendingArchiveMembers TEXT NOT NULL DEFAULT ''''');
   FDB.ExecSQL('CREATE TABLE IF NOT EXISTS RetryFiles (WatchID INTEGER NOT NULL REFERENCES Watches(ID) '+
     'ON DELETE CASCADE, PathKey TEXT NOT NULL, Identity TEXT NOT NULL, Revision TEXT NOT NULL,'+
     'RetryAfter INTEGER NOT NULL, PRIMARY KEY(WatchID,PathKey))');
@@ -203,10 +207,26 @@ end;
 
 function TLiveFolderStore.Tracked(ID: Integer): TArray<TLiveFolderFile>;
 var Query: TSQLiteQuery; Items: TList<TLiveFolderFile>; Item: TLiveFolderFile;
+
+  function ReadMembers(const Text: string): TArray<string>;
+  begin
+    Result := nil;
+    if Text='' then Exit;
+    var Value := TJSONObject.ParseJSONValue(Text);
+    try
+      if Value is TJSONArray then
+      begin
+        var Members := TJSONArray(Value);
+        SetLength(Result,Members.Count);
+        for var I:=0 to Members.Count-1 do Result[I] := Members.Items[I].Value;
+      end;
+    finally Value.Free; end;
+  end;
+
 begin
   Items := TList<TLiveFolderFile>.Create;
   try
-    Query := FDB.NewQuery('SELECT Path,Identity,Revision,MetadataRevision FROM WatchedFiles WHERE WatchID=?', [ID]);
+    Query := FDB.NewQuery('SELECT Path,Identity,Revision,MetadataRevision,PendingArchiveMembers FROM WatchedFiles WHERE WatchID=?', [ID]);
     try
       Query.Open;
       while not Query.Eof do
@@ -215,6 +235,7 @@ begin
         Item.Identity := Query.FieldAsString(1);
         Item.Revision := Query.FieldAsString(2);
         Item.MetadataRevision := Query.FieldAsString(3);
+        Item.PendingArchiveMembers := ReadMembers(Query.FieldAsString(4));
         Item.Ready := True;
         Items.Add(Item);
         Query.Next;
@@ -247,11 +268,21 @@ begin
 end;
 
 procedure TLiveFolderStore.SaveFile(ID: Integer; const Source: TLiveFolderFile; const PreviousPath: string);
+var Pending: string; Members: TJSONArray;
 begin
+  Pending := '';
+  if Length(Source.PendingArchiveMembers)>0 then
+  begin
+    Members := TJSONArray.Create;
+    try
+      for var Member in Source.PendingArchiveMembers do Members.Add(Member);
+      Pending := Members.ToJSON;
+    finally Members.Free; end;
+  end;
   FDB.Start('', 'IMMEDIATE');
   try
-    FDB.ExecSQL('INSERT OR REPLACE INTO WatchedFiles(WatchID,PathKey,Path,Identity,Revision,MetadataRevision) VALUES(?,?,?,?,?,?)',
-      [ID, PathKey(Source.Path), Source.Path, Source.Identity, Source.Revision,Source.MetadataRevision]);
+    FDB.ExecSQL('INSERT OR REPLACE INTO WatchedFiles(WatchID,PathKey,Path,Identity,Revision,MetadataRevision,PendingArchiveMembers) '+
+      'VALUES(?,?,?,?,?,?,?)',[ID,PathKey(Source.Path),Source.Path,Source.Identity,Source.Revision,Source.MetadataRevision,Pending]);
     if PreviousPath<>'' then
       FDB.ExecSQL('DELETE FROM WatchedFiles WHERE WatchID=? AND PathKey=?', [ID,PathKey(PreviousPath)]);
     FDB.ExecSQL('DELETE FROM RetryFiles WHERE WatchID=? AND PathKey=?', [ID,PathKey(Source.Path)]);
@@ -260,6 +291,26 @@ begin
     if FDB.InTransaction then FDB.Rollback;
     raise;
   end;
+end;
+
+function RegisteredArchiveMembers(DB: TSQLiteDatabase; const Collection: TCollectionInfo;
+  const Path: string): TArray<string>;
+var Query: TSQLiteQuery; Members: TList<string>;
+begin
+  Members := TList<string>.Create;
+  try
+    Query := DB.NewQuery('SELECT FileName,Ext FROM Books WHERE Folder=? OR Folder=?',
+      [Path,ExtractRelativePath(IncludeTrailingPathDelimiter(Collection.GetRootPath),Path)]);
+    try
+      Query.Open;
+      while not Query.Eof do
+      begin
+        Members.Add(Query.FieldAsString(0)+Query.FieldAsString(1).ToLowerInvariant);
+        Query.Next;
+      end;
+    finally Query.Free; end;
+    Result := Members.ToArray;
+  finally Members.Free; end;
 end;
 
 constructor TLiveFolderCheck.Create(const Root: string);
@@ -392,6 +443,8 @@ var
   SourceHandle: THandle;
   Attempts: Integer;
   OpfFile, CalibreRoot: string;
+  Source: TLiveFolderFile;
+  SkippedMembers: TArray<string>;
 begin
   Info := FSystemData.GetCollectionInfo(FWatch.CollectionID);
   if not LiveFolderMatches(FWatch,Info) or not isLocalCollection(Info.CollectionType) or
@@ -420,6 +473,7 @@ begin
       Inc(Attempts);
       try
         try
+          Source := Change.Source;
           OpfFile := '';
           CalibreRoot := '';
           if Change.Source.MetadataRevision<>'' then
@@ -433,7 +487,7 @@ begin
           begin
             if Change.PreviousPath='' then
             begin
-              if ImportSource(Change.Source.Path,OpfFile,CalibreRoot)>0 then Inc(FChangedFiles);
+              if ImportSource(Source.Path,OpfFile,CalibreRoot,nil,nil,Source.PendingArchiveMembers)>0 then Inc(FChangedFiles);
             end
             else if FindBookAtPath(Catalog,Info,Change.PreviousPath,True,Original) then
             begin
@@ -451,7 +505,14 @@ begin
           begin
             if RefreshCalibreCard(Change.Source.Path,OpfFile,Existing.BookKey) then Inc(FChangedFiles);
           end;
-          Store.SaveFile(FWatch.ID,Change.Source,Change.PreviousPath);
+          if Change.ArchiveChanged and (Length(Source.PendingArchiveMembers)>0) then
+          begin
+            if ImportSource(Source.Path,OpfFile,CalibreRoot,Source.PendingArchiveMembers,
+              RegisteredArchiveMembers(Catalog,Info,Source.Path),SkippedMembers)>0 then Inc(FChangedFiles);
+            Source.PendingArchiveMembers := SkippedMembers;
+          end;
+          Inc(FSkippedArchiveBooks,Length(Source.PendingArchiveMembers));
+          Store.SaveFile(FWatch.ID,Source,Change.PreviousPath);
         except
           on E: Exception do
           begin
@@ -582,8 +643,10 @@ begin
       end
       else if FApply.ErrorMessage<>'' then
         State.Status := 'Повторим импорт: ' + FApply.ErrorMessage
-      else if FApply.ChangedFiles>0 then
+      else if (FApply.ChangedFiles>0) or (FApply.SkippedArchiveBooks>0) then
         State.Status := Format('Добавлено или обновлено файлов: %d',[FApply.ChangedFiles]);
+      if FApply.SkippedArchiveBooks>0 then
+        State.Status := State.Status + Format(' · Пропущено книг в архивах: %d',[FApply.SkippedArchiveBooks]);
       if FApply.RetryDelay>0 then
       begin
         State.RetryAt := NowTick+FApply.RetryDelay;

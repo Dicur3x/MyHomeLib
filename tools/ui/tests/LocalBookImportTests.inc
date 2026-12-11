@@ -729,6 +729,98 @@ begin FCOM:=TOOInitialize(Self,Profile); end;
 procedure TCalibreLiveFolderProbe.Uninitialize;
 begin try inherited; finally if FCOM then CoUninitialize; end; end;
 
+procedure TestLiveArchiveRecovery(const SystemData: ISystemData; const Profile, Root, EpubPath, Fb2: string);
+var StorePath, WatchRoot, Source, InvalidLoose, GoodLoose, OriginalHash: string;
+  Watch: TLiveFolderWatch; Catalog: IBookCollection; OriginalBookID, CID: Integer;
+
+  procedure WriteArchive(Repaired: Boolean);
+  var Archive: TZipFile; Book: string;
+  begin
+    Archive := TZipFile.Create;
+    try
+      Archive.Open(Source,zmWrite);
+      if Repaired then Archive.Add(TEncoding.UTF8.GetBytes('Book in its previous place'),'second.txt');
+      if Repaired then Book := Fb2 else Book := '<FictionBook><body>'+#0+'</body>';
+      Archive.Add(TEncoding.UTF8.GetBytes(Book),'inner/book.fb2');
+      Archive.Add(EpubPath,'good.epub');
+      if not Repaired then Archive.Add(TEncoding.UTF8.GetBytes('Book in its previous place'),'second.txt');
+      if not Repaired then Archive.Add(TBytes(nil),'empty.djvu');
+    finally Archive.Free; end;
+  end;
+
+  procedure ApplyScan(ExpectedFiles, ExpectedPending, ExpectedReported: Integer);
+  var Snapshot: TLiveFolderSnapshot; Worker: TCalibreLiveFolderProbe;
+    Store: TLiveFolderStore; Found: Boolean;
+  begin
+    Snapshot := ScanLiveFolder(WatchRoot,
+      function(Path: string): Boolean
+      begin Result := IsLocalImportFormat(ExtractFileExt(Path)); end);
+    Require(Snapshot.Complete,'The live import test did not scan its source directory');
+    Worker := TCalibreLiveFolderProbe.Create(StorePath,Watch,Snapshot,Snapshot);
+    try
+      Worker.Profile := Profile;
+      TOORun(Worker);
+      Require((Worker.ChangedFiles=ExpectedFiles) and (Worker.SkippedArchiveBooks=ExpectedReported),
+        Format('Unexpected live import result: added=%d skipped=%d error=%s',
+          [Worker.ChangedFiles,Worker.SkippedArchiveBooks,Worker.ErrorMessage]));
+    finally Worker.Free; end;
+    Store := TLiveFolderStore.Create(StorePath);
+    try
+      Found := False;
+      for var Item in Store.Tracked(Watch.ID) do
+        if SameFileName(Item.Path,Source) then
+        begin
+          Require(Length(Item.PendingArchiveMembers)=ExpectedPending,'Live import lost its pending archive members on reload');
+          Found := True;
+        end;
+      Require(Found,'The live archive revision was not recorded');
+    finally Store.Free; end;
+  end;
+
+begin
+  StorePath := Root+'live-recovery.sqlite';
+  WatchRoot := Root+'live-recovery\';
+  ForceDirectories(WatchRoot);
+  CID := SystemData.CreateCollection('Live archive recovery',WatchRoot,Root+'live-recovery.hlc2',
+    CT_EXTERNAL_LOCAL_FB,Settings.SystemFileName[sfGenresFB2]);
+  var Store := TLiveFolderStore.Create(StorePath);
+  try
+    Store.Add(SystemData.GetCollectionInfo(CID),WatchRoot);
+    Watch := Store.Watches[0];
+  finally Store.Free; end;
+  Source := WatchRoot+'mixed.zip';
+  InvalidLoose := WatchRoot+'broken.fb2';
+  GoodLoose := WatchRoot+'good.html';
+  TFile.WriteAllText(InvalidLoose,'<FictionBook><body>'+#0+'</body>',TEncoding.UTF8);
+  TFile.WriteAllText(GoodLoose,'<html><body>Readable HTML</body></html>',TEncoding.UTF8);
+  WriteArchive(False);
+  OriginalHash := THashSHA2.GetHashStringFromFile(Source);
+  ApplyScan(2,2,2);
+  Require(OriginalHash=THashSHA2.GetHashStringFromFile(Source),'Live import changed the original ZIP');
+  Catalog := SystemData.GetCollection(CID,True);
+  Require(Length(Catalog.CaptureLocalBooks)=3,'Unreadable loose and archived books blocked healthy formats or were added');
+  OriginalBookID := 0;
+  for var Entry in Catalog.CaptureLocalBooks do
+    if Entry.Book.Title='Мой EPUB' then OriginalBookID := Entry.Book.BookKey.BookID;
+  Require(OriginalBookID>0,'Live import did not preserve the EPUB metadata');
+  ApplyScan(0,2,0);
+
+  TFile.Delete(InvalidLoose);
+  WriteArchive(True);
+  OriginalHash := THashSHA2.GetHashStringFromFile(Source);
+  ApplyScan(1,0,0);
+  Require(OriginalHash=THashSHA2.GetHashStringFromFile(Source),'Retry changed the repaired ZIP');
+  Require(Length(Catalog.CaptureLocalBooks)=4,'Retry did not add just the repaired archive member');
+  for var Entry in Catalog.CaptureLocalBooks do
+    if Entry.Book.Title='Мой EPUB' then
+    begin
+      Require(Entry.Book.BookKey.BookID=OriginalBookID,'Reordering replaced the existing EPUB record');
+      Require(THashSHA2.GetHashStringFromFile(PrepareReaderFile(Entry.Book,True))=THashSHA2.GetHashStringFromFile(EpubPath),
+        'The existing EPUB no longer opens its original member after reordering');
+    end;
+  Writeln('PASS live folders import healthy EPUB, TXT and HTML, remember failed archive entries and retry only them after a change');
+end;
+
 procedure TestLocalBookImport;
 const
   FB2 = '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -996,6 +1088,8 @@ begin
       '<spine><itemref idref="text"/></spine></package>'),'book.opf');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Текст EPUB.</p></body></html>'),'book.xhtml');
   finally SourceZip.Free; end;
+
+  TestLiveArchiveRecovery(SystemData,Profile,Root,EPUB,FB2);
 
   PDF:=Files+'Мой PDF.pdf'; TFile.WriteAllText(PDF,'%PDF-1.4'+#10+'%%EOF',TEncoding.ASCII);
   ZipName:=Files+'archived books.zip';

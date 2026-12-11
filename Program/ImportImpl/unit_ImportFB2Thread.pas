@@ -61,8 +61,10 @@ type
       const Size, ArchiveIndex: Integer; Input: TStream; const Metadata: TFB2CatalogMetadata;
       const MetadataExtension: string = '');
   protected
+    function ImportSource(const Source, OpfFile, CalibreRoot: string): Integer; overload;
     function ImportSource(const Source, OpfFile, CalibreRoot: string;
-      SkipUnreadableMembers: Boolean = False): Integer;
+      const PendingMembers, RegisteredMembers: TArray<string>;
+      out SkippedMembers: TArray<string>): Integer; overload;
     function ReadCompanionMetadata(const Source, OpfFile, CalibreRoot: string;
       out Metadata: TFB2CatalogMetadata): Boolean;
     procedure ApplyCompanionMetadata(const Metadata: TFB2CatalogMetadata; var Book: TBookRecord);
@@ -82,7 +84,7 @@ uses
   System.JSON,
   System.NetEncoding,
   System.RegularExpressions,
-  System.Zip, Xml.xmldom,
+  System.Zip, System.Generics.Collections, Xml.xmldom,
   unit_WorkerThread,
   FictionBook_21,
   unit_Helpers,
@@ -895,8 +897,15 @@ begin
     raise EInvalidOperation.CreateFmt('Не удалось добавить книгу «%s».',[Book.Title]);
 end;
 
+function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string): Integer;
+var SkippedMembers: TArray<string>;
+begin
+  Result := ImportSource(Source,OpfFile,CalibreRoot,nil,nil,SkippedMembers);
+end;
+
 function TImportLocalBookThread.ImportSource(const Source, OpfFile, CalibreRoot: string;
-  SkipUnreadableMembers: Boolean): Integer;
+  const PendingMembers, RegisteredMembers: TArray<string>;
+  out SkippedMembers: TArray<string>): Integer;
 const
   MaxMetadataMember = 256*1024*1024;
 var
@@ -905,10 +914,14 @@ var
   Attr: DWORD;
   Archive: TMHLZip;
   Input: TStream;
-  Added, Skipped: Integer;
+  Added: Integer;
+  Pending, Registered: TDictionary<string,Byte>;
+  Skipped: TList<string>;
   Metadata, MemberMetadata: TFB2CatalogMetadata;
-  HasMetadata: Boolean;
+  HasMetadata, Retrying: Boolean;
 begin
+  SkippedMembers := nil;
+  Retrying := Length(PendingMembers)>0;
   SourcePath := Source;
   if Length(SourcePath)>=MAX_PATH then SourcePath := DeletionNativePath(SourcePath);
   if not FileExists(SourcePath) then raise EInOutError.Create('Выбранный файл недоступен.');
@@ -925,6 +938,7 @@ begin
   end;
   if not IsLocalImportFormat(Extension) then
     raise ENotSupportedException.Create('Этот файл не распознан как книга или документ.');
+  if Retrying and not IsMetadataContainer(Extension) then Exit(0);
   HasMetadata := ReadCompanionMetadata(Source,OpfFile,CalibreRoot,Metadata);
 
   LocalID := NewLocalBookID(FKeepSource);
@@ -954,7 +968,17 @@ begin
       raise EInOutError.Create('Не удалось создать отдельную копию файла.');
   end;
 
+  Pending := nil;
+  Registered := nil;
+  Skipped := nil;
   try
+    if Retrying then
+    begin
+      Pending := TDictionary<string,Byte>.Create;
+      Registered := TDictionary<string,Byte>.Create;
+      for var Entry in PendingMembers do Pending.TryAdd(Entry,0);
+      for var Entry in RegisteredMembers do Registered.TryAdd(Entry,0);
+    end;
     if not FKeepSource then
     begin
       Attr := GetFileAttributes(PChar(Path));
@@ -967,7 +991,6 @@ begin
     FCollection.BeginBulkOperation;
     try
       Added := 0;
-      Skipped := 0;
       SetComment('Добавляем книгу в каталог…');
       // Index members only when the archive can be reopened at its original
       // name. A renamed archive is opened by signature from its single entry.
@@ -975,7 +998,7 @@ begin
       begin
         Archive := TMHLZip.Create(Path,True,False,function: Boolean begin Result:=Canceled; end);
         try
-          if Archive.IsImageOnlyComic then
+          if not Retrying and Archive.IsImageOnlyComic then
           begin
             var ArchiveSize := TFile.GetSize(Path);
             if ArchiveSize>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
@@ -1003,6 +1026,8 @@ begin
               Member := Archive.FileNames[I];
               MemberExt := LowerCase(ExtractFileExt(Member));
               if not IsLocalImportFormat(MemberExt) or IsMetadataContainer(MemberExt) then Continue;
+              var MemberName := Copy(Member,1,Length(Member)-Length(MemberExt));
+              if Retrying and (not Pending.ContainsKey(Member) or Registered.ContainsKey(MemberName+MemberExt)) then Continue;
               Input := nil;
               try
                 try
@@ -1016,16 +1041,17 @@ begin
                       raise EUnreadableImportBook.Create('Файл слишком велик для чтения описания.');
                     Input := Archive.ExtractToStream(I);
                   end;
-                  AddSelectedBook(Member,RelativePath,Copy(Member,1,Length(Member)-Length(MemberExt)),
+                  AddSelectedBook(Member,RelativePath,MemberName,
                     MemberExt,ID,MemberSize,I,Input,MemberMetadata);
                   Inc(Added);
                 except
                   on E: EMHLComponentRequired do raise;
                   on E: Exception do
                   begin
-                    if Canceled or not SkipUnreadableMembers or
+                    if Canceled or
                       not ((E is EUnreadableImportBook) or (E is EZipException) or (E is EMHLExternalToolError)) then raise;
-                    Inc(Skipped);
+                    if not Assigned(Skipped) then Skipped := TList<string>.Create;
+                    Skipped.Add(Member);
                     Teletype(Format(rstrArchiveBookError,[Member,ExtractFileName(Source),E.Message]),tsWarning);
                   end;
                 end;
@@ -1038,7 +1064,7 @@ begin
           Archive.Free;
         end;
       end
-      else
+      else if not Retrying then
       begin
         Input := TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite);
         try
@@ -1051,9 +1077,9 @@ begin
           Input.Free;
         end;
       end;
-      if Added=0 then
+      if (Added=0) and not Retrying then
       begin
-        if Skipped>0 then raise EReadError.Create('В архиве не удалось прочитать ни одной книги.');
+        if Assigned(Skipped) then raise EReadError.Create('В архиве не удалось прочитать ни одной книги.');
         raise EReadError.Create('В архиве нет поддерживаемых книг.');
       end;
       if Canceled then Abort;
@@ -1069,11 +1095,17 @@ begin
       raise;
     end;
     if not FKeepSource then ForgetCreatedFile(Path,False);
-    CollectionCommitted(FCollectionID);
-    if Skipped>0 then
-      Teletype(Format('«%s». Добавлено книг: %d. Пропущено: %d.',[ExtractFileName(Source),Added,Skipped]),tsInfo);
+    if Added>0 then CollectionCommitted(FCollectionID);
+    if Assigned(Skipped) then
+    begin
+      SkippedMembers := Skipped.ToArray;
+      Teletype(Format('«%s». Добавлено книг: %d. Пропущено: %d.',[ExtractFileName(Source),Added,Skipped.Count]),tsInfo);
+    end;
     Result := Added;
   finally
+    Skipped.Free;
+    Registered.Free;
+    Pending.Free;
     RollbackFileOperations;
   end;
 end;
@@ -1103,7 +1135,7 @@ begin
       if Canceled then Break;
       try
         var FullPath := TPath.GetFullPath(Source);
-        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath),True));
+        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath)));
       except
         on E: Exception do
         begin
