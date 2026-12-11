@@ -113,16 +113,19 @@ class CatalogDumpTests(TestCase):
             status = 200
 
         class Opener:
-            def __init__(self, days):
+            def __init__(self, days, *, with_length=True):
                 self.dumps = dict(fixture('flibusta'))
                 self.days = iter(days)
+                self.with_length = with_length
 
             def open(self, request, *, timeout):
                 self_test.assertTrue(request.full_url.startswith('https://flibusta.is/sql/lib.'))
                 table = request.full_url.removeprefix('https://flibusta.is/sql/lib.').removesuffix('.sql.gz')
                 payload = gzip.compress(self.dumps[table])
                 response = Response(payload)
-                response.headers = {'Last-Modified': next(self.days), 'Content-Length': str(len(payload))}
+                response.headers = {'Last-Modified': next(self.days)}
+                if self.with_length:
+                    response.headers['Content-Length'] = str(len(payload))
                 return response
 
         self_test = self
@@ -130,8 +133,17 @@ class CatalogDumpTests(TestCase):
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             output = folder / 'online.inpx'
-            with patch('build_index.build_opener', return_value=Opener([snapshot_day] * 7)):
-                download_index('flibusta', output, lambda _: None)
+            for with_length in (True, False):
+                updates = []
+                with patch('build_index.build_opener',
+                           return_value=Opener([snapshot_day] * 7, with_length=with_length)):
+                    download_index('flibusta', output, updates.append)
+                self.assertEqual(updates[:2], [
+                    'Подключаемся: lib.libavtorname.sql.gz',
+                    'Соединение установлено: lib.libavtorname.sql.gz',
+                ])
+                self.assertTrue(updates[2].startswith('Загрузка lib.libavtorname.sql.gz: '))
+                self.assertEqual(' из ' in updates[2], with_length)
             self.assertEqual(read_entries(output)[1], '20261019')
             before = output.read_bytes()
             with patch('build_index.build_opener', return_value=Opener([

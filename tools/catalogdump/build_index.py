@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+from time import monotonic
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
@@ -244,7 +245,7 @@ def download_index(source, output, report):
         versions = set()
         for _, table, _, _ in SOURCE_SCHEMAS[source]:
             filename = f'{prefix}{table}.sql.gz'
-            report(f'Загрузка {filename}')
+            report(f'Подключаемся: {filename}')
             request = Request(f'{base}sql/{filename}', headers={'User-Agent': 'HomeLibre'})
             try:
                 with opener.open(request, timeout=30) as response:
@@ -257,17 +258,30 @@ def download_index(source, output, report):
                     versions.add(day)
                     if len(versions) > 1:
                         raise DumpError('Файлы относятся к разным снимкам. Повторите попытку позже.')
-                    expected = response.headers.get('Content-Length')
-                    if expected and int(expected) > MAX_DOWNLOAD:
+                    length_header = response.headers.get('Content-Length')
+                    expected_bytes = int(length_header) if length_header else None
+                    if expected_bytes is not None and expected_bytes > MAX_DOWNLOAD:
                         raise DumpError('Размер дампа превышает 256 МБ.')
                     with (root / filename).open('wb') as target:
                         size = 0
+                        report(f'Соединение установлено: {filename}')
+                        next_report = monotonic()
                         while block := response.read(256 * 1024):
                             size += len(block)
                             if size > MAX_DOWNLOAD:
                                 raise DumpError('Размер дампа превышает 256 МБ.')
                             target.write(block)
-                        if expected and size != int(expected):
+                            now = monotonic()
+                            if now >= next_report:
+                                unit, divisor = ('КиБ', 1024)
+                                if max(size, expected_bytes or 0) >= 1024**2:
+                                    unit, divisor = ('МиБ', 1024**2)
+                                received = f'{size / divisor:.1f}'
+                                if expected_bytes is not None:
+                                    received += f' из {expected_bytes / divisor:.1f}'
+                                report(f'Загрузка {filename}: {received} {unit}')
+                                next_report = now + 1
+                        if expected_bytes is not None and size != expected_bytes:
                             raise DumpError('Сервер передал неполный файл.')
             except (OSError, ValueError) as error:
                 raise DumpError(f'{filename}: {error}') from error
