@@ -2060,9 +2060,12 @@ begin
       if FCollection.GetHideDeleted then Visibility := Visibility + ' AND b.IsDeleted = 0';
       if FCollection.GetShowLocalOnly then Visibility := Visibility + ' AND b.IsLocal = 1';
       // Look up one visible book per genre and keep ancestors as navigation.
+      // After ANALYZE on single-genre imports SQLite can scan every book
+      // for each absent genre. Hint that matches across all genres are rare
+      // without requiring a particular index name from older catalogues.
       VisibleGenresSQL := 'WITH RECURSIVE visible(GenreCode) AS (' +
         'SELECT g.GenreCode FROM Genres g WHERE EXISTS (SELECT 1 FROM Genre_List gl' +
-        BookJoin + ' WHERE gl.GenreCode = g.GenreCode' + Visibility + ') ' +
+        BookJoin + ' WHERE unlikely(gl.GenreCode = g.GenreCode)' + Visibility + ') ' +
         'UNION SELECT g.ParentCode FROM Genres g JOIN visible v ON v.GenreCode = g.GenreCode ' +
         'WHERE g.ParentCode <> ''0'') ';
       SQLRows := VisibleGenresSQL + 'SELECT v.GenreCode, EXISTS (SELECT 1 FROM Genres child ' +

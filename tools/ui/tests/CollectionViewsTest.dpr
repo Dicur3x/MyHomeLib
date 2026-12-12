@@ -7691,6 +7691,8 @@ begin
   end;
 end;
 
+{$I CataloguePerformanceTests.inc}
+
 procedure BenchmarkLargeINPX;
 var ID, A, B, S, I, Count, BookNodes, MetadataRows: Integer; Started: UInt64;
   Importer: TImportInpxThread; Collection: IBookCollection; Iterator: IBookIterator;
@@ -7737,21 +7739,48 @@ begin
   Settings.ActiveCollection := ID; Settings.ActivePage := PAGE_SEARCH;
   Settings.ShowInfoPanel := False; Settings.ShowBookCover := False; Settings.ShowBookAnnotation := False;
   Settings.CheckUpdate := False;
+  TfrmMain.DeferInitialCollection := True;
+  StartSQLiteProfile;
   Started := GetTickCount64;
   Application.CreateForm(TdmImages, dmImages); dmImages.ApplyThemeIcons;
   Application.CreateForm(TfrmMain, frmMain);
+  frmMain.Show; frmMain.Update;
+  Writeln('NATIVE main_visible_ms=', GetTickCount64 - Started); Flush(Output);
+  frmMain.StartInitialCollectionLoad;
+  while frmMain.StartupLoading and (GetTickCount64 - Started < 180000) do
+  begin Application.ProcessMessages; CheckSynchronize(0); Sleep(1); end;
+  Require(not frmMain.StartupLoading, 'INPX catalogue startup did not complete');
+  SaveSQLiteProfile(Settings.AppPath+'actual-startup-profile.tsv');
+  StopSQLiteProfile;
   Writeln('NATIVE main_bootstrap_ms=', GetTickCount64 - Started); Flush(Output);
+  ShowPage(PAGE_SEARCH);
   Languages := TComboBox.Create(nil);
   try
     Languages.Parent := frmMain; Languages.Visible := False; Languages.Items.Add('-'); Languages.ItemIndex := 0;
     Settings.TreeModes[PAGE_SEARCH] := tmTree;
     for I := 0 to 2 do
     begin
-      Started := GetTickCount64;
-      Iterator := Query(I);
-      frmMain.FillBooksTree(frmMain.tvBooksSR, Languages, Iterator, True, True, nil);
-      Iterator := nil;
-      Writeln('NATIVE tree_query=', I, ' build_ms=', GetTickCount64 - Started); Flush(Output);
+      var Probe := TFirstPaintProbe.Create;
+      Probe.Tree := frmMain.tvBooksSR;
+      // In grouped mode the first visible row may be an author or a series.
+      Probe.Selector := True;
+      Probe.Previous := Probe.Tree.WindowProc;
+      Probe.Tree.WindowProc := Probe.Watch;
+      try
+        Started := GetTickCount64;
+        Probe.Started := Started;
+        Iterator := Query(I);
+        frmMain.FillBooksTree(frmMain.tvBooksSR, Languages, Iterator, True, True, nil);
+        Iterator := nil;
+        Writeln('NATIVE tree_query=', I, ' build_ms=', GetTickCount64 - Started,
+          ' first_paint_ms=', Probe.Elapsed, ' first_nodes=', Probe.Rows); Flush(Output);
+        if (I=2) and (frmMain.tvBooksSR.TotalCount>10000) then
+          Require((Probe.Rows>0) and (Probe.Rows<frmMain.tvBooksSR.TotalCount),
+            'Large INPX search must paint a partial result before the full tree');
+      finally
+        Probe.Tree.WindowProc := Probe.Previous;
+        Probe.Free;
+      end;
       Require(not frmMain.BookListCancelled, 'Native large query was cancelled');
       BookNodes := 0; Node := frmMain.tvBooksSR.GetFirst;
       while Assigned(Node) do begin Data := frmMain.tvBooksSR.GetNodeData(Node);
@@ -7959,7 +7988,6 @@ end;
 {$I FirstBookListTests.inc}
 {$I DisplayLabelBenchmark.inc}
 {$I BookOutputResetBenchmark.inc}
-{$I CataloguePerformanceTests.inc}
 {$I PersonalAuthorTests.inc}
 {$I Feedback531Tests.inc}
 {$I Feedback532Tests.inc}

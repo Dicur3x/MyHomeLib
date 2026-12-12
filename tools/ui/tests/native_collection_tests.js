@@ -1369,10 +1369,11 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
       const collect=(dir)=>{for(const item of fs.readdirSync(dir,{withFileTypes:true})){const file=path.join(dir,item.name);if(item.isDirectory()&&!['tools','Icons','save-module-fixture'].includes(item.name))collect(file);else if(item.isFile()&&/^(save-module-.*\.txt|request\.json|journal\.json|result\.txt|.*pending-save.*)$/.test(item.name)&&fs.statSync(file).size<65536)debug.files[path.relative(folder,file)]=fs.readFileSync(file,'utf8');}};
       collect(folder);fs.writeFileSync(path.join(__dirname,'Out','pre535-'+(architecture===0x8664?'Win64':'Win32')+'-save-module-debug.json'),JSON.stringify(debug,null,2));
     }
-    if(mode==='catalogue-performance') {
+    if(mode==='catalogue-performance' || (mode==='large-inpx' &&
+      process.argv.some(arg => arg.startsWith('--performance-report-dir=')))) {
       const reportArg=process.argv.find(arg=>arg.startsWith('--performance-report-dir='));
       const reportDir=reportArg ? fs.realpathSync(reportArg.slice('--performance-report-dir='.length)) : path.join(__dirname,'Out');
-      const reportPrefix=(process.argv.includes('--catalogue-ui')?'pre534-ui-':'pre534-')+(architecture===0x8664?'Win64':'Win32')+'-';
+      const reportPrefix=(mode==='large-inpx'?'inpx-':process.argv.includes('--catalogue-ui')?'pre534-ui-':'pre534-')+(architecture===0x8664?'Win64':'Win32')+'-';
       for(const name of ['actual-startup-profile.tsv','actual-book-list-profile.tsv']) {
         const file=path.join(folder,name);
         if(fs.existsSync(file)) fs.copyFileSync(file,path.join(reportDir,reportPrefix+name),
