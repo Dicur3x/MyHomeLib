@@ -783,9 +783,7 @@ type
     FStartupStep: Integer;
     FStartupTimer: TTimer;
     FStartupCatalog: TStartupCatalogLoader;
-    FStartupBooks: TStartupBooksLoader;
     FStartupData: TStartupCatalogData;
-    FStartupBookRows: TStartupBookRows;
     FStartupMenuEnabled: TArray<Boolean>;
     FStartupMainButtons, FStartupEditButtons: TArray<Boolean>;
     procedure StartupPaint(var Message: TWMPaint); message WM_PAINT;
@@ -836,7 +834,9 @@ type
     FSearchPreviewBook: TBookKey;
     FBookReviews: array[0..PAGE_PUBLISHERS] of TBookReviewPreview;
     FBookListCancel: TButton;
-    FBookListLoading, FBookListCancelled: Boolean;
+    FBookListLoading, FBookListCancelled, FBookListClose, FBookListInput: Boolean;
+    FStreamingTree: TBookTree;
+    FListAcceptInput: Boolean;
     FBookListLastPump, FCacheMenuUpdated: UInt64;
     FStaleSelectors: set of TView;
     FGenreCountsWorker: TGenreCountsLoader;
@@ -1391,7 +1391,7 @@ type
     procedure CancelBookList(Sender: TObject);
     function PollBookListCancel: Boolean;
     procedure FillBooksTreeCore(const Tree: TBookTree; const LangSelector: TComboBox;
-      const BookIterator: IBookIterator; ShowAuth, ShowSer: Boolean; SelectedID: PBookKey);
+      const BookIterator: TBookListLoader; ShowAuth, ShowSer: Boolean; SelectedID: PBookKey);
     procedure SetStatusProgress(const Value: Integer);
     function GetShowStatusProgress: Boolean;
     function GetStatusProgress: Integer;
@@ -2801,9 +2801,6 @@ begin
     end
     else FillSeriesTree(FPublisher.SeriesTree,
       FCollection.GetPublisherSeriesIterator(Trim(FPublisher.Search.Text)), FLastPublisherSeriesID);
-    if FPublisher.SeriesTree.Header.SortColumn >= 0 then
-      FPublisher.SeriesTree.SortTree(FPublisher.SeriesTree.Header.SortColumn,
-        FPublisher.SeriesTree.Header.SortDirection);
     FPublisherListLoaded := True;
     Exclude(FLoadedBookViews, PublisherSeriesView);
   finally
@@ -7205,7 +7202,6 @@ procedure TfrmMain.FinishInitialLoading(Failed: Boolean);
   end;
 begin
   FStartupLoading := False;
-  FreeAndNil(FStartupBookRows);
   if Assigned(FStartupTimer) then FStartupTimer.Enabled := False;
   pgControl.Enabled := True; tlbrMain.Enabled := True; tlbrEdit.Enabled := True;
   RestoreButtons(tlbrMain, FStartupMainButtons);
@@ -7246,10 +7242,8 @@ end;
 
 function TfrmMain.StartupWorkersRunning: Boolean;
 begin
-  Result := (Assigned(FStartupCatalog) and
-    (WaitForSingleObject(FStartupCatalog.Handle, 0) = WAIT_TIMEOUT)) or
-    (Assigned(FStartupBooks) and
-    (WaitForSingleObject(FStartupBooks.Handle, 0) = WAIT_TIMEOUT));
+  Result := Assigned(FStartupCatalog) and
+    (WaitForSingleObject(FStartupCatalog.Handle, 0) = WAIT_TIMEOUT);
 end;
 
 procedure TfrmMain.StopInitialLoading;
@@ -7257,9 +7251,6 @@ begin
   FreeAndNil(FStartupTimer);
   if Assigned(FStartupCatalog) then
   begin FStartupCatalog.Terminate; FreeAndNil(FStartupCatalog); end;
-  if Assigned(FStartupBooks) then
-  begin FStartupBooks.Terminate; FreeAndNil(FStartupBooks); end;
-  FreeAndNil(FStartupBookRows);
   FreeAndNil(FStartupData);
 end;
 
@@ -7300,21 +7291,7 @@ begin
         try InitCollection; finally FreeAndNil(FStartupData); end;
         LoadDownloadsList;
         FStartupStep := 2;
-        if not Assigned(FStartupBooks) then FinishInitialLoading;
-      end
-      else if Assigned(FStartupBooks) then
-      begin
-        if not FStartupBooks.Finished then Exit;
-        FStartupBooks.WaitFor;
-        Failure := FStartupBooks.Error;
-        FreeAndNil(FStartupBookRows);
-        FStartupBookRows := FStartupBooks.TakeRows;
-        FreeAndNil(FStartupBooks);
-        if Failure <> '' then raise Exception.Create(Failure);
-        Exclude(FLoadedBookViews, ActiveView);
-        EnsureActiveBookViewLoaded;
-        if not Assigned(FStartupBooks) then
-        begin FinishInitialLoading; StatusMessage := 'Готово'; end;
+        FinishInitialLoading;
       end;
     except
       on E: Exception do
@@ -7354,6 +7331,13 @@ end;
 
 procedure TfrmMain.FormCloseQuery(Sender: TObject; var CanClose: Boolean);
 begin
+  if FBookListLoading and (FStreamingTree <> nil) then
+  begin
+    FBookListClose := True;
+    CanClose := False;
+    CancelBookList(nil);
+    Exit;
+  end;
   if Assigned(FLiveFolders) and FLiveFolders.Mutating then
   begin
     FCloseAfterLiveFolders := True;
@@ -7411,7 +7395,6 @@ begin
     FStartupCloseRequested := True;
     CanClose := False;
     if Assigned(FStartupCatalog) then FStartupCatalog.Terminate;
-    if Assigned(FStartupBooks) then FStartupBooks.Terminate;
     StatusMessage := 'Отмена загрузки коллекции…';
   end;
 end;
@@ -10249,7 +10232,7 @@ begin
       end;
   end;
 
-  if FBookListCancelled or Assigned(FStartupBooks) then Exit;
+  if FBookListCancelled then Exit;
   Include(FLoadedBookViews, View);
 
   // A root genre has not built a language list until the explicit Show action.
@@ -10260,7 +10243,16 @@ begin
   begin
     PendingLangIndex := FPendingLangFilters[View];
     FPendingLangFilters[View] := -1;
-    if (PendingLangIndex >= 0) and
+    // When the saved language disappeared, only this exceptional case
+    // needs a second pass. Show all languages instead of an empty list.
+    if (PendingLangIndex > 0) and (PendingLangIndex >= LangSelector.Items.Count) and
+      (LangSelector.Items.Count > 0) and not FViewLanguageSelected[View] and
+      not ((View = GenresView) and FGenreBookLinkActive) then
+    begin
+      LangSelector.ItemIndex := 0;
+      cbLangSelectAChange(LangSelector);
+    end
+    else if (PendingLangIndex >= 0) and
        (PendingLangIndex < LangSelector.Items.Count) and
        (PendingLangIndex <> LangSelector.ItemIndex) and
        ((View <> GenresView) or not FGenreBookLinkActive or
@@ -10271,7 +10263,7 @@ begin
     end;
   end;
 
-  RestoreBookSelection;
+  if not FBookListInput then RestoreBookSelection;
   if View = AuthorsView then FPendingAuthorBookID := 0;
   if View = SeriesView then FPendingSeriesBookID := 0;
   if View = PublisherSeriesView then FPendingPublisherBookID := 0;
@@ -10450,6 +10442,19 @@ end;
 function TfrmMain.PollBookListCancel: Boolean;
 var Message: TMsg; Now: UInt64;
 
+  function IsNavigation(Window: HWND): Boolean;
+    function IsTarget(Control: TWinControl): Boolean;
+    begin
+      Result := Assigned(Control) and Control.HandleAllocated and (Window = Control.Handle);
+    end;
+  begin
+    Result := IsTarget(pgControl) or IsTarget(tvAuthors) or IsTarget(tvSeries) or
+      IsTarget(tvGenres) or IsTarget(tvGroups) or IsTarget(btnApplyFilter) or
+      (Assigned(FPublisher) and IsTarget(FPublisher.SeriesTree)) or
+      (Assigned(FPublishers) and Assigned(FPublishers.PublisherList) and
+        IsTarget(FPublishers.PublisherList.List));
+  end;
+
   function IsLocateInput(Window: HWND): Boolean;
   begin
     Result := (edLocateAuthor.HandleAllocated and (Window = edLocateAuthor.Handle)) or
@@ -10467,11 +10472,24 @@ begin
     FBookListLastPump:=Now;
     // Check the complete queue so Windows sees the UI as responsive, even
     // while actions and timers are intentionally left pending.
-    PeekMessage(Message,0,0,0,PM_NOREMOVE);
-    // Repaint every owned window and accept normal mouse input on Cancel.
-    // Timers, actions and queued callbacks remain deferred while SQLite runs.
-    while PeekMessage(Message,0,WM_PAINT,WM_PAINT,PM_REMOVE) do DispatchMessage(Message);
-    while PeekMessage(Message,0,WM_MOUSEFIRST,WM_MOUSELAST,PM_REMOVE) do
+    PeekMessage(Message, 0, 0, 0, PM_NOREMOVE);
+    if PeekMessage(Message, Handle, WM_CLOSE, WM_CLOSE, PM_NOREMOVE) and
+      ((Message.message = WM_QUIT) or (FStreamingTree <> nil)) then
+    begin FBookListCancelled := True; Exit(True); end;
+    // WM_QUIT bypasses message range filters. Leave it for the main loop.
+    while PeekMessage(Message,0,WM_PAINT,WM_PAINT,PM_NOREMOVE) do
+    begin
+      if Message.message = WM_QUIT then Exit(True);
+      if PeekMessage(Message,0,WM_PAINT,WM_PAINT,PM_REMOVE) then DispatchMessage(Message);
+    end;
+    while PeekMessage(Message,0,WM_MOUSEFIRST,WM_MOUSELAST,PM_NOREMOVE) do
+    begin
+      // Leave navigation queued. First unwind the active iterator and its
+      // caller, then let VCL start the new request on a clean stack.
+      if (FStreamingTree <> nil) and (Message.message = WM_LBUTTONDOWN) and
+        IsNavigation(Message.hwnd) then
+      begin FBookListCancelled := True; Exit(True); end;
+      if not PeekMessage(Message,0,WM_MOUSEFIRST,WM_MOUSELAST,PM_REMOVE) then Break;
       if Message.hwnd=FBookListCancel.Handle then
       begin
         // VCL can defer the button's command notification. Recognize the
@@ -10480,11 +10498,29 @@ begin
           Point(SmallInt(LOWORD(Message.lParam)),SmallInt(HIWORD(Message.lParam)))) then
           FBookListCancelled:=True;
         DispatchMessage(Message);
+      end
+      else if FListAcceptInput and (FStreamingTree <> nil) and
+        ((Message.hwnd = FStreamingTree.Handle) or
+         (Assigned(FCoverGrid) and (FCoverGrid.Tree = FStreamingTree) and (Message.hwnd = FCoverGrid.Handle))) and
+        ((Message.message = WM_MOUSEWHEEL) or (Message.message = WM_LBUTTONDOWN) or
+         (Message.message = WM_LBUTTONUP)) then
+      begin
+        FBookListInput := True;
+        DispatchMessage(Message);
       end;
+    end;
     while PeekMessage(Message,0,WM_COMMAND,WM_COMMAND,PM_REMOVE) do
       if HWND(Message.lParam)=FBookListCancel.Handle then DispatchMessage(Message);
     while PeekMessage(Message,0,WM_KEYFIRST,WM_KEYLAST,PM_REMOVE) do
       if (Message.message=WM_KEYDOWN) and (Message.wParam=VK_ESCAPE) then FBookListCancelled:=True
+      else if FListAcceptInput and (FStreamingTree <> nil) and
+        (Message.hwnd = FStreamingTree.Handle) and (Message.message = WM_KEYDOWN) and
+        (Message.wParam in [VK_UP,VK_DOWN,VK_PRIOR,VK_NEXT,VK_HOME,VK_END]) and
+        (GetKeyState(VK_CONTROL) >= 0) then
+      begin
+        FBookListInput := True;
+        DispatchMessage(Message);
+      end
       else if IsLocateInput(Message.hwnd) and
         ((Message.message = WM_KEYDOWN) or (Message.message = WM_KEYUP) or (Message.message = WM_CHAR)) then
       begin
@@ -10509,20 +10545,14 @@ end;
 
 procedure TfrmMain.FillBooksTree(const Tree: TBookTree; const LangSelector: TComboBox;
   const Factory: TFunc<IBookIterator>; ShowAuth, ShowSer: Boolean; SelectedID: PBookKey);
-var Iterator: IBookIterator; SavedCursor: TCursor;
+var Iterator: TBookListLoader; SavedCursor: TCursor;
 begin
-  if FStartupLoading and not Assigned(FStartupBookRows) then
-  begin
-    if not Assigned(FStartupBooks) then
-    begin
-      FStartupBooks := TStartupBooksLoader.Create(Factory);
-      FStartupBooks.Start;
-    end;
-    Exit;
-  end;
   if FBookListLoading then Exit;
   FBookListLoading := True;
   FBookListCancelled := False;
+  FBookListInput := False;
+  FStreamingTree := Tree;
+  Iterator := nil;
   Inc(FBookInfoUpdateCount);
   SavedCursor := Screen.Cursor;
   Screen.Cursor := crDefault;
@@ -10534,30 +10564,36 @@ begin
   FBookListCancel.BringToFront;
   FStatusProgressBar.BringToFront;
   FBookListCancel.Update;
-  SQLiteCancelCallback := PollBookListCancel;
+  FStatusProgressBar.Style := pbstMarquee;
   try
     try
-      if Assigned(FStartupBookRows) then
-        Iterator := FStartupBookRows.NewIterator
-      else Iterator := Factory();
+      // The factory owns the query until the worker has joined. No new
+      // catalogue command is dispatched while those cursors are active.
+      Iterator := TBookListLoader.Create(Factory);
+      Iterator.Start;
       FillBooksTreeCore(Tree, LangSelector, Iterator, ShowAuth, ShowSer, SelectedID);
     except
       on E: Exception do
       begin
-        if not FBookListCancelled then raise;
-        SQLiteCancelCallback := nil;
         Tree.Clear;
         SetBookListTotals(Tree, 0, 0);
         Exclude(FLoadedBookViews, TView(Tree.Tag));
+        if not FBookListCancelled then raise;
       end;
     end;
   finally
-    // Cleanup queries must remain possible after SQLITE_INTERRUPT.
-    SQLiteCancelCallback := nil;
+    Iterator.Free;
+    FStreamingTree := nil;
+    FListAcceptInput := False;
     FController.CancelCheck:=nil;
-    Iterator := nil;
     FBookListCancel.Visible := False;
+    FStatusProgressBar.Style := pbstNormal;
     ShowStatusProgress := False;
+    if FBookListClose then
+    begin
+      FBookListClose := False;
+      PostMessage(Handle, WM_CLOSE, 0, 0);
+    end;
     Screen.Cursor := SavedCursor;
     FBookListLoading := False;
     Dec(FBookInfoUpdateCount);
@@ -10570,7 +10606,7 @@ end;
 procedure TfrmMain.FillBooksTreeCore(
   const Tree: TBookTree;
   const LangSelector: TComboBox;
-  const BookIterator: IBookIterator;
+  const BookIterator: TBookListLoader;
   ShowAuth: Boolean;
   ShowSer: Boolean;
   SelectedID: PBookKey
@@ -10582,7 +10618,12 @@ var
   SelectedNode: PVirtualNode;
 
   Data: PBookRecord;
-  Max, i, VisibleCount: Integer;
+  i, VisibleCount, LastShown, PendingLanguage: Integer;
+  LastPosted, PaintDelay: UInt64;
+  Pump: TFunc<Boolean>;
+  Filter: TBookColumnFilters;
+  Filtered, ResumingLanguage: Boolean;
+  FirstVisible: PVirtualNode;
   Author: string;
 
   AuthorNodes: TDictionary<string, PVirtualNode>;
@@ -10611,7 +10652,7 @@ var
     {$IFDEF MHL_SQL_PROFILE}
     ProfileNext := SQLiteProfileClock;
     {$ENDIF}
-    Result := BookIterator.Next(BookRecord);
+    Result := BookIterator.Next(BookRecord, Pump);
     {$IFDEF MHL_SQL_PROFILE}
     if ProfileNext <> 0 then
     begin
@@ -10642,14 +10683,13 @@ begin
   if Assigned(SelectedID) then SelectedKey := SelectedID^;
   // VT's EndUpdate also auto-sorts NoColumn. A flat iterator is already in
   // ListOrder, and an explicit selected-column sort below is sufficient once.
-  SavedAutoSort := (Settings.TreeModes[Tree.Tag] = tmFlat) and
-    (toAutoSort in Tree.TreeOptions.AutoOptions);
+  SavedAutoSort := toAutoSort in Tree.TreeOptions.AutoOptions;
   if SavedAutoSort then Tree.TreeOptions.AutoOptions := Tree.TreeOptions.AutoOptions - [toAutoSort];
   ShowStatusProgress := True;
   StatusProgress := 0;
 
   SavedCursor := Tree.Cursor;
-  Tree.Cursor := crHourGlass;
+  Tree.Cursor := crDefault;
   try
     Tree.BeginUpdate;
     try
@@ -10657,12 +10697,30 @@ begin
       Tree.NodeDataSize := SizeOf(TBookRecord);
 
       SelectedNode := nil;
-
+      LastShown := 0;
+      LastPosted := 0;
+      PaintDelay := 120;
+      FirstVisible := nil;
+      VisibleCount := 0;
+      PendingLanguage := -1;
+      ResumingLanguage := False;
+      Filter := TBookColumnFilters.ForTree(Tree);
+      Filtered := Filter.Count > 0;
+      if Filtered then Filter.BeginLoad;
+      if Assigned(FCoverGrid) then FCoverGrid.RefreshOrder(Tree);
       StatusMessage := rstrBuildingTheList;
 
       if LangSelector <> nil then
       begin
         SelectedLang := LangSelector.Text;
+        // A saved language is its first-occurrence index. Earlier rows
+        // cannot belong to it, so there is no need to snapshot every book.
+        if (FPendingLangFilters[TView(Tree.Tag)] > 0) and
+          not ((Tree = tvBooksG) and FGenreBookLinkActive) then
+        begin
+          PendingLanguage := FPendingLangFilters[TView(Tree.Tag)];
+          ResumingLanguage := True;
+        end;
 
         if not FViewLanguageSelected[TView(Tree.Tag)] then
         begin
@@ -10682,16 +10740,59 @@ begin
           try
           if Assigned(LangSelector) then
             for Language in LangSelector.Items do Languages.AddOrSetValue(Language, True);
-          Max := BookIterator.RecordCount;
+          // Only release the update lock between completely initialized batches.
+          // Never publish the spare roots that VT allocates for a flat append.
+          Pump := function: Boolean
+          var Now: UInt64; InputPending: Boolean; Msg: TMsg;
+          begin
+            Now := GetTickCount64;
+            InputPending := (LastShown > 0) and (Now - FBookListLastPump >= 16) and
+              (PeekMessage(Msg,0,WM_LBUTTONDOWN,WM_MOUSELAST,PM_NOREMOVE) or
+               PeekMessage(Msg,0,WM_KEYFIRST,WM_KEYLAST,PM_NOREMOVE));
+            if (FirstVisible <> nil) and (InputPending or
+              ((i > LastShown) and ((LastShown = 0) or (Now - LastPosted >= PaintDelay)))) then
+            begin
+              if BatchFlatRoots and (NextFlatRoot <> nil) then
+              begin
+                TBookTreeAccess(Tree).RootNodeCount := i;
+                NextFlatRoot := nil;
+              end;
+              if LastShown = 0 then
+              begin
+                Tree.Selected[FirstVisible] := True;
+                Tree.FocusedNode := FirstVisible;
+                Tree.FullyVisible[FirstVisible] := True;
+              end;
+              Tree.EndUpdate;
+              try
+                if Assigned(FCoverGrid) and (FCoverGrid.Tree = Tree) then
+                  FCoverGrid.PreviewRows(Tree, LastShown = 0)
+                else if Tree.Showing then
+                  RedrawWindow(Tree.Handle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW);
+                LastShown := i;
+                LastPosted := GetTickCount64;
+                // Keep refresh work bounded on slower PCs; pending input
+                // still bypasses this interval.
+                PaintDelay := EnsureRange(Int64(LastPosted - Now) * 8, Int64(120), Int64(750));
+                FListAcceptInput := not FStartupLoading;
+                StatusMessage := Format('Загружено книг — %d…', [VisibleCount]);
+                Result := PollBookListCancel;
+                Exit;
+              finally
+                FListAcceptInput := False;
+                Tree.BeginUpdate;
+              end;
+            end;
+            Result := PollBookListCancel;
+          end;
 
           try
           {$IFDEF MHL_SQL_PROFILE}
           while NextBook do
           {$ELSE}
-          while BookIterator.Next(BookRecord) do
+          while BookIterator.Next(BookRecord, Pump) do
           {$ENDIF}
           begin
-            if ((i and 255) = 0) and PollBookListCancel then Abort;
             if LangSelector <> nil then
             begin
               if not Languages.ContainsKey(BookRecord.Lang) then
@@ -10700,7 +10801,14 @@ begin
                 Languages.Add(BookRecord.Lang, True);
               end;
 
-              if (BookRecord.Lang <> SelectedLang) AND (SelectedLang <> '-')then Continue;
+              if PendingLanguage >= 0 then
+              begin
+                if LangSelector.Items.Count <= PendingLanguage then Continue;
+                LangSelector.ItemIndex := PendingLanguage;
+                SelectedLang := LangSelector.Text;
+                PendingLanguage := -1;
+              end;
+              if (BookRecord.Lang <> SelectedLang) and (SelectedLang <> '-') then Continue;
             end;
 
             // Серия берется из текущей книги и не зависит от LangSelector
@@ -10719,6 +10827,7 @@ begin
                 Data^.nodeType := ntAuthorInfo;
                 Data^.Authors := BookRecord.Authors;
 
+                if Filtered then Tree.IsFiltered[AuthorNode] := True;
                 AuthorNodes.Add(Author, AuthorNode);
               end;
             end
@@ -10751,6 +10860,7 @@ begin
                   Data^.nodeType := ntSeriesInfo;
                   Data^.SeriesID := SeriesID;
                   Data^.Series := BookRecord.Series;
+                  if Filtered then Tree.IsFiltered[SerieNode] := True;
                   AuthorSeries.Add(SeriesID, SerieNode);
                 end;
               end;
@@ -10766,7 +10876,7 @@ begin
                 // parent validation, connection and height/count propagation.
                 // Keep allocation bounded so cancellation stays responsive.
                 RootBatchSize := 256;
-                if (Max > i) and (Max - i < RootBatchSize) then RootBatchSize := Max - i;
+                if i = 0 then RootBatchSize := 128;
                 PreviousFlatRoot := Tree.RootNode.LastChild;
                 TBookTreeAccess(Tree).RootNodeCount := TBookTreeAccess(Tree).RootNodeCount + Cardinal(RootBatchSize);
                 if PreviousFlatRoot = nil then NextFlatRoot := Tree.RootNode.FirstChild
@@ -10790,13 +10900,14 @@ begin
             end;
             Data^.ListOrder := i;
 
-            if (SelectedKey.BookID > 0) and SelectedKey.IsSameAs(Data^.BookKey) then
-              SelectedNode := BookNode;
-
+            if not Filtered or Filter.ShowDuringLoad(BookNode, Data^) then
+            begin
+              Inc(VisibleCount);
+              if FirstVisible = nil then FirstVisible := BookNode;
+              if (SelectedKey.BookID > 0) and SelectedKey.IsSameAs(Data^.BookKey) then
+                SelectedNode := BookNode;
+            end;
             Inc(i);
-            // Position reads cross the native progress-control boundary too.
-            // A full-library search needs only occasional progress updates.
-            if (Max > 0) and ((i and 255)=0) then StatusProgress := i * 100 div Max;
           end;
           finally
             // Language filters, short iterators or cancellation may leave a
@@ -10804,6 +10915,9 @@ begin
             if BatchFlatRoots then TBookTreeAccess(Tree).RootNodeCount := i;
           end;
           if PollBookListCancel then Abort;
+          FListAcceptInput := False;
+          if ResumingLanguage and (PendingLanguage < 0) then
+            FViewLanguageSelected[TView(Tree.Tag)] := True;
           {$IFDEF MHL_SQL_PROFILE}
           RecordSQLiteProfile('book-list', 'phase', 'clear + read + create nodes', ProfileStarted);
           if ProfileStarted <> 0 then
@@ -10836,10 +10950,8 @@ begin
         StatusMessage := rstrReadyMessage;
       end;
 
-      VisibleCount := i;
-      if TBookColumnFilters.ForTree(Tree).Count > 0 then
-        VisibleCount := TBookColumnFilters.ForTree(Tree).Apply(False,
-          function: Boolean begin Result:=PollBookListCancel; end);
+      if Filtered then
+        VisibleCount := Filter.Apply(False, function: Boolean begin Result := PollBookListCancel; end);
       if Assigned(SelectedNode) and Tree.IsEffectivelyFiltered[SelectedNode] then SelectedNode := nil;
       if not Assigned(SelectedNode) then
       begin
@@ -10853,8 +10965,9 @@ begin
         end;
       end;
 
-      if Assigned(SelectedNode) then
+      if Assigned(SelectedNode) and not FBookListInput then
       begin
+        if Tree.FocusedNode <> SelectedNode then Tree.ClearSelection;
         Tree.Selected[SelectedNode] := True;
         Tree.FocusedNode := SelectedNode;
         Tree.FullyVisible[SelectedNode] := True;
@@ -14064,7 +14177,6 @@ begin
   FSearchDeletionJustRefreshed := False;
   Exclude(FLoadedBookViews, SearchView);
   tvBooksSR.EmptyListMessage := 'Выполняется поиск…';
-  tvBooksSR.Clear;
   ClearLabels(PAGE_SEARCH, True);
   Search := function: IBookIterator begin Result := FCollection.Search(Criteria, False); end;
   try

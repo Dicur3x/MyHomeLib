@@ -2,7 +2,7 @@
 
 interface
 
-uses System.Classes, System.SysUtils, System.Generics.Collections,
+uses Winapi.Windows, System.Classes, System.SysUtils, System.Generics.Collections,
   unit_Globals, unit_Interfaces;
 
 type
@@ -12,8 +12,6 @@ type
     FIndex: Integer;
   public
     constructor Create(const Rows: TArray<T>);
-    class function Capture(const Source: IIterator<T>;
-      const Cancel: TFunc<Boolean>): IIterator<T>; static;
     function Next(out Value: T): Boolean;
     function RecordCount: Integer;
   end;
@@ -65,30 +63,31 @@ type
     property IncludeNested: Boolean read FIncludeNested;
   end;
 
-  // One immutable capture can build both the initial list and its restored
-  // language view. Iterators share the array but keep independent positions.
-  TStartupBookRows = class
+  // Single producer, single consumer. Only the producer enters the source.
+  // Bounded slots transfer ownership of managed records to the VCL thread.
+  TStreamedRows<T: record> = class(TThread)
+  private const
+    Slots = 4;
   private
-    FRows: TArray<TBookRecord>;
-  public
-    constructor Create(const Source: IBookIterator; const Cancel: TFunc<Boolean>);
-    function NewIterator: IBookIterator;
-  end;
-
-  TStartupBooksLoader = class(TThread)
-  private
-    FFactory: TFunc<IBookIterator>;
-    FRows: TStartupBookRows;
+    FFactory: TFunc<IIterator<T>>;
+    FBuffers: array[0..Slots-1] of TArray<T>;
+    FAvailable, FSpace: THandle;
+    FWrite, FRead, FPos: Integer;
+    FCurrent: TArray<T>;
     FError: string;
     function Cancelled: Boolean;
+    function ReadBatch(const Pump: TFunc<Boolean>): Boolean;
   protected
     procedure Execute; override;
   public
-    constructor Create(const Factory: TFunc<IBookIterator>);
+    constructor Create(const Factory: TFunc<IIterator<T>>);
     destructor Destroy; override;
-    function TakeRows: TStartupBookRows;
+    function Next(out Value: T; const Pump: TFunc<Boolean>): Boolean;
+    function RemainingInBatch: Integer;
     property Error: string read FError;
   end;
+
+  TBookListLoader = TStreamedRows<TBookRecord>;
 
 implementation
 
@@ -183,22 +182,6 @@ end;
 function TRecordArrayIterator<T>.RecordCount: Integer;
 begin Result := Length(FRows); end;
 
-class function TRecordArrayIterator<T>.Capture(const Source: IIterator<T>;
-  const Cancel: TFunc<Boolean>): IIterator<T>;
-var Rows: TList<T>; Value: T;
-begin
-  Rows := TList<T>.Create;
-  try
-    while Source.Next(Value) do
-    begin
-      if Cancel() then Abort;
-      Rows.Add(Value);
-    end;
-    if Cancel() then Abort;
-    Result := TRecordArrayIterator<T>.Create(Rows.ToArray);
-  finally Rows.Free; end;
-end;
-
 constructor TStartupCatalogLoader.Create(const FileName: string; CollectionID: Integer;
   HideDeleted, LocalOnly, LoadPublisher, LoadAuthors, LoadSeries: Boolean);
 begin
@@ -266,15 +249,11 @@ begin
         if FData.BookCount > 500 then SeriesFilter := 'А' else SeriesFilter := ALPHA_FILTER_ALL;
       FData.Collection.SetAuthorFilterType(LetterFilter(AuthorFilter));
       FData.Collection.SetSeriesFilterType(LetterFilter(SeriesFilter));
-      if FLoadAuthors then
-        FData.Authors := TRecordArrayIterator<TAuthorData>.Capture(FData.Collection.GetAuthorIterator(amFullFilter),
-          function: Boolean begin Result := Cancelled; end);
-      if FLoadSeries then
-        FData.Series := TRecordArrayIterator<TSeriesData>.Capture(FData.Collection.GetSeriesIterator(smFullFilter),
-          function: Boolean begin Result := Cancelled; end);
-      if FLoadPublisher then
-        FData.PublisherSeries := TRecordArrayIterator<TSeriesData>.Capture(FData.Collection.GetPublisherSeriesIterator(''),
-          function: Boolean begin Result := Cancelled; end);
+      // Keep the prepared selectors, not a second in-memory catalogue.
+      // The visible tree owns iteration and can paint the very first batch.
+      if FLoadAuthors then FData.Authors := FData.Collection.GetAuthorIterator(amFullFilter);
+      if FLoadSeries then FData.Series := FData.Collection.GetSeriesIterator(smFullFilter);
+      if FLoadPublisher then FData.PublisherSeries := FData.Collection.GetPublisherSeriesIterator('');
     except on E: Exception do FError := E.Message; end;
   finally
     SQLiteCancelCallback := nil;
@@ -283,51 +262,124 @@ begin
   end;
 end;
 
-constructor TStartupBookRows.Create(const Source: IBookIterator; const Cancel: TFunc<Boolean>);
-var Rows: TList<TBookRecord>; Book: TBookRecord;
+constructor TStreamedRows<T>.Create(const Factory: TFunc<IIterator<T>>);
 begin
-  inherited Create;
-  Rows := TList<TBookRecord>.Create;
-  try
-    while Source.Next(Book) do
-    begin
-      if Cancel() then Abort;
-      Rows.Add(Book);
-    end;
-    if Cancel() then Abort;
-    FRows := Rows.ToArray;
-  finally Rows.Free; end;
+  inherited Create(True);
+  FFactory := Factory;
+  FAvailable := CreateSemaphore(nil, 0, Slots, nil);
+  if FAvailable = 0 then RaiseLastOSError;
+  FSpace := CreateSemaphore(nil, Slots, Slots, nil);
+  if FSpace = 0 then RaiseLastOSError;
 end;
 
-function TStartupBookRows.NewIterator: IBookIterator;
-begin Result := TRecordArrayIterator<TBookRecord>.Create(FRows); end;
-
-constructor TStartupBooksLoader.Create(const Factory: TFunc<IBookIterator>);
-begin inherited Create(True); FFactory := Factory; end;
-
-destructor TStartupBooksLoader.Destroy;
+destructor TStreamedRows<T>.Destroy;
 begin
   Terminate;
+  // Destroying a suspended thread must never invoke its factory. The timed
+  // wait in Execute also releases a producer blocked behind a cancelled view.
   inherited;
-  FRows.Free;
+  if FAvailable <> 0 then CloseHandle(FAvailable);
+  if FSpace <> 0 then CloseHandle(FSpace);
 end;
 
-function TStartupBooksLoader.Cancelled: Boolean;
+function TStreamedRows<T>.Cancelled: Boolean;
 begin Result := Terminated; end;
 
-function TStartupBooksLoader.TakeRows: TStartupBookRows;
-begin Result := FRows; FRows := nil; end;
-
-procedure TStartupBooksLoader.Execute;
+procedure TStreamedRows<T>.Execute;
+var
+  Source: IIterator<T>;
+  Count, Limit: Integer;
+  Started: UInt64;
+  Last: Boolean;
 begin
+  if Terminated then Exit;
   SQLiteCancelCallback := Cancelled;
   try
     try
-      if Cancelled then Abort;
-      FRows := TStartupBookRows.Create(FFactory(),
-        function: Boolean begin Result := Cancelled; end);
-    except on E: Exception do FError := E.Message; end;
-  finally SQLiteCancelCallback := nil; FFactory := nil; end;
+      Source := FFactory();
+      Limit := 128;
+      Last := False;
+      while not Terminated and not Last do
+      begin
+        case WaitForSingleObject(FSpace, 16) of
+          WAIT_TIMEOUT: Continue;
+          WAIT_OBJECT_0: ;
+        else RaiseLastOSError; end;
+        SetLength(FBuffers[FWrite], Limit);
+        Count := 0;
+        Started := GetTickCount64;
+        while (Count < Limit) and not Terminated do
+        begin
+          if not Source.Next(FBuffers[FWrite][Count]) then
+          begin Last := True; Break; end;
+          Inc(Count);
+          // Slow individual rows should not hold the first screen hostage.
+          if ((Count and 7) = 0) and (GetTickCount64 - Started >= 40) then Break;
+        end;
+        if Terminated or (Count = 0) then Break;
+        SetLength(FBuffers[FWrite], Count);
+        FWrite := (FWrite + 1) mod Slots;
+        if not ReleaseSemaphore(FAvailable, 1, nil) then RaiseLastOSError;
+        Limit := 1024;
+      end;
+    except
+      on E: Exception do if not Terminated then
+      begin
+        FError := E.Message;
+        if FError = '' then FError := E.ClassName;
+      end;
+    end;
+  finally
+    SQLiteCancelCallback := nil;
+    Source := nil;
+    FFactory := nil;
+  end;
+end;
+
+function TStreamedRows<T>.ReadBatch(const Pump: TFunc<Boolean>): Boolean;
+var Handles: array[0..1] of THandle;
+begin
+  // Drain published rows before observing the signalled thread handle.
+  Handles[0] := FAvailable;
+  Handles[1] := Handle;
+  repeat
+    if Assigned(Pump) and Pump() then
+    begin Terminate; Abort; end;
+    case WaitForMultipleObjects(2, @Handles[0], False, 12) of
+      WAIT_OBJECT_0:
+        begin
+          FCurrent := FBuffers[FRead];
+          FBuffers[FRead] := nil;
+          FRead := (FRead + 1) mod Slots;
+          FPos := 0;
+          if not ReleaseSemaphore(FSpace, 1, nil) then RaiseLastOSError;
+          Exit(True);
+        end;
+      WAIT_OBJECT_0 + 1:
+        begin
+          if FError <> '' then raise Exception.Create(FError);
+          if FatalException <> nil then raise Exception.Create(Exception(FatalException).Message);
+          Exit(False);
+        end;
+      WAIT_TIMEOUT: ;
+    else RaiseLastOSError; end;
+  until False;
+end;
+
+function TStreamedRows<T>.RemainingInBatch: Integer;
+begin
+  Result := Length(FCurrent) - FPos;
+end;
+
+function TStreamedRows<T>.Next(out Value: T; const Pump: TFunc<Boolean>): Boolean;
+begin
+  if (FPos = Length(FCurrent)) and not ReadBatch(Pump) then Exit(False);
+  // Move, rather than duplicate, strings/arrays. The output record is owned
+  // by the consumer and the emptied slot can safely be finalized.
+  System.Move(FCurrent[FPos], Value, SizeOf(T));
+  FillChar(FCurrent[FPos], SizeOf(T), 0);
+  Inc(FPos);
+  Result := True;
 end;
 
 end.

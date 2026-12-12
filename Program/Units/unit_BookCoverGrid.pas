@@ -35,6 +35,7 @@ type
     destructor Destroy; override;
     procedure Attach(Tree: TBookTree);
     procedure RefreshOrder(Tree: TBookTree);
+    procedure PreviewRows(Tree: TBookTree; First: Boolean);
     procedure SetCoverSize(Size: Integer);
     procedure RefreshCover(Tree: TBookTree; Node: PVirtualNode);
     property Tree: TBookTree read FTree;
@@ -131,6 +132,25 @@ begin
   TopRow := 0;
   RowCount := 1;
   Invalidate;
+end;
+
+procedure TBookCoverGrid.PreviewRows(Tree: TBookTree; First: Boolean);
+begin
+  if FTree <> Tree then Exit;
+  // Keep the first visible covers and the pending thumbnail. Final order
+  // is rebuilt once after sorting, including groups that grew in the middle.
+  if First then RefreshOrder(Tree)
+  else
+  begin
+    FVersion := Tree.DataVersion;
+    if not FIndexing and (FNodes.Count > 0) then
+    begin
+      FNextNode := Tree.GetNextVisible(FNodes.Last);
+      FIndexing := FNextNode <> nil;
+    end;
+  end;
+  Tick(nil);
+  Update;
 end;
 
 procedure TBookCoverGrid.UpdateGridSize;

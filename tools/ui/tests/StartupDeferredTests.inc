@@ -26,7 +26,7 @@ function TStartupSlowBooks.RecordCount: Integer;
 begin Result := 1000; end;
 
 procedure TestStartupWorkerLifecycle;
-var Catalog: TStartupCatalogLoader; Books: TStartupBooksLoader;
+var Catalog: TStartupCatalogLoader; Books: TBookListLoader;
   Entered: TEvent; Called: Boolean; Started: UInt64; FileName: string;
   Locked: TSQLiteDatabase;
 begin
@@ -35,14 +35,14 @@ begin
   Catalog.Free;
   Require(not FileExists(FileName), 'Freeing an unstarted loader opened a database');
   Called := False;
-  Books := TStartupBooksLoader.Create(function: IBookIterator
+  Books := TBookListLoader.Create(function: IBookIterator
     begin Called := True; Result := nil; end);
   Books.Free;
   Require(not Called, 'Freeing an unstarted loader executed its factory');
 
   Entered := TEvent.Create(nil, True, False, '');
   try
-    Books := TStartupBooksLoader.Create(function: IBookIterator
+    Books := TBookListLoader.Create(function: IBookIterator
       begin Result := TStartupSlowBooks.Create(Entered); end);
     Books.Start;
     Require(Entered.WaitFor(2000) = wrSignaled, 'Startup reader did not start');
@@ -59,7 +59,7 @@ begin
     Locked.ExecSQL('CREATE TABLE Pending(ID INTEGER)');
     Locked.Start;
     Locked.ExecSQL('INSERT INTO Pending VALUES(1)');
-    Books := TStartupBooksLoader.Create(function: IBookIterator
+    Books := TBookListLoader.Create(function: IBookIterator
       var DB: TSQLiteDatabase;
       begin
         DB := TSQLiteDatabase.Create(FileName);
@@ -91,17 +91,27 @@ begin
     Require(Catalog.Finished, 'Invalid startup database did not finish');
     Require(Catalog.Error <> '', 'Startup reader lost its database error');
   finally Catalog.Free; end;
-  var Sample := Default(TBookRecord); Sample.Title := 'Replay row';
-  var Snapshot := TStartupBookRows.Create(TRecordArrayIterator<TBookRecord>.Create(
-    TArray<TBookRecord>.Create(Sample)), function: Boolean begin Result := False; end);
-  var FirstPass := Snapshot.NewIterator;
-  var SecondPass := Snapshot.NewIterator;
-  Snapshot.Free;
-  Require(FirstPass.Next(Sample) and (Sample.Title = 'Replay row'),
-    'Startup rows were freed while a list still uses them');
-  Require(not FirstPass.Next(Sample), 'Startup first iterator did not finish');
-  Require(SecondPass.Next(Sample) and (Sample.Title = 'Replay row') and not SecondPass.Next(Sample),
-    'Startup language restoration did not receive independent row positions');
+  var Sample := Default(TBookRecord);
+  var Batch: TArray<TBookRecord>;
+  SetLength(Batch, 7201);
+  for var I := 0 to High(Batch) do Batch[I].Title := 'Stream row ' + IntToStr(I);
+  Books := TBookListLoader.Create(function: IBookIterator
+    begin Result := TRecordArrayIterator<TBookRecord>.Create(Batch); end);
+  try
+    Books.Start;
+    for var I := 0 to High(Batch) do
+      Require(Books.Next(Sample, nil) and (Sample.Title = Batch[I].Title),
+        'Startup stream lost or reordered a row at a batch boundary');
+    Require(not Books.Next(Sample, nil), 'Startup stream did not finish');
+  finally Books.Free; end;
+  Books := TBookListLoader.Create(function: IBookIterator
+    begin Result := TRecordArrayIterator<TBookRecord>.Create(Batch); end);
+  Books.Start;
+  Require(Books.Next(Sample, nil), 'Startup stream is unexpectedly empty');
+  Sleep(50);
+  Started := GetTickCount64;
+  Books.Free;
+  Require(GetTickCount64 - Started < 2000, 'Startup worker stuck on a full queue');
   Writeln('PASS deferred startup workers cancel, preserve errors and free before Start');
 end;
 

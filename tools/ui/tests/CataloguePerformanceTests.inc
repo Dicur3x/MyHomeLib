@@ -1,4 +1,43 @@
 ﻿// The wrapper stages an owned copy. Never register the user's original here.
+type
+  TFirstPaintProbe = class
+    Tree: TCustomVirtualStringTree;
+    Selector: Boolean;
+    Previous: TWndMethod;
+    Started, Elapsed, PaintMS: UInt64;
+    Rows, Paints, WithRow, WithSelection: Cardinal;
+    MoveDown: Boolean;
+    procedure Watch(var Msg: TMessage);
+  end;
+
+procedure TFirstPaintProbe.Watch(var Msg: TMessage);
+var Node: PVirtualNode; Book: PBookRecord;
+begin
+  if Msg.Msg <> WM_PAINT then
+  begin Previous(Msg); Exit; end;
+  var Before := GetTickCount64;
+  Previous(Msg);
+  Inc(PaintMS, GetTickCount64 - Before);
+  Inc(Paints);
+  if (Rows <> 0) or not Tree.Showing then Exit;
+  Node := Tree.GetFirstVisible;
+  if Node = nil then Exit;
+  Inc(WithRow);
+  if Selector then
+  begin
+    Rows := Tree.TotalCount;
+    Elapsed := GetTickCount64 - Started;
+    Exit;
+  end;
+  if not Tree.Selected[Node] then Exit;
+  Inc(WithSelection);
+  Book := Tree.GetNodeData(Node);
+  if (Book = nil) or (Book^.NodeType <> ntBookInfo) or (Book^.BookKey.BookID <= 0) then Exit;
+  Rows := Tree.TotalCount;
+  Elapsed := GetTickCount64 - Started;
+  if MoveDown then PostMessage(Tree.Handle, WM_KEYDOWN, VK_DOWN, 0);
+end;
+
 procedure BenchmarkActualCatalogue;
 type
   TLoadSample = record
@@ -83,19 +122,21 @@ var
     Sample.Reads:=IO.ReadOperationCount;
   end;
   procedure ReportLoad;
-  var Busy: Integer; Total, Idle: UInt64;
+  var Busy: Integer; Total, Idle: UInt64; AppPct: Double;
   begin
     // Very short queries can fit between two Windows sampling ticks.
     Busy:=-1;
+    AppPct:=-1;
     if (LoadEnd.Total>LoadStart.Total) and (LoadEnd.Idle>=LoadStart.Idle) then
     begin
       Total:=LoadEnd.Total-LoadStart.Total;
       Idle:=LoadEnd.Idle-LoadStart.Idle;
+      AppPct:=1000000.0*CPUElapsed/Total;
       if Idle<=Total then Busy:=Round(100.0*(Total-Idle)/Total);
     end;
     Writeln('LOAD round=',RoundIndex,' query=',Kind,' trial=',Trial,
       ' main_cpu_ms=',(LoadEnd.MainCPU-LoadStart.MainCPU) div 10000,
-      ' system_busy_pct=',Busy,' reads=',LoadEnd.Reads-LoadStart.Reads,
+      ' process_cpu_pct=',AppPct:0:2,' system_busy_pct=',Busy,' reads=',LoadEnd.Reads-LoadStart.Reads,
       ' read_bytes=',LoadEnd.ReadBytes-LoadStart.ReadBytes,
       ' priority_class=',GetPriorityClass(GetCurrentProcess));
   end;
@@ -122,6 +163,71 @@ var
   end;
   procedure ClickLetter(Bar: TToolBar; Index: Integer);
   begin Bar.Buttons[Index].OnClick(Bar.Buttons[Index]); end;
+  procedure CheckSelector(Tree: TVirtualStringTree; const Relation, Key: string);
+  var Probe: TFirstPaintProbe; Row: PVirtualNode; Author: PAuthorData; Series: PSeriesData;
+    Counts: TDictionary<Integer, Integer>; ID, Books, N: Integer; Query: TSQLiteQuery;
+  begin
+    Probe := TFirstPaintProbe.Create;
+    Probe.Tree := Tree;
+    Probe.Selector := True;
+    Probe.Previous := Tree.WindowProc;
+    Tree.WindowProc := Probe.Watch;
+    try
+      frmMain.Update;
+      Probe.Started := GetTickCount64;
+      if Tree=frmMain.tvAuthors then ClickLetter(frmMain.tbarAuthorsEng, 0)
+      else if Tree=frmMain.tvSeries then ClickLetter(frmMain.tbarSeriesEng, 0)
+      else
+      begin
+        frmMain.pgControl.ActivePage := PublisherView.Tab;
+        frmMain.pgControlChange(nil);
+      end;
+      Writeln('SELECTOR ', Relation, ' ms=', Probe.Elapsed, ' rows=', Probe.Rows,
+        ' total_ms=', GetTickCount64-Probe.Started, ' total_rows=', Tree.TotalCount,
+        ' paints=', Probe.Paints, ' paint_ms=', Probe.PaintMS,
+        ' visible=', Ord(Tree.Showing),' sort=',Tree.Header.SortColumn);
+      Flush(Output);
+      Require((Probe.Rows>0) and (Probe.Rows<=128) and (Tree.TotalCount>Probe.Rows),
+        'Selector did not show a partial batch: ' + Relation);
+    finally
+      Tree.WindowProc := Probe.Previous;
+      Probe.Free;
+    end;
+    Counts := TDictionary<Integer, Integer>.Create;
+    try
+      Query := DB.NewQuery('SELECT l.' + Key + ', COUNT(*) FROM Books b CROSS JOIN ' +
+        Relation + ' l ON b.BookID=l.BookID WHERE b.IsDeleted=0 GROUP BY l.' + Key);
+      try
+        Query.Open;
+        while not Query.Eof do
+        begin
+          Counts.Add(Query.FieldAsInt(0), Query.FieldAsInt(1));
+          Query.Next;
+        end;
+      finally Query.Free; end;
+      Row := Tree.GetFirst;
+      while Assigned(Row) do
+      begin
+        if Key='AuthorID' then
+        begin
+          Author := Tree.GetNodeData(Row);
+          ID := Author^.AuthorID;
+          Books := Author^.BookCount;
+        end
+        else
+        begin
+          Series := Tree.GetNodeData(Row);
+          ID := Series^.SeriesID;
+          Books := Series^.BookCount;
+        end;
+        Require(Counts.TryGetValue(ID, N) and (N=Books), 'Missing, repeated or miscounted selector row: '+Relation);
+        Counts.Remove(ID);
+        Row := Tree.GetNext(Row);
+      end;
+      Require(Counts.Count=0, 'Omitted selector rows: '+Relation);
+      Writeln('PASS selector identities and counts ',Relation); Flush(Output);
+    finally Counts.Free; end;
+  end;
   procedure PrepareSearch(const Title: string);
   begin
     frmMain.DoClearFilter(False);
@@ -364,6 +470,14 @@ begin
     begin CheckSurnameSearch; Exit; end;
     Require(DB.QuerySingleInt('SELECT COUNT(*) FROM Books') > 1000000,
       'Actual benchmark requires the full merged catalogue');
+    if Fingerprint then
+    begin
+      ShowPage(PAGE_AUTHORS);
+      CheckSelector(frmMain.tvAuthors, 'Author_List', 'AuthorID');
+      ShowPage(PAGE_SERIES);
+      CheckSelector(frmMain.tvSeries, 'Series_List', 'SeriesID');
+      CheckSelector(PublisherView.SeriesTree, 'PublisherSeries_List', 'SeriesID');
+    end;
     ShowPage(PAGE_SEARCH);
     Settings.TreeModes[PAGE_SEARCH] := tmFlat;
     Factory := function: IBookIterator
@@ -411,21 +525,39 @@ begin
         TfrmMain.CopyBookRecordsForProfile:=RecordTransfer and (Trial in [1,4,6,7]);
         {$ENDIF}
         if ProfileOnly then StartSQLiteProfile(not SampleOnly,SampleOnly);
-        if Kind=1 then PrepareSearch('привет') else if Kind=0 then PrepareSearch('');
+        if (Kind=0) and (Trial=1) and (RoundIndex=1) then PrepareSearch('')
+        else if Kind in [0,1] then
+        begin
+          if Kind=1 then frmMain.edFTitle.Text := 'привет' else frmMain.edFTitle.Text := '';
+        end;
         SampleLoad(LoadStart);
-        if Kind in [0,1] then
-        begin
-          CPUStarted := ProcessCPUMilliseconds;
-          Started := GetTickCount64; frmMain.DoApplyFilter(nil);
-        end
-        else
-        begin
+        var Probe := TFirstPaintProbe.Create;
+        Probe.Tree := frmMain.tvBooksSR;
+        Probe.Previous := Probe.Tree.WindowProc;
+        Probe.MoveDown := Fingerprint and (Kind=0);
+        Probe.Tree.WindowProc := Probe.Watch;
+        try
           CPUStarted := ProcessCPUMilliseconds;
           Started := GetTickCount64;
-          frmMain.FillBooksTree(frmMain.tvBooksSR,nil,Factory,True,True,nil);
+          Probe.Started := Started;
+          if Kind in [0,1] then frmMain.DoApplyFilter(nil)
+          else frmMain.FillBooksTree(frmMain.tvBooksSR,nil,Factory,True,True,nil);
+          Elapsed := GetTickCount64-Started;
+          CPUElapsed := ProcessCPUMilliseconds-CPUStarted;
+          Writeln('FIRST query=',Kind,' trial=',Trial,' ms=',Probe.Elapsed,
+            ' rows=',Probe.Rows,' total_ms=',Elapsed,' showing=',Ord(Probe.Tree.Showing),
+            ' paints=',Probe.Paints,' visible=',Probe.WithRow,' selected=',Probe.WithSelection);
+          Flush(Output);
+          if (Kind=0) and not Mixed then
+            Require((Probe.Rows>0) and (Probe.Rows<=128) and (Probe.Elapsed<Elapsed),
+              'Full catalogue was not painted incrementally');
+          if Probe.MoveDown then
+            Require(Probe.Tree.FocusedNode=Probe.Tree.GetNextVisible(Probe.Tree.GetFirstVisible),
+              'Loading overwrote or ignored keyboard navigation');
+        finally
+          Probe.Tree.WindowProc := Probe.Previous;
+          Probe.Free;
         end;
-        Elapsed := GetTickCount64-Started;
-        CPUElapsed := ProcessCPUMilliseconds-CPUStarted;
         SampleLoad(LoadEnd);
         if (Kind=0) or (Elapsed>=1000) then ReportLoad;
         if ProfileOnly then

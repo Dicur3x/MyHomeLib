@@ -49,8 +49,11 @@ begin
     Filters.Clear;
     Filters.SetValue(COL_LANG, 'uk');
     Filters.GetOptions(COL_PUBLISHER, Names);
-    Require((Names.Count = 1) and (Names[0] = 'елка пресс'),
-      'Publisher options ignore the other loaded column filters');
+    // Alpha extra uk has no publisher. Its empty value must remain selectable
+    // alongside the uk spelling, while the ru spelling must be excluded.
+    Require((Names.Count = 2) and (Names.IndexOf('') >= 0) and
+      (Names.IndexOf('елка пресс') >= 0) and (Names.IndexOf('Ёлка Пресс') < 0),
+      'Publisher options must retain missing metadata and respect the language filter: ' + Names.CommaText);
     Chosen.Add('ЕЛКА ПРЕСС');
     Filters.SetSelectedValues(COL_PUBLISHER, Chosen);
     Require(Filters.Apply(False) = 1, 'Publisher selected-values and language do not combine');

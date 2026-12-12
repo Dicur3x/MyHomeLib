@@ -5454,7 +5454,7 @@ type
   private FIndex: Integer;
   public
     CancelAt: Integer;
-    CancelControl: TButton;
+    CancelControl: HWND;
     function Next(out Book: TBookRecord): Boolean;
     function RecordCount: Integer;
   end;
@@ -5467,10 +5467,10 @@ begin
   Result := FIndex < RecordCount;
   if not Result then Exit;
   Inc(FIndex); Book.Clear; Book.nodeType := ntBookInfo;
-  if Assigned(CancelControl) and (FIndex = CancelAt) then
+  if (CancelControl <> 0) and (FIndex = CancelAt) then
   begin
-    PostMessage(CancelControl.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(4, 4));
-    PostMessage(CancelControl.Handle, WM_LBUTTONUP, 0, MakeLParam(4, 4));
+    PostMessage(CancelControl, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(4, 4));
+    PostMessage(CancelControl, WM_LBUTTONUP, 0, MakeLParam(4, 4));
   end;
   Book.BookKey := CreateBookKey(FIndex, Settings.ActiveCollection);
   Book.Title := Format('Profile book %.6d', [FIndex]);
@@ -6540,15 +6540,21 @@ begin
     for Component in frmMain do
       if (Component is TButton) and (Component.Name = 'BookListCancel') then CancelButton := TButton(Component);
     Require(Assigned(CancelButton), 'Book list has no cancellation button');
+    frmMain.Show;
+    frmMain.Update;
     PaintProbe:=TLoadingPaintProbe.Create(frmMain); PaintProbe.Parent:=frmMain;
     PaintProbe.SetBounds(10,10,50,30); PaintProbe.Visible:=True; PaintProbe.PaintCount:=0;
+    PaintProbe.BringToFront;
+    var PaintWindow := PaintProbe.Handle;
+    var CancelWindow := CancelButton.Handle;
     DB := TSQLiteDatabase.Create(Settings.AppPath + 'cancel-probe.db');
     try
       Factory := function: IBookIterator
         begin
-          PaintProbe.Invalidate;
-          PostMessage(CancelButton.Handle, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(4, 4));
-          PostMessage(CancelButton.Handle, WM_LBUTTONUP, 0, MakeLParam(4, 4));
+          InvalidateRect(PaintWindow, nil, True);
+          PostMessage(PaintWindow, WM_PAINT, 0, 0);
+          PostMessage(CancelWindow, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(4, 4));
+          PostMessage(CancelWindow, WM_LBUTTONUP, 0, MakeLParam(4, 4));
           DB.QuerySingleInt('WITH RECURSIVE numbers(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM numbers WHERE x<1000000) SELECT SUM(x) FROM numbers');
           Result := TProfileBooks.Create;
         end;
@@ -6558,7 +6564,18 @@ begin
       Require(not Assigned(SQLiteCancelCallback) and not CancelButton.Visible, 'Cancellation callback or button leaked');
       Require(DB.QuerySingleInt('SELECT 7') = 7, 'Cancellation left the database unusable');
     finally DB.Free; PaintProbe.Free; end;
-    Profile := TProfileBooks.Create; Profile.CancelControl := CancelButton; Profile.CancelAt := 900;
+    var NavWindow := frmMain.pgControl.Handle;
+    Factory := function: IBookIterator
+      begin
+        PostMessage(NavWindow, WM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(4,4));
+        Result := TProfileBooks.Create;
+      end;
+    frmMain.FillBooksTree(frmMain.tvBooksSR, Languages,Factory,True,True,nil);
+    var Pending: TMsg;
+    Require(frmMain.BookListCancelled and (frmMain.tvBooksSR.GetFirst = nil) and
+      PeekMessage(Pending, NavWindow, WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE),
+      'Tab change was consumed or left incomplete search results');
+    Profile := TProfileBooks.Create; Profile.CancelControl := CancelWindow; Profile.CancelAt := 900;
     frmMain.FillBooksTree(frmMain.tvBooksSR, Languages, Profile as IBookIterator, True, True, nil);
     Require(frmMain.BookListCancelled and (frmMain.tvBooksSR.GetFirst = nil), 'Row loading ignored cancel or retained partial rows');
     frmMain.FillBooksTree(frmMain.tvBooksSR, Languages, TProfileBooks.Create as IBookIterator, True, True, nil);

@@ -47,7 +47,100 @@ uses
   unit_UserData,
   unit_Settings,
   Generics.Collections,
-  System.Classes;
+  System.Classes, Winapi.Windows, Winapi.Messages, VirtualTrees.Types, unit_StartupCatalog;
+
+type
+  // Only fully initialized nodes are exposed to paint. Tree events remain
+  // synchronized until selection, counts and the requested sort are final.
+  TSelectorFeed<T: record> = class
+  private
+    FTree: TVirtualStringTree;
+    FSource: IIterator<T>;
+    FReader: TStreamedRows<T>;
+    FPump: TFunc<Boolean>;
+    FLastPaint, FLastCheck, FDelay: UInt64;
+    FNextRoot: PVirtualNode;
+    FRowsPainted: Cardinal;
+    function PaintBatch: Boolean;
+  public
+    constructor Create(Tree: TVirtualStringTree; const Source: IIterator<T>);
+    destructor Destroy; override;
+    function Next(out Value: T): Boolean;
+    function AddFlatRow: PVirtualNode;
+  end;
+
+constructor TSelectorFeed<T>.Create(Tree: TVirtualStringTree; const Source: IIterator<T>);
+begin
+  inherited Create;
+  FTree := Tree;
+  FSource := Source;
+  if not Tree.Showing then Exit;
+  FPump := function: Boolean begin Result := PaintBatch; end;
+  FReader := TStreamedRows<T>.Create(function: IIterator<T> begin Result := FSource; end);
+  FReader.Start;
+end;
+
+destructor TSelectorFeed<T>.Destroy;
+begin
+  FReader.Free;
+  inherited;
+end;
+
+function TSelectorFeed<T>.PaintBatch: Boolean;
+var Now: UInt64; Msg: TMsg;
+begin
+  Result := False;
+  Now := GetTickCount64;
+  if (FTree.TotalCount > FRowsPainted) and ((FLastPaint = 0) or
+    ((FTree.TotalCount - FRowsPainted >= 4096) and (Now - FLastPaint >= FDelay))) then
+  begin
+    // Do not re-sort an increasingly large list on every preview.
+    var Options := FTree.TreeOptions.AutoOptions;
+    FTree.TreeOptions.AutoOptions := Options - [toAutoSort];
+    try
+      FTree.EndUpdate;
+      RedrawWindow(FTree.Handle, nil, 0, RDW_INVALIDATE or RDW_UPDATENOW);
+      FLastPaint := GetTickCount64;
+      FDelay := 250 + (FLastPaint - Now) * 8;
+      FRowsPainted := FTree.TotalCount;
+      Now := FLastPaint;
+    finally
+      FTree.BeginUpdate;
+      FTree.TreeOptions.AutoOptions := Options;
+    end;
+  end;
+  if Now - FLastCheck < 16 then Exit;
+  FLastCheck := Now;
+  PeekMessage(Msg, 0, 0, 0, PM_NOREMOVE);
+  while PeekMessage(Msg, 0, WM_PAINT, WM_PAINT, PM_NOREMOVE) do
+  begin
+    if Msg.message = WM_QUIT then Exit(True);
+    if PeekMessage(Msg, 0, WM_PAINT, WM_PAINT, PM_REMOVE) then DispatchMessage(Msg);
+  end;
+end;
+
+function TSelectorFeed<T>.Next(out Value: T): Boolean;
+begin
+  if FReader = nil then Exit(FSource.Next(Value));
+  Result := FReader.Next(Value, FPump);
+end;
+
+function TSelectorFeed<T>.AddFlatRow: PVirtualNode;
+var Previous: PVirtualNode;
+begin
+  if FReader = nil then Exit(FTree.AddChild(nil));
+  // Flat selectors map one-to-one to rows. Reserve precisely this batch
+  // and do not call the tree's per-child insert/update path on every name.
+  if FNextRoot = nil then
+  begin
+    Previous := FTree.RootNode.LastChild;
+    FTree.RootNodeCount := FTree.RootNodeCount + Cardinal(1 + FReader.RemainingInBatch);
+    if Previous = nil then FNextRoot := FTree.RootNode.FirstChild
+    else FNextRoot := Previous.NextSibling;
+  end;
+  Result := FNextRoot;
+  FNextRoot := Result.NextSibling;
+end;
 
 function Export2HTML;
 const
@@ -205,19 +298,23 @@ begin
       Tree.Clear;
       SelectedNode := nil;
 
-      while AuthorIterator.Next(AuthorData) do
-      begin
-        Node := Tree.AddChild(nil);
-        NodeData := Tree.GetNodeData(Node);
+      var Rows := TSelectorFeed<TAuthorData>.Create(Tree, AuthorIterator);
+      try
+        while Rows.Next(AuthorData) do
+        begin
+          Node := Rows.AddFlatRow;
+          NodeData := Tree.GetNodeData(Node);
 
-        Initialize(NodeData^);
-        NodeData^ := AuthorData;
+          Initialize(NodeData^);
+          NodeData^ := AuthorData;
 
-        if NodeData^.AuthorID = SelectID then
-          SelectedNode := Node;
-      end;
+          if NodeData^.AuthorID = SelectID then
+            SelectedNode := Node;
+        end;
+      finally Rows.Free; end;
 
-      if Tree.Header.SortColumn >= 0 then Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
+      if (Tree.Header.SortColumn >= 0) and not (toAutoSort in Tree.TreeOptions.AutoOptions) then
+        Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
       SafeSelectNode(Tree, SelectedNode);
     finally
       Tree.EndUpdate;
@@ -243,19 +340,23 @@ begin
       Tree.Clear;
       SelectedNode := nil;
 
-      while SeriesIterator.Next(SeriesData) do
-      begin
-        Node := Tree.AddChild(nil);
-        Data := Tree.GetNodeData(Node);
+      var Rows := TSelectorFeed<TSeriesData>.Create(Tree, SeriesIterator);
+      try
+        while Rows.Next(SeriesData) do
+        begin
+          Node := Rows.AddFlatRow;
+          Data := Tree.GetNodeData(Node);
 
-        Initialize(Data^);
-        Data^ := SeriesData;
+          Initialize(Data^);
+          Data^ := SeriesData;
 
-        if Data^.SeriesID = SelectID then
-          SelectedNode := Node;
-      end;
+          if Data^.SeriesID = SelectID then
+            SelectedNode := Node;
+        end;
+      finally Rows.Free; end;
 
-      if Tree.Header.SortColumn >= 0 then Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
+      if (Tree.Header.SortColumn >= 0) and not (toAutoSort in Tree.TreeOptions.AutoOptions) then
+        Tree.SortTree(Tree.Header.SortColumn, Tree.Header.SortDirection);
       SafeSelectNode(Tree, SelectedNode);
     finally
       Tree.EndUpdate;
@@ -310,17 +411,20 @@ begin
         UnknownGenre.Clear;
         HasUnknownGenre := False;
 
-        while GenreIterator.Next(Genre) do
-        begin
-          if Genre.GenreCode = UNKNOWN_GENRE_CODE then
+        var Rows := TSelectorFeed<TGenreData>.Create(Tree, GenreIterator);
+        try
+          while Rows.Next(Genre) do
           begin
-            UnknownGenre := Genre;
-            HasUnknownGenre := True;
-            Continue;
-          end;
+            if Genre.GenreCode = UNKNOWN_GENRE_CODE then
+            begin
+              UnknownGenre := Genre;
+              HasUnknownGenre := True;
+              Continue;
+            end;
 
-          AddGenreNode(Genre);
-        end;
+            AddGenreNode(Genre);
+          end;
+        finally Rows.Free; end;
 
         // "Unsorted" is a fallback bucket rather than a useful browsing
         // category. Keep it available, but place it after all regular genres
@@ -354,17 +458,20 @@ begin
       Tree.Clear;
       SelectedNode := nil;
 
-      while GroupIterator.Next(Group) do
-      begin
-        Node := Tree.AddChild(nil);
-        Data := Tree.GetNodeData(Node);
+      var Rows := TSelectorFeed<TGroupData>.Create(Tree, GroupIterator);
+      try
+        while Rows.Next(Group) do
+        begin
+          Node := Rows.AddFlatRow;
+          Data := Tree.GetNodeData(Node);
 
-        Initialize(Data^);
-        Data^ := Group;
+          Initialize(Data^);
+          Data^ := Group;
 
-        if Data^.GroupID = SelectID then
-          SelectedNode := Node;
-      end;
+          if Data^.GroupID = SelectID then
+            SelectedNode := Node;
+        end;
+      finally Rows.Free; end;
 
       SafeSelectNode(Tree, SelectedNode);
     finally

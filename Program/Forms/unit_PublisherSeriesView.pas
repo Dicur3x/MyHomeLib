@@ -3,7 +3,7 @@
 interface
 
 uses
-  Winapi.Windows, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls,
+  Winapi.Windows, Winapi.Messages, System.Classes, Vcl.Controls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.ExtCtrls,
   VirtualTrees, BookTreeView, BookInfoPanel, MHLSimplePanel, MHLSplitter,
   unit_ColorTabs, unit_PublisherList;
 
@@ -30,6 +30,35 @@ type
   end;
 
 implementation
+
+type
+  TPublisherSearchEdit = class(TEdit)
+  private
+    FLastText: string;
+  protected
+    procedure Change; override;
+    procedure WndProc(var Message: TMessage); override;
+  end;
+
+procedure TPublisherSearchEdit.Change;
+begin
+  var Current := Text;
+  if FLastText = Current then Exit;
+  FLastText := Current;
+  inherited;
+end;
+
+procedure TPublisherSearchEdit.WndProc(var Message: TMessage);
+begin
+  inherited;
+  // A dynamically hosted edit may miss the parent's reflected EN_CHANGE.
+  // Check only edits, never poll. Change coalesces the native and fallback paths.
+  case Message.Msg of
+    WM_SETTEXT, WM_CHAR, WM_CUT, WM_CLEAR, WM_PASTE, WM_UNDO, EM_UNDO,
+    EM_REPLACESEL, WM_IME_COMPOSITION: Change;
+    WM_KEYDOWN: if Message.WParam = VK_DELETE then Change;
+  end;
+end;
 
 constructor TPublisherSeriesView.CreateView(AOwner: TComponent;
   Pages: TPageControl; SeriesTemplate: TVirtualStringTree;
@@ -71,7 +100,7 @@ begin
   ClearSearch.Caption := 'X';
   ClearSearch.Hint := 'Очистить поиск';
   ClearSearch.ShowHint := True;
-  Search := TEdit.Create(Self);
+  Search := TPublisherSearchEdit.Create(Self);
   Search.Parent := SearchPanel;
   Search.Align := alClient;
   Search.Hint := 'Название издательской серии';

@@ -75,6 +75,8 @@ type
     function ActiveColumnNames: string;
     procedure Clear;
     procedure RestoreApplied;
+    procedure BeginLoad;
+    function ShowDuringLoad(Node: PVirtualNode; const Book: TBookRecord): Boolean;
     procedure SetCaseSensitive(Tag: Integer; Enabled: Boolean);
     function CaseSensitive(Tag: Integer): Boolean;
     procedure GetOptions(Tag: Integer; Names: TStrings);
@@ -524,6 +526,30 @@ begin
     if FOptionCache.Count >= 8 then FOptionCache.Clear;
     FOptionCache.Add(CacheKey,Sorted); Sorted := nil;
   finally Sorted.Free; Raw.Free; Unique.Free; end;
+end;
+
+// Incremental preview uses the same predicate as the final transactional
+// filter. New groups stay hidden until their first matching book arrives.
+procedure TBookColumnFilters.BeginLoad;
+begin
+  SyncFavoriteKeys;
+  Compile;
+  FHaveResult := False;
+end;
+
+function TBookColumnFilters.ShowDuringLoad(Node: PVirtualNode; const Book: TBookRecord): Boolean;
+begin
+  Result := Matches(Book);
+  if not Result then FTree.IsFiltered[Node] := True
+  else
+  begin
+    Node := Node.Parent;
+    while Assigned(Node) and (Node <> FTree.RootNode) do
+    begin
+      if FTree.IsFiltered[Node] then FTree.IsFiltered[Node] := False;
+      Node := Node.Parent;
+    end;
+  end;
 end;
 
 procedure TBookColumnFilters.Compile;

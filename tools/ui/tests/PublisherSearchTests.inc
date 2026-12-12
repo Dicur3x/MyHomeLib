@@ -97,7 +97,17 @@ var
       Sleep(10);
     until View.PublisherList.Ready or (GetTickCount64 >= Deadline);
     Require(View.PublisherList.Ready, 'Publisher list did not load');
-    View.Search.Text := 'еЖиК';
+    // A hidden VCL edit without a window handle only stores Text. Exercise
+    // the real EN_CHANGE path used when typing in the visible publisher tab.
+    frmMain.Show;
+    Application.ProcessMessages;
+    Require(View.Search.HandleAllocated, 'Publisher search edit was not created');
+    Require(Assigned(View.Search.OnChange), 'Publisher filter has no change handler');
+    Require(View.PublisherList.Ready, 'Publisher filter suspended during tab activation');
+    View.Search.SetFocus;
+    View.Search.SelectAll;
+    for var C in string('еЖиК') do View.Search.Perform(WM_CHAR, Ord(C), 1);
+    Require(View.Search.Text = 'еЖиК', 'Publisher filter did not receive keystrokes');
     Require(List.RootNodeCount = 2, 'Publisher filter did not group name variants or hid the wrong deleted rows');
     SortByCount(List);
     Require(List.Text[List.GetFirst,1] = '2', 'Descending book count is incorrect');

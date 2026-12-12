@@ -138,6 +138,7 @@ type
       FCollection: TBookCollection_SQLite;
       FSystemData: ISystemData;
       FAuthors: TSQLiteQuery;
+      FOpened: Boolean;
       FCount: TSQLiteQuery;
       FCollectionID: Integer; // Active collection's ID at the time the iterator was created
 
@@ -159,6 +160,7 @@ type
       FCollection: TBookCollection_SQLite;
       FSystemData: ISystemData;
       FGenres: TSQLiteQuery;
+      FOpened: Boolean;
       FCount: TSQLiteQuery;
       FCollectionID: Integer; // Active collection's ID at the time the iterator was created
 
@@ -180,6 +182,7 @@ type
       FCollection: TBookCollection_SQLite;
       FSystemData: ISystemData;
       FSeries: TSQLiteQuery;
+      FOpened: Boolean;
       FCount: TSQLiteQuery;
       FCollectionID: Integer; // Active collection's ID at the time the iterator was created
 
@@ -1834,6 +1837,12 @@ end;
 
 function TBookCollection_SQLite.TAuthorIteratorImpl.Next(out AuthorData: TAuthorData): Boolean;
 begin
+  // The first step can sort or aggregate. Run it on the consuming thread.
+  if not FOpened then
+  begin
+    FAuthors.Open;
+    FOpened := True;
+  end;
   Result := not FAuthors.Eof;
 
   if Result then
@@ -1869,7 +1878,6 @@ end;
 
 procedure TBookCollection_SQLite.TAuthorIteratorImpl.PrepareData(const Mode: TAuthorIteratorMode; const FilterValue: PFilterValue);
 var
-  FromList: string;
   Where: string;
   SQLRows: string;
   SQLCount: string;
@@ -1950,23 +1958,17 @@ begin
           );
         end;
 
+        // Read in name-index order. For the visible rows use the indexed
+        // links; materializing and sorting all names delays the first screen.
         if (Where = '') and (BookWhere <> '') then
         begin
           CountsSQL := VisibleSelectorCounts('Author_List', 'AuthorID', BookWhere);
-          FromList := 'Authors a JOIN BookCounts n ON n.ItemID = a.AuthorID';
-          SQLCount := CountsSQL + 'SELECT COUNT(*) FROM ' + FromList;
-          SQLRows := CountsSQL + 'SELECT a.AuthorID, a.LastName, a.FirstName, a.MiddleName, n.BookCount FROM ' +
-            FromList + ' ORDER BY a.LastName, a.FirstName, a.MiddleName';
-        end
-        else
-        begin
-          FromList := 'Authors a ';
-          // Start with filtered names and stop at the first eligible book.
-          AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
-          SQLCount := 'SELECT COUNT(*) FROM ' + FromList + Where;
-          SQLRows := 'SELECT a.AuthorID, a.LastName, a.FirstName, a.MiddleName, (SELECT COUNT(*)' +
-            VisibleLinks + ') FROM ' + FromList + Where + ' ORDER BY a.LastName, a.FirstName, a.MiddleName';
+          SQLCount := CountsSQL + 'SELECT COUNT(*) FROM Authors a JOIN BookCounts n ON n.ItemID = a.AuthorID';
         end;
+        AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
+        if SQLCount = '' then SQLCount := 'SELECT COUNT(*) FROM Authors a ' + Where;
+        SQLRows := 'SELECT a.AuthorID, a.LastName, a.FirstName, a.MiddleName, (SELECT COUNT(*)' +
+          VisibleLinks + ') FROM Authors a ' + Where + ' ORDER BY a.LastName, a.FirstName, a.MiddleName, a.AuthorID';
       end;
 
     else
@@ -1977,13 +1979,7 @@ begin
   SetParams(FCount, Mode);
 
   FAuthors := FCollection.FDatabase.NewQuery(SQLRows);
-  try
-    SetParams(FAuthors, Mode);
-    FAuthors.Open;
-  except
-    FreeAndNil(FAuthors);
-    raise;
-  end;
+  SetParams(FAuthors, Mode);
 end;
 
 
@@ -2014,6 +2010,12 @@ function TBookCollection_SQLite.TGenreIteratorImpl.Next(out GenreData: TGenreDat
 var
   GenreCode: String;
 begin
+  // The first step can sort or aggregate. Run it on the consuming thread.
+  if not FOpened then
+  begin
+    FGenres.Open;
+    FOpened := True;
+  end;
   Result := not FGenres.Eof;
 
   if Result then
@@ -2085,14 +2087,7 @@ begin
     FCount.SetParam(0, FilterValue^.ValueInt);
 
   FGenres := FCollection.FDatabase.NewQuery(SQLRows);
-  try
-    if Mode = gmByBook then
-      FGenres.SetParam(0, FilterValue^.ValueInt);
-    FGenres.Open;
-  except
-    FreeAndNil(FGenres);
-    raise;
-  end;
+  if Mode = gmByBook then FGenres.SetParam(0, FilterValue^.ValueInt);
 end;
 
 
@@ -2132,6 +2127,12 @@ end;
 
 function TBookCollection_SQLite.TSeriesIteratorImpl.Next(out SeriesData: TSeriesData): Boolean;
 begin
+  // The first step can sort or aggregate. Run it on the consuming thread.
+  if not FOpened then
+  begin
+    FSeries.Open;
+    FOpened := True;
+  end;
   Result := not FSeries.Eof;
 
   if Result then
@@ -2206,19 +2207,15 @@ begin
     var CountsSQL := VisibleSelectorCounts('PublisherSeries_List', 'SeriesID', BookWhere);
     var FromList := ' FROM PublisherSeries s JOIN BookCounts n ON n.ItemID = s.SeriesID';
     SelectCount := CountsSQL + 'SELECT COUNT(*)' + FromList;
-    SelectRows := CountsSQL + 'SELECT s.SeriesID, s.SeriesTitle, n.BookCount' + FromList;
   end
   else
-  begin
     SelectCount := WithGenres + 'SELECT COUNT(*) FROM PublisherSeries s ' + Where;
-    SelectRows := WithGenres + 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks +
-      ') FROM PublisherSeries s ' + Where;
-  end;
+  SelectRows := WithGenres + 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks +
+    ') FROM PublisherSeries s ' + Where + ' ORDER BY s.SeriesTitle, s.SeriesID';
   FCount := FCollection.FDatabase.NewQuery(SelectCount);
   SetParams(FCount);
-  FSeries := FCollection.FDatabase.NewQuery(SelectRows + ' ORDER BY s.SeriesTitle');
+  FSeries := FCollection.FDatabase.NewQuery(SelectRows);
   SetParams(FSeries);
-  FSeries.Open;
 end;
 
 procedure TBookCollection_SQLite.TSeriesIteratorImpl.PrepareData(const Mode: TSeriesIteratorMode);
@@ -2290,15 +2287,11 @@ begin
         var CountsSQL := VisibleSelectorCounts('Series_List', 'SeriesID', BookWhere);
         var FromList := ' FROM Series s JOIN BookCounts n ON n.ItemID = s.SeriesID';
         SQLCount := CountsSQL + 'SELECT COUNT(*)' + FromList;
-        SQLRows := CountsSQL + 'SELECT s.SeriesID, s.SeriesTitle, n.BookCount' + FromList;
-      end
-      else
-      begin
-        if BookWhere <> '' then AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
-        SQLCount := 'SELECT COUNT(*) FROM Series s ' + Where;
-        SQLRows := 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks + ') FROM Series s ' + Where;
       end;
-      SQLRows := SQLRows + ' ORDER BY s.SeriesTitle';
+      if BookWhere <> '' then AddToWhere(Where, 'EXISTS (SELECT 1' + VisibleLinks + ')');
+      if SQLCount = '' then SQLCount := 'SELECT COUNT(*) FROM Series s ' + Where;
+      SQLRows := 'SELECT s.SeriesID, s.SeriesTitle, (SELECT COUNT(*)' + VisibleLinks +
+        ') FROM Series s ' + Where + ' ORDER BY s.SeriesTitle, s.SeriesID';
     end;
 
     else
@@ -2309,13 +2302,7 @@ begin
   SetParams(FCount, Mode);
 
   FSeries := FCollection.FDatabase.NewQuery(SQLRows);
-  try
-    SetParams(FSeries, Mode);
-    FSeries.Open;
-  except
-    FreeAndNil(FSeries);
-    raise;
-  end;
+  SetParams(FSeries, Mode);
 end;
 
 

@@ -20,7 +20,8 @@ type
     FRows: TArray<TPublisherRow>;
     FByCount: TArray<Integer>;
     FError: string;
-    FDone: Integer;
+    FDone, FPreviewReady: Integer;
+    FPreview: TArray<TPublisherRow>;
     function Cancelled: Boolean;
   protected
     procedure Execute; override;
@@ -117,6 +118,13 @@ begin
               Row.Key := Query.FieldAsString(1);
               Row.BookCount := Query.FieldAsInt(2);
               Rows.Add(Row);
+              // SQLite has already grouped and ordered these names. Keep an
+              // immutable prefix while the count-sort index is being built.
+              if Rows.Count = 128 then
+              begin
+                FPreview := Rows.ToArray;
+                TInterlocked.Exchange(FPreviewReady, 1);
+              end;
               Query.Next;
             end;
             if not Terminated then
@@ -231,7 +239,19 @@ end;
 
 procedure TPublisherList.FinishLoading(Sender: TObject);
 begin
-  if not FWorker.Done then Exit;
+  if not FWorker.Done then
+  begin
+    if (FSortColumn = 0) and not FDescending and (Trim(FQuery.Text) = '') and
+      (TInterlocked.Exchange(FWorker.FPreviewReady, 0) <> 0) then
+    begin
+      FRows := FWorker.FPreview;
+      SetLength(FMatches, Length(FRows));
+      for var I := 0 to High(FMatches) do FMatches[I] := I;
+      FList.RootNodeCount := Length(FMatches);
+      FList.Invalidate;
+    end;
+    Exit;
+  end;
   FTimer.Enabled := False;
   FWorker.WaitFor;
   FRows := FWorker.FRows;
@@ -245,7 +265,14 @@ end;
 procedure TPublisherList.FilterRows(Sender: TObject);
 var Lookup: string; Count, RestoreIndex, Row, Position: Integer; Node: PVirtualNode;
 begin
-  if not FReady then Exit;
+  if not FReady then
+  begin
+    // A changed sort/filter or a failed worker invalidates the prefix.
+    FList.Clear;
+    FMatches := nil;
+    FRows := nil;
+    Exit;
+  end;
   Lookup := PublisherSearchKey(FQuery.Text);
   SetLength(FMatches, Length(FRows));
   Count := 0;
@@ -347,6 +374,7 @@ procedure TPublisherList.ItemFocused(Sender: TBaseVirtualTree; Node: PVirtualNod
 begin
   if FUpdating or not Assigned(Node) or (Node.Index >= Cardinal(Length(FMatches))) then Exit;
   FPreferredKey := FRows[FMatches[Node.Index]].Key;
+  if not FReady then Exit;
   if Assigned(FOnSelectionChanged) then FOnSelectionChanged(Self);
 end;
 
