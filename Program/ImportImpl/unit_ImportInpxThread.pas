@@ -67,6 +67,7 @@ type
     FFields: array of TFields;
     FParsedSeries: TInpxSeriesItems;
     FUseStoredFolder: Boolean;
+    FAllowExtractedFolders, FExactFileName: Boolean;
     // False (по умолчанию) — collection.info из архива применяется к коллекции.
     // True — свойства коллекции не изменяются: файл может быть чужим, и его
     // URL со скриптом подключения стер бы настройки пользователя.
@@ -96,6 +97,10 @@ type
   public
     constructor Create(const CollectionID: Integer; const INPXFileName: string; GenresType: TGenresType);
   end;
+
+// Returns a relative directory including the final separator. A real archive
+// always wins, and two possible directories are not a safe deletion target.
+function ExtractedInpxFolder(const Root, ArchiveName: string): string;
 
 implementation
 
@@ -182,6 +187,45 @@ begin
   end;
 end;
 
+function ExtractedInpxFolder(const Root, ArchiveName: string): string;
+var Base, Found: string; Attr: DWORD;
+begin
+  Result:='';
+  if (Root='') or not TPath.IsPathRooted(Root) or not IsArchiveExt(ArchiveName) then Exit;
+  Base:=ChangeFileExt(ArchiveName,'');
+  if (Base='') or (Base<>ExtractFileName(Base)) or (Base<>CleanFileName(Base)) then Exit;
+  Found:='';
+  for var Name in [Base+ZIP_EXTENSION,Base+SEVENZIP_ARCHIVE_EXTENSION,Base] do
+  begin
+    Attr:=GetFileAttributes(PChar(TPath.Combine(Root,Name)));
+    if Attr=INVALID_FILE_ATTRIBUTES then
+    begin
+      if not (GetLastError in [ERROR_FILE_NOT_FOUND,ERROR_PATH_NOT_FOUND]) then Exit;
+      Continue;
+    end;
+    if (Attr and FILE_ATTRIBUTE_DIRECTORY)=0 then
+    begin
+      if Name<>Base then Exit;
+      Continue;
+    end;
+    if (Found<>'') or (Attr and FILE_ATTRIBUTE_REPARSE_POINT<>0) then Exit;
+    Found:=Name;
+  end;
+  if Found<>'' then Result:=IncludeTrailingPathDelimiter(Found);
+end;
+
+function CanBindExtractedBook(const Book: TBookRecord): Boolean;
+begin
+  // Only flat, unchanged member names may become ordinary file paths.
+  // Never turn a sanitised name into a reference to a different file.
+  Result:=(Book.FileName<>'') and (Length(Book.FileExt)>1) and
+    (Book.FileName=ExtractFileName(Book.FileName)) and not Book.FileName.Contains('/') and
+    not IsArchiveExt(Book.FileName);
+  if not Result then Exit;
+  for var I:=2 to Length(Book.FileExt) do
+    if not CharInSet(Book.FileExt[I],['a'..'z','A'..'Z','0'..'9']) then Exit(False);
+end;
+
 procedure TImportInpxThreadBase.ParseData(const input: string;
   const OnlineCollection: Boolean; var R: TBookRecord; Params: TStringList);
 var
@@ -199,6 +243,7 @@ var
   Max: Integer;
 begin
   R.Clear;
+  FExactFileName:=False;
   SetLength(FParsedSeries, 0);
   SeriesTitles := '';
   SeriesNumbers := '';
@@ -285,7 +330,10 @@ begin
           SeriesNumbers := Params[i];
 
         flFile:
-          R.FileName := CheckSymbols(Trim(Params[i]));
+          begin
+            R.FileName := CheckSymbols(Trim(Params[i]));
+            FExactFileName := R.FileName = Params[i];
+          end;
 
         flExt:
           begin
@@ -447,6 +495,8 @@ var
   R: TBookRecord;
   filesProcessed: Integer;
   CurrentFile: string;
+  IndexArchive, ExtractedFolder: string;
+  ExtractedFolders: TDictionary<string,string>;
   IsOnline: Boolean;
   Reader: TInpLineReader;
   InputLine: string;
@@ -490,7 +540,8 @@ begin
   collectionCode := BookCollection.CollectionCode;
 
   IsOnline := isOnlineCollection(collectionCode);
-  CollectionRoot := BookCollection.GetProperty(PROP_ROOTFOLDER);
+  // The system database may store a path relative to the portable work folder.
+  CollectionRoot := Settings.ExpandCollectionRoot(BookCollection.GetProperty(PROP_ROOTFOLDER));
 
   SetLength(FFields, 0);
   FUseStoredFolder := False;
@@ -500,6 +551,7 @@ begin
   Cache := nil;
   ImportedBooks := nil;
   ArchiveEntries := nil;
+  ExtractedFolders:=nil;
   SqlGenres := nil;
 
   BookCollection.StartBatchUpdate;
@@ -535,6 +587,8 @@ begin
       StructureInfo := DEFAULTSTRUCTURE;
 
     GetFields(StructureInfo);
+    if FAllowExtractedFolders and FUseStoredFolder and not IsOnline then
+      ExtractedFolders:=TDictionary<string,string>.Create;
 
     // Предыдущий проход: собираем .inp-члены архива и их распакованные
     // размеры. Размер находится в центральном каталоге zip, чтение ничего не
@@ -583,6 +637,17 @@ begin
         // millions of path strings for the entire import (important for x86).
         ImportedBooks.Clear;
         ArchiveEntries.Clear;
+        ExtractedFolder:='';
+        if not IsOnline and not FUseStoredFolder then
+        begin
+          // All rows of a conventional .inp share the same container.
+          IndexArchive:=ChangeFileExt(CurrentFile,ZIP_EXTENSION);
+          if not FKeepIndexArchiveNames and FileExists(TPath.Combine(CollectionRoot,
+            ChangeFileExt(CurrentFile,SEVENZIP_ARCHIVE_EXTENSION))) then
+            IndexArchive:=ChangeFileExt(CurrentFile,SEVENZIP_ARCHIVE_EXTENSION);
+          if FAllowExtractedFolders then
+            ExtractedFolder:=ExtractedInpxFolder(CollectionRoot,IndexArchive);
+        end;
         Reader := TInpLineReader.Create(Zip, InpEntries[i].Index, Settings.TempPath,
           function: Boolean begin
             if Assigned(FImportCheck) then FImportCheck;
@@ -630,16 +695,7 @@ begin
               Include(R.BookProps, bpIsLocal);
               if not FUseStoredFolder then
               begin
-                // Conventional INPX uses matching ZIP archives.  FLibrary's
-                // compact torrent keeps the same member base name but stores
-                // books in 7z.  Prefer an existing 7z without changing the
-                // behaviour of ordinary collections.
-                if not FKeepIndexArchiveNames and FileExists(TPath.Combine(CollectionRoot,
-                  ChangeFileExt(CurrentFile, SEVENZIP_ARCHIVE_EXTENSION))) then
-                  R.Folder := ChangeFileExt(CurrentFile,
-                    SEVENZIP_ARCHIVE_EXTENSION)
-                else
-                  R.Folder := ChangeFileExt(CurrentFile, ZIP_EXTENSION);
+                R.Folder:=IndexArchive;
                 // A multi-series INPX repeats the same physical file on several
                 // lines. Count unique archive entries so subsequent files keep
                 // their real zero-based index.
@@ -650,6 +706,19 @@ begin
                   ArchiveEntries.Add(ArchiveEntryKey, R.InsideNo);
                 end;
               end
+              else if Assigned(ExtractedFolders) and not ExtractedFolders.TryGetValue(R.Folder,ExtractedFolder) then
+              begin
+                // Combined INPX distributes rows of one archive across many
+                // genre files. Cache misses as well as hits, bounded on x86.
+                ExtractedFolder:=ExtractedInpxFolder(CollectionRoot,R.Folder);
+                if ExtractedFolders.Count>=16384 then ExtractedFolders.Clear;
+                ExtractedFolders.Add(R.Folder,ExtractedFolder);
+              end;
+              if (ExtractedFolder<>'') and FExactFileName and CanBindExtractedBook(R) then
+              begin
+                R.Folder:=ExtractedFolder;
+                R.InsideNo:=0;
+              end;
             end;
 
             try
@@ -772,6 +841,7 @@ begin
     FreeAndNil(Zip);
     FreeAndNil(Reader);
     FreeAndNil(SqlGenres);
+    FreeAndNil(ExtractedFolders);
     FreeAndNil(ArchiveEntries);
     FreeAndNil(ImportedBooks);
     FreeAndNil(Cache);
@@ -799,6 +869,9 @@ begin
   inherited Create(CollectionID);
   FInpxFileName := INPXFileName;
   FGenresType := GenresType;
+  // Resolve only during creation. Snapshot, comparison and update workers
+  // must retain the paths supplied by the publisher.
+  FAllowExtractedFolders:=True;
 end;
 
 procedure TImportInpxThread.WorkFunction;

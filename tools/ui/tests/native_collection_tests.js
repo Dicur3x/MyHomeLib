@@ -152,7 +152,7 @@ modes.push('export-cache-lifecycle');
 modes.push('save-settings-sync');
 modes.push('script-export-paths');
 modes.push('catalog-metadata-editor','selector-counts','export-progress-colors');
-const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source', 'save-catalogue-metadata'];
+const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source', 'packing-inpx-metadata', 'save-catalogue-metadata'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','send-files','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "unified-book-import": [
@@ -415,10 +415,15 @@ function filterCaptionPasses(subcase) {
     `PASS annotation caption complete theme=${dark}`];
 }
 function requiredPasses(executable, mode) {
+  if (mode==='packing-inpx-metadata') return [
+    'PASS packing restart restores selected INPX and profile once and rejects changed inputs',
+    'PASS packed INPX replaces authors genres and primary series for changed and retained payloads without duplicate memberships'];
   if (mode==='inpx-local-source') return [
     'PASS local INPX source without server selected download missing file and backwards navigation',
     'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
-    'PASS local INPX wizard finds nested archives and imports version.inf'];
+    'PASS local INPX wizard finds nested archives and imports version.inf',
+    'PASS INPX opens extracted folders with and without .zip, deletes a single file, preserves neighbours and prefers real archives',
+    'PASS combined INPX wizard resolves stored FB2 and USR folders, reads an inner ZIP and deletes only selected files'];
   if (mode==='export-progress-colors') return ['PASS export progress draws readable theme text'];
   if (mode==='selector-counts') return ['PASS selector counts sort numerically, retain hierarchy and follow catalog visibility'];
   if (mode==='catalog-metadata-editor') return ['PASS custom genre accepts arbitrary text', 'PASS ordinary catalog action updates complete book metadata for an unmounted archive, retaining unrelated data', 'PASS FB2 metadata copy writes edited fields', 'PASS in-place FB2 writes the original file', 'PASS in-place ZIP metadata keeps the neighboring entry', 'PASS in-place solid 7z keeps the neighboring entry', 'PASS EPUB metadata copy preserves the identifier', 'PASS in-place EPUB keeps the resources in the original file'];
@@ -659,7 +664,7 @@ function run(executable, mode, subcase = "") {
   if (!absolute.startsWith(expectedRoot) || !path.basename(absolute).startsWith("HomeLibRu-native-")) throw new Error("Unsafe temporary path.");
   try {
     stage(folder, executable, mode);
-    if (mode === 'catalog-metadata-editor') {
+    if (mode === 'catalog-metadata-editor' || mode === 'packing-inpx-metadata') {
       for (const name of ['python', '7zip']) {
         fs.cpSync(path.join(runtime, 'tools', name), path.join(folder, 'tools', name), {recursive: true});
       }

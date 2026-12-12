@@ -63,7 +63,7 @@ uses
   unit_Errors,
   unit_Consts,
   unit_Globals,
-  unit_MHLArchiveHelpers,
+  unit_MHLArchiveHelpers, unit_ImportInpxThread,
   unit_MetabibReader, unit_CollectionSpace, unit_Settings;
 
 resourcestring
@@ -77,41 +77,83 @@ rstrShowCollectionType = 'Укажите название коллекции.';
 {$R *.dfm}
 
 function SuggestInpxBooksFolder(Archive: TMHLZip; const IndexFile: string): string;
-var IndexFolder, Member: string; ArchiveNames: TList<string>;
-  function ContainsBookArchive(const Folder: string): Boolean;
+var IndexFolder, Member: string; ArchiveNames: TDictionary<string,Byte>;
+  Children: TList<string>; Budget: Integer;
+
+  procedure AddName(const Name: string);
+  var Base: string;
   begin
-    for var BaseName in ArchiveNames do
-      if FileExists(TPath.Combine(Folder,BaseName+ZIP_EXTENSION)) or
-        FileExists(TPath.Combine(Folder,BaseName+SEVENZIP_ARCHIVE_EXTENSION)) then Exit(True);
-    Result:=False;
+    Base:=ChangeFileExt(Name,'');
+    if (Base<>'') and (Base=ExtractFileName(Base)) and (Base=CleanFileName(Base)) then
+      ArchiveNames.AddOrSetValue(UpperCase(Base),0);
   end;
+
+  function ContainsBooks(const Folder: string; CollectChildren: Boolean): Boolean;
+  var Item: TSearchRec; Path, Base: string;
+  begin
+    Result:=False;
+    Path:=IncludeTrailingPathDelimiter(Folder);
+    if System.SysUtils.FindFirst(Path+'*',faAnyFile,Item)<>0 then Exit;
+    try
+      repeat
+        Dec(Budget);
+        if Budget<=0 then Exit;
+        if (Item.Name='.') or (Item.Name='..') or (Item.Attr and FILE_ATTRIBUTE_REPARSE_POINT<>0) then Continue;
+        Base:=UpperCase(Item.Name);
+        if Item.Attr and faDirectory<>0 then
+        begin
+          if IsArchiveExt(Base) then Base:=ChangeFileExt(Base,'');
+          if ArchiveNames.ContainsKey(Base) then
+          begin
+            if ExtractedInpxFolder(Folder,Base+ZIP_EXTENSION)<>'' then Exit(True);
+          end
+          else if CollectChildren then Children.Add(Path+Item.Name);
+        end
+        else if IsArchiveExt(Base) and ArchiveNames.ContainsKey(ChangeFileExt(Base,'')) then
+          Exit(True);
+      until System.SysUtils.FindNext(Item)<>0;
+    finally System.SysUtils.FindClose(Item); end;
+  end;
+
 begin
   Result:='';
   IndexFolder:=ExtractFileDir(TPath.GetFullPath(IndexFile));
-  ArchiveNames:=TList<string>.Create;
+  ArchiveNames:=TDictionary<string,Byte>.Create;
+  Children:=TList<string>.Create;
   try
-    // Match only flat index members. Catalogues with explicit book folders may
-    // have an arbitrary layout and can still select their root manually.
-    for var I:=0 to Archive.FileCount-1 do
-    begin
-      Member:=Archive.FileNames[I];
-      if (Member<>ExtractFileName(Member)) or Member.Contains('/') or Member.Contains(':') or
-        not SameText(ExtractFileExt(Member),INP_EXTENSION) or SameText(Member,EXTRA_INP_FILENAME) then Continue;
-      ArchiveNames.Add(ChangeFileExt(Member,''));
-    end;
+    // Combined catalogues group .inp members by genre. Physical names are
+    // listed separately. Never let a malformed optional hint block import.
+    if Archive.Find('archives.info') and (Archive.LastSize>0) and (Archive.LastSize<=1024*1024) then
+      try
+        for var Line in Archive.ExtractToString('archives.info').Split([#10]) do
+          if IsArchiveExt(Trim(Line)) then AddName(Trim(Line));
+      except
+        on E:Exception do ArchiveNames.Clear;
+      end;
+    if ArchiveNames.Count=0 then
+      for var I:=0 to Archive.FileCount-1 do
+      begin
+        Member:=Archive.FileNames[I];
+        if SameText(ExtractFileExt(Member),INP_EXTENSION) and not SameText(Member,EXTRA_INP_FILENAME) then
+          AddName(Member);
+      end;
     if ArchiveNames.Count=0 then Exit;
-    if ContainsBookArchive(IndexFolder) then Exit(IndexFolder);
-    try
-      for var Folder in TDirectory.GetDirectories(IndexFolder) do
-        if ContainsBookArchive(Folder) then
-        begin
-          if Result<>'' then Exit('');
-          Result:=Folder;
-        end;
-    except
-      on E: EInOutError do Result:='';
+    // One bounded directory pass instead of probing every .inp in every
+    // child folder on the UI thread. The user can always pick a root.
+    Budget:=16384;
+    if ContainsBooks(IndexFolder,True) then Exit(IndexFolder);
+    if Children.Count>256 then Exit;
+    for var Folder in Children do
+    begin
+      if Budget<=0 then Exit('');
+      if ContainsBooks(Folder,False) then
+      begin
+        if Result<>'' then Exit('');
+        Result:=Folder;
+      end;
     end;
-  finally ArchiveNames.Free; end;
+    if Budget<=0 then Result:='';
+  finally Children.Free; ArchiveNames.Free; end;
 end;
 
 function TframeNCWNameAndLocation.GetCollectionDataFromINPX: boolean;

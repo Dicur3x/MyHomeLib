@@ -92,12 +92,24 @@ begin
   MemberIndex:=TBookDeletionMemberIndex.Create(Inventory.Names,Inventory.UnflaggedUtf8Names);
 end;
 
-function SourceKey(const Path: string): string;
+function SourceKey(const Path: string; ArchiveLocator: Boolean = False): string;
 begin
   try Result:=Copy(ArchiveDeletionSourceIdentity(Path),1,25);
-  except on E:EOSError do
-    if E.ErrorCode in [ERROR_FILE_NOT_FOUND,ERROR_PATH_NOT_FOUND,ERROR_NOT_READY] then Result:=''
-    else raise;
+  except
+    on E:EOSError do
+    begin
+      if E.ErrorCode in [ERROR_FILE_NOT_FOUND,ERROR_PATH_NOT_FOUND,ERROR_NOT_READY] then Exit('');
+      // A stale archive locator can name a directory after extraction.
+      // Windows denies opening it as a file. Such a directory cannot be an
+      // alias for the selected archive. Keep real file/ACL errors fatal.
+      if ArchiveLocator and (E.ErrorCode=ERROR_ACCESS_DENIED) then
+      begin
+        var Attr:=GetFileAttributes(PChar(DeletionNativePath(Path)));
+        if (Attr<>INVALID_FILE_ATTRIBUTES) and
+          (Attr and (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT)=FILE_ATTRIBUTE_DIRECTORY) then Exit('');
+      end;
+      raise;
+    end;
   end;
 end;
 
@@ -314,7 +326,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           Path:=ExpandFileName(Book.GetBookFileName);
           if not Paths.TryGetValue(Path,Key) then
           begin
-            Key:=SourceKey(Path);
+            Key:=SourceKey(Path,Format in [bfFb2Archive,bfRawArchive]);
             CheckPictureOwners(Path,Key);
             // Cache each distinct source, not each row in a large catalogue.
             if Paths.Count<65536 then Paths.Add(Path,Key);
@@ -411,7 +423,7 @@ var Targets:TObjectDictionary<string,TCheckedArchive>; Paths:TDictionary<string,
           Path:=ExpandFileName(Book.GetBookFileName);
           if not Paths.TryGetValue(Path,Key) then
           begin
-            Key:=SourceKey(Path); CheckPictureOwners(Path,Key);
+            Key:=SourceKey(Path,True); CheckPictureOwners(Path,Key);
             if Paths.Count<65536 then Paths.Add(Path,Key);
           end;
           Inspect:=Targets.ContainsKey(Key);
