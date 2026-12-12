@@ -1174,6 +1174,12 @@ type
 
     FLastLetterA: TToolButton;
     FLastLetterS: TToolButton;
+    FCompactAuthors, FCompactSeries: TToolBar;
+    FCompactAlphabetItem: TMenuItem;
+    FAlphabetWorker: TAlphabetLoader;
+    FAlphabetTimer: TTimer;
+    FAlphabetPending, FAlphabetReady: Boolean;
+    FAuthorLetters, FSeriesLetters: string;
 
     FColumnReset: array[0..PAGE_PUBLISHERS] of TButton;
     FSortSettings: array [0 .. PAGE_PUBLISHERS] of TSortSetting;
@@ -1339,6 +1345,12 @@ type
     procedure EditCatalogGenresClick(Sender: TObject);
     procedure RefreshGenrePresentation;
     procedure ReloadGenreSelector;
+    procedure CreateCompactAlphabets;
+    procedure UpdateAlphabets;
+    procedure ToggleCompactAlphabet(Sender: TObject);
+    procedure QueueAlphabetRefresh;
+    procedure StopAlphabetRefresh;
+    procedure AlphabetTimer(Sender: TObject);
     procedure StartGenreCounts;
     procedure StopGenreCounts;
     procedure GenreCountsTimer(Sender: TObject);
@@ -2153,10 +2165,7 @@ begin
   tlbrMain.Visible := Settings.ShowToolbar;
   UpdateThemeToolbar;
   tlbrEdit.Visible := Settings.EditToolBarVisible;
-  tbarAuthorsRus.Visible := Settings.ShowRusBar;
-  tbarSeriesRus.Visible := Settings.ShowRusBar;
-  tbarAuthorsEng.Visible := Settings.ShowEngBar;
-  tbarSeriesEng.Visible := Settings.ShowEngBar;
+  UpdateAlphabets;
   StatusBar.Visible := Settings.ShowStatusBar;
   if Settings.ManualInfoPanelHeight > 0 then
     SetInfoPanelHeight(MulDiv(Settings.ManualInfoPanelHeight, ipnlAuthors.Font.PixelsPerInch, 96))
@@ -2876,6 +2885,7 @@ end;
 
 procedure TfrmMain.InvalidatePublishers;
 begin
+  QueueAlphabetRefresh;
   Exclude(FLoadedBookViews, PublishersView);
   FPublishers.SearchTimer.Enabled := False;
   FPublishers.PublisherList.Invalidate;
@@ -3250,6 +3260,7 @@ begin
   for I:=Low(FBookReviews) to High(FBookReviews) do
     if Assigned(FBookReviews[I]) then FBookReviews[I].Cancel;
   FStaleSelectors := [];
+  StopAlphabetRefresh;
   StopGenreCounts;
   FGenreCountsReady := False;
   FBookListCancelled := False;
@@ -3671,6 +3682,8 @@ begin
     FIgnoreAuthorChange := False;
     Screen.Cursor := SavedCursor;
   end;
+  UpdateAlphabets;
+  QueueAlphabetRefresh;
   RefreshCollectionCompressionOffer;
 end;
 
@@ -5427,6 +5440,7 @@ begin
 
   FLastLetterA := tbarAuthorsRus.Buttons[0];
   FLastLetterS := tbarSeriesRus.Buttons[0];
+  CreateCompactAlphabets;
 
   FLastAuthorID := MHL_INVALID_ID;
   FLastAuthorBookID.Clear;
@@ -7596,6 +7610,8 @@ procedure TfrmMain.FormDestroy(Sender: TObject);
 var I: Integer; Message: TMsg;
 begin
   FreeAndNil(FCoverGrid);
+  StopAlphabetRefresh;
+  FreeAndNil(FAlphabetTimer);
   StopGenreCounts;
   FreeAndNil(FGenreCountsTimer);
   FreeAndNil(FLiveFolderTimer);
@@ -9911,6 +9927,13 @@ begin
   Assert(Assigned(Result));
 end;
 
+procedure SyncLetter(Bar: TToolBar; const Selected: string);
+begin
+  if not Assigned(Bar) then Exit;
+  for var I := 0 to Bar.ButtonCount - 1 do
+    Bar.Buttons[I].Down := Bar.Buttons[I].Caption = Selected;
+end;
+
 function TfrmMain.InternalSetAuthorFilter(Button: TToolButton): string;
 begin
   Assert(Assigned(FCollection));
@@ -9918,6 +9941,7 @@ begin
     FLastLetterA.Down := False;
   FLastLetterA := Button;
   FLastLetterA.Down := True;
+  SyncLetter(FCompactAuthors, Button.Caption);
 
   Result := Char.ToUpper(Button.Caption);
 
@@ -9971,6 +9995,7 @@ begin
     FLastLetterS.Down := False;
   FLastLetterS := Button;
   FLastLetterS.Down := True;
+  SyncLetter(FCompactSeries, Button.Caption);
 
   Result := Char.ToUpper(Button.Caption);
 
@@ -11481,7 +11506,11 @@ begin
     Exclude(FLoadedBookViews,FavoritesView);
     if View<>FavoritesView then Exit;
   end;
-  if RemoveRecords then FStaleSelectors:=FStaleSelectors+[AuthorsView,SeriesView];
+  if RemoveRecords then
+  begin
+    FStaleSelectors:=FStaleSelectors+[AuthorsView,SeriesView];
+    QueueAlphabetRefresh;
+  end;
   GetActiveTree(Tree);
   if not Assigned(Tree) or (View=DownloadView) then
   begin RefreshBookMetadataViews(CollectionID); Exit; end;
@@ -12117,6 +12146,7 @@ begin
         Data.MiddleName := MidName;
 
         FCollection.UpdateAuthor(Data);
+        QueueAlphabetRefresh;
         tvAuthors.RepaintNode(tvAuthors.GetFirstSelected);
       end;
     end;
@@ -12545,6 +12575,146 @@ begin
   UpdateThemeToolbar;
 end;
 
+procedure TfrmMain.CreateCompactAlphabets;
+  function BuildBar(Source: TToolBar; const ControlName: string): TToolBar;
+  begin
+    Result := TToolBar.Create(Self);
+    Result.Name := ControlName;
+    Result.Visible := False;
+    Result.Parent := Source.Parent;
+    Result.Align := alTop;
+    Result.AlignWithMargins := True;
+    Result.ShowCaptions := True;
+    Result.List := True;
+    Result.Font.Assign(Source.Font);
+    Result.ButtonWidth := Source.ButtonWidth;
+    Result.ButtonHeight := Source.ButtonHeight;
+    Result.Constraints.MinHeight := Source.Constraints.MinHeight;
+    Result.DrawingStyle := Source.DrawingStyle;
+    Result.Wrapable := False;
+    Result.DisableAlign;
+    try
+      for var Letter in ALPHA_FILTER_ALL + ALPHA_FILTER_NON_ALPHA + CYRILLIC_ALPHABET + LATIN_ALPHABET do
+      begin
+        var Button := TToolButton.Create(Result);
+        Button.Left := Result.ButtonCount * Result.ButtonWidth;
+        Button.Caption := Letter;
+        Button.ImageIndex := -1;
+        Button.OnClick := Source.Buttons[0].OnClick;
+        Button.Parent := Result;
+      end;
+    finally Result.EnableAlign; end;
+    Result.Wrapable := True;
+    Result.AutoSize := True;
+  end;
+begin
+  FCompactAuthors := BuildBar(tbarAuthorsRus, 'CompactAuthorAlphabet');
+  FCompactSeries := BuildBar(tbarSeriesRus, 'CompactSeriesAlphabet');
+  FCompactAlphabetItem := TMenuItem.Create(Self);
+  FCompactAlphabetItem.Name := 'miCompactAlphabet';
+  FCompactAlphabetItem.Caption := 'Компактный алфавит';
+  FCompactAlphabetItem.Hint := 'Показывать буквы с данными в общей строке для обоих языков';
+  FCompactAlphabetItem.OnClick := ToggleCompactAlphabet;
+  miShowEngAlphabet.Parent.Insert(miShowEngAlphabet.MenuIndex + 1, FCompactAlphabetItem);
+  FAlphabetTimer := TTimer.Create(Self);
+  FAlphabetTimer.Enabled := False;
+  FAlphabetTimer.Interval := 100;
+  FAlphabetTimer.OnTimer := AlphabetTimer;
+end;
+
+procedure TfrmMain.UpdateAlphabets;
+  procedure Apply(Bar, Russian, English: TToolBar; Last: TToolButton; const Letters: string);
+  var Letter: string; ShowLetter: Boolean;
+  begin
+    Bar.Parent.DisableAlign;
+    try
+      Russian.Visible := Settings.ShowRusBar and not Settings.CompactAlphabet;
+      English.Visible := Settings.ShowEngBar and not Settings.CompactAlphabet;
+      Bar.Visible := Settings.CompactAlphabet and (Settings.ShowRusBar or Settings.ShowEngBar);
+      if not Bar.Visible then
+      begin
+        SyncLetter(Russian, Last.Caption);
+        SyncLetter(English, Last.Caption);
+        Exit;
+      end;
+      Bar.DisableAlign;
+      try
+        for var I := 0 to Bar.ButtonCount - 1 do
+        begin
+          Letter := Bar.Buttons[I].Caption;
+          ShowLetter := (Letter = ALPHA_FILTER_ALL) or (Letter = ALPHA_FILTER_NON_ALPHA) or
+            (((Settings.ShowRusBar and (Pos(Letter, CYRILLIC_ALPHABET) > 0)) or
+              (Settings.ShowEngBar and (Pos(Letter, LATIN_ALPHABET) > 0))) and
+              (not FAlphabetReady or (Pos(Letter, Letters) > 0)));
+          Bar.Buttons[I].Visible := ShowLetter;
+        end;
+        SyncLetter(Bar, Last.Caption);
+      finally Bar.EnableAlign; end;
+    finally Bar.Parent.EnableAlign; end;
+  end;
+begin
+  FCompactAlphabetItem.Checked := Settings.CompactAlphabet;
+  Apply(FCompactAuthors,tbarAuthorsRus,tbarAuthorsEng,FLastLetterA,FAuthorLetters);
+  Apply(FCompactSeries,tbarSeriesRus,tbarSeriesEng,FLastLetterS,FSeriesLetters);
+end;
+
+procedure TfrmMain.ToggleCompactAlphabet(Sender: TObject);
+begin
+  Settings.CompactAlphabet := not Settings.CompactAlphabet;
+  UpdateAlphabets;
+  if Settings.CompactAlphabet then QueueAlphabetRefresh else StopAlphabetRefresh;
+end;
+
+procedure TfrmMain.QueueAlphabetRefresh;
+begin
+  if not Settings.CompactAlphabet or not Assigned(FAlphabetTimer) or not Assigned(FCollection) then Exit;
+  FAlphabetPending := True;
+  if Assigned(FAlphabetWorker) then FAlphabetWorker.Terminate;
+  FAlphabetTimer.Enabled := True;
+end;
+
+procedure TfrmMain.StopAlphabetRefresh;
+begin
+  if Assigned(FAlphabetTimer) then FAlphabetTimer.Enabled := False;
+  FAlphabetReady := False;
+  FAlphabetPending := False;
+  if Assigned(FAlphabetWorker) then FAlphabetWorker.Terminate;
+  FreeAndNil(FAlphabetWorker);
+end;
+
+procedure TfrmMain.AlphabetTimer(Sender: TObject);
+begin
+  if FInvisible or FFormBusy or FBookListLoading or FStartupLoading then Exit;
+  if Assigned(FAlphabetWorker) then
+  begin
+    if not FAlphabetWorker.Finished then Exit;
+    if not FAlphabetPending then
+    begin
+      FAlphabetReady := not Assigned(FAlphabetWorker.FatalException);
+      FAuthorLetters := FAlphabetWorker.AuthorLetters;
+      FSeriesLetters := FAlphabetWorker.SeriesLetters;
+    end;
+    FreeAndNil(FAlphabetWorker);
+  end;
+  FAlphabetTimer.Enabled := False;
+  if FAlphabetPending and Settings.CompactAlphabet and Assigned(FCollection) then
+  begin
+    FAlphabetPending := False;
+    try
+      FAlphabetWorker := TAlphabetLoader.Create(
+        FSystemData.GetCollectionInfo(FCollection.CollectionID).DBFileName, Settings.TempPath,
+        FCollection.GetHideDeleted, FCollection.GetShowLocalOnly);
+      FAlphabetWorker.Start;
+      FAlphabetTimer.Enabled := True;
+      Exit;
+    except
+      FreeAndNil(FAlphabetWorker);
+      FAlphabetReady := False;
+    end;
+  end;
+  UpdateAlphabets;
+end;
+
 procedure TfrmMain.ShowRusAlphabetUpdate(Sender: TObject);
 begin
   acShowRusAlphabet.Checked := Settings.ShowRusBar;
@@ -12553,8 +12723,7 @@ end;
 procedure TfrmMain.ShowRusAlphabetExecute(Sender: TObject);
 begin
   Settings.ShowRusBar := not Settings.ShowRusBar;
-  ChangeToolbarVisability(FAuthorBars, tbarAuthorsRus, Settings.ShowRusBar);
-  ChangeToolbarVisability(FSerieBars, tbarSeriesRus, Settings.ShowRusBar);
+  UpdateAlphabets;
 end;
 
 procedure TfrmMain.ShowEngAlphabetUpdate(Sender: TObject);
@@ -12565,8 +12734,7 @@ end;
 procedure TfrmMain.ShowEngAlphabetExecute(Sender: TObject);
 begin
   Settings.ShowEngBar := not Settings.ShowEngBar;
-  ChangeToolbarVisability(FAuthorBars, tbarAuthorsEng, Settings.ShowEngBar);
-  ChangeToolbarVisability(FSerieBars, tbarSeriesEng, Settings.ShowEngBar);
+  UpdateAlphabets;
 end;
 
 procedure TfrmMain.ShowEditToolbarUpdate(Sender: TObject);
@@ -13429,6 +13597,13 @@ end;
 procedure TfrmMain.NotifyFavoriteCatalogChanged(const CollectionIDs: TArray<Integer>);
 var Collection: IBookCollection; Descriptor: TAuthorFavoriteCollection; Seen: TDictionary<Integer, Boolean>;
 begin
+  if Assigned(FCollection) and not (csDestroying in ComponentState) then
+    for var ChangedID in CollectionIDs do
+      if ChangedID = FCollection.CollectionID then
+      begin
+        QueueAlphabetRefresh;
+        Break;
+      end;
   if not Assigned(FFavoriteQueue) or (csDestroying in ComponentState) then Exit;
   if not Assigned(FFavoriteStore) then
   begin

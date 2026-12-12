@@ -213,6 +213,7 @@ type
     FShowToolbar: Boolean;
     FShowRusBar: Boolean;
     FShowEngBar: Boolean;
+    FCompactAlphabet: Boolean;
     FShowStatusBar: Boolean;
 
     FDoNotShowDeleted: Boolean;
@@ -362,6 +363,7 @@ type
     property ShowToolbar: Boolean read FShowToolbar write FShowToolbar;
     property ShowRusBar: Boolean read FShowRusBar write FShowRusBar;
     property ShowEngBar: Boolean read FShowEngBar write FShowEngBar;
+    property CompactAlphabet: Boolean read FCompactAlphabet write FCompactAlphabet;
     property EditToolBarVisible: Boolean read FEditToolBarVisible write FEditToolBarVisible;
     property ShowStatusBar: Boolean read FShowStatusBar write FShowStatusBar;
 
@@ -888,6 +890,7 @@ begin
     FShowToolbar := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowToolbar', True);
     FShowRusBar := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowRusABC', True);
     FShowEngBar := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowEngABC', True);
+    FCompactAlphabet := iniFile.ReadBool(BEHAVIOR_SECTION, 'CompactAlphabet', True);
     FShowStatusBar := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowStatusBar', True);
 
     FShowInfoPanel := iniFile.ReadBool(BEHAVIOR_SECTION, 'CoverPanel', True);
@@ -1078,6 +1081,7 @@ begin
     iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowToolbar', FShowToolbar);
     iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowRusABC', FShowRusBar);
     iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowEngABC', FShowEngBar);
+    iniFile.WriteBool(BEHAVIOR_SECTION, 'CompactAlphabet', FCompactAlphabet);
     iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowStatusBar', FShowStatusBar);
 
     iniFile.WriteBool(BEHAVIOR_SECTION, 'DoNotShowDeleted', FDoNotShowDeleted);

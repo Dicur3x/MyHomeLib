@@ -475,6 +475,7 @@ function requiredPasses(executable, mode) {
     'PASS startup diagnostics distinguish the visible window from collection readiness',
     'PASS streamed alphabet theme=1 ppi=192',
     'PASS tree text and headers fit theme=1 ppi=192',
+    'PASS compact author and series alphabets show only data initials and shared controls',
     'PASS streamed alphabets preserve exact letters order geometry and real author series filter actions',
     'PASS catalogue benchmark applies the visible search fields and verifies both results',
     'PASS actual catalogue startup phase profile completed',

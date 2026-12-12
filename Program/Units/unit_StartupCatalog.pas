@@ -47,6 +47,18 @@ type
     property Error: string read FError;
   end;
 
+  TAlphabetLoader = class(TThread)
+  private
+    FFileName, FTempDirectory: string;
+    FHideDeleted, FLocalOnly: Boolean;
+    function Cancelled: Boolean;
+  protected
+    procedure Execute; override;
+  public
+    AuthorLetters, SeriesLetters: string;
+    constructor Create(const FileName, TempDirectory: string; HideDeleted, LocalOnly: Boolean);
+  end;
+
   TGenreCountsLoader = class(TThread)
   private
     FFileName, FTempDirectory: string;
@@ -93,6 +105,60 @@ implementation
 
 uses System.Character, System.Variants, SQLiteWrap,
   unit_Consts, unit_SystemDatabase_SQLite;
+
+constructor TAlphabetLoader.Create(const FileName, TempDirectory: string; HideDeleted, LocalOnly: Boolean);
+begin
+  inherited Create(True);
+  FFileName := FileName;
+  FTempDirectory := TempDirectory;
+  FHideDeleted := HideDeleted;
+  FLocalOnly := LocalOnly;
+end;
+
+function TAlphabetLoader.Cancelled: Boolean;
+begin
+  Result := Terminated;
+end;
+
+procedure TAlphabetLoader.Execute;
+var DB: TSQLiteDatabase;
+  function Initials(const Source, SearchField, LinkTable, Key: string; RequireLink: Boolean): string;
+  var SQL, Link, Prefix: string;
+  begin
+    // Match the catalogue selectors. One bounded index seek per letter, no
+    // GROUP BY substr() over the full name index. Missing indices fail open.
+    Link := '';
+    if RequireLink or FHideDeleted or FLocalOnly then
+    begin
+      Link := ' AND EXISTS (SELECT 1 FROM ' + LinkTable + ' l';
+      if FHideDeleted or FLocalOnly then
+        Link := Link + ' CROSS JOIN Books b ON b.BookID = l.BookID';
+      Link := Link + ' WHERE l.' + Key + ' = s.' + Key;
+      if FHideDeleted then Link := Link + ' AND b.IsDeleted = 0';
+      if FLocalOnly then Link := Link + ' AND b.IsLocal = 1';
+      Link := Link + ')';
+    end;
+    SQL := 'SELECT EXISTS (SELECT 1 FROM ' + Source + ' s INDEXED BY IX' + Source + '_' +
+      SearchField + ' WHERE s.' + SearchField + ' LIKE ?' + Link + ')';
+    Result := '';
+    for var Letter in CYRILLIC_ALPHABET + LATIN_ALPHABET do
+    begin
+      if Terminated then Exit;
+      Prefix := Letter + '%';
+      if DB.QuerySingleInt(SQL, [Prefix]) <> 0 then Result := Result + Letter;
+    end;
+  end;
+begin
+  SQLiteCancelCallback := Cancelled;
+  try
+    if Terminated then Exit;
+    DB := TSQLiteDatabase.CreateReadOnly(FFileName, FTempDirectory);
+    try
+      AuthorLetters := Initials('Authors', 'SearchName', 'Author_List', 'AuthorID', True);
+      SeriesLetters := Initials('Series', 'SearchSeriesTitle', 'Series_List', 'SeriesID', False);
+    finally DB.Free; end;
+  finally SQLiteCancelCallback := nil; end;
+end;
 
 constructor TGenreCountsLoader.Create(const FileName, TempDirectory: string;
   HideDeleted, LocalOnly, IncludeNested, DirectOnly: Boolean);

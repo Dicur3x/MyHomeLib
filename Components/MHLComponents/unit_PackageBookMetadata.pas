@@ -20,7 +20,7 @@ function ReadPackageMetadata(Stream: TStream; const Extension: string;
 
 implementation
 
-uses System.Zip, System.Variants, System.Generics.Collections, System.Win.ComObj, Winapi.MSXML, Winapi.ActiveX,
+uses Winapi.Windows, System.Zip, System.Variants, System.Generics.Collections, System.Win.ComObj, Winapi.MSXML, Winapi.ActiveX,
   unit_Fb3Package;
 
 const DC='http://purl.org/dc/elements/1.1/';
@@ -78,6 +78,34 @@ begin
   finally Input := Unassigned; end;
 end;
 
+// Some EPUB producers decoded UTF-8 bytes as Latin-1 before writing valid
+// XML. Only undo this for an entire, reversible, clearly Cyrillic subject.
+function EpubSubject(const Value: string): string;
+var Bytes: TBytes; Candidate: string; Cyrillic, Count: Integer;
+begin
+  Result:=Value;
+  if (Pos(#$00D0,Value)=0) and (Pos(#$00D1,Value)=0) then Exit;
+  SetLength(Bytes,Length(Value));
+  for var I:=1 to Length(Value) do
+  begin
+    if Ord(Value[I])>$FF then Exit;
+    Bytes[I-1]:=Byte(Ord(Value[I]));
+  end;
+  // Non-UTF-8 Latin-1 is ordinary input, not a damaged publication.
+  SetLength(Candidate,Length(Bytes));
+  Count:=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,PAnsiChar(@Bytes[0]),
+    Length(Bytes),PWideChar(Candidate),Length(Candidate));
+  if Count=0 then Exit;
+  SetLength(Candidate,Count);
+  Cyrillic:=0;
+  for var Ch in Candidate do
+    case Ord(Ch) of
+      $0400..$04FF: Inc(Cyrillic);
+      $0080..$009F, $FFFD: Exit;
+    end;
+  if Cyrillic>=3 then Result:=Candidate;
+end;
+
 procedure ParseOpfMetadata(const Document: IXMLDOMDocument3; var Metadata: TFB2CatalogMetadata;
   CaptureAnnotation: Boolean; const IsCanceled: TFunc<Boolean>);
 var Root, Node, Ref: IXMLDOMNode;
@@ -115,7 +143,7 @@ begin
       else if (Name='language') and (Metadata.Language='') then Metadata.Language:=Value
       else if (Name='publisher') and (Value<>'') then Metadata.Publisher:=Value
       else if (Name='description') and CaptureAnnotation and (Value<>'') then Metadata.Annotation:=Value
-      else if (Name='subject') and (Value<>'') then Subjects.Add(Value)
+      else if (Name='subject') and (Value<>'') then Subjects.Add(EpubSubject(Value))
       else if (Name='date') and (Metadata.PubYear=0) and
         ((Attr(Node,'event')='') or SameText(Attr(Node,'event'),'publication')) then
       begin if TryStrToInt(Copy(Value,1,4),Year) and (Year>0) then Metadata.PubYear:=Year; end

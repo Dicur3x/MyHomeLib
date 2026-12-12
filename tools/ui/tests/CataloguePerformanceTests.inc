@@ -161,6 +161,28 @@ var
       PreviousRight:=Button.Left+Button.Width;
     end;
   end;
+  function VisibleAlphabet(Bar: TToolBar): string;
+  begin
+    Result := '';
+    for var I:=0 to Bar.ButtonCount-1 do
+      if Bar.Buttons[I].Visible then Result := Result + Bar.Buttons[I].Caption;
+  end;
+  procedure CheckCompactBar(Bar: TToolBar; const Expected: string);
+  var PreviousRight: Integer;
+  begin
+    Require(Bar.Visible and (VisibleAlphabet(Bar)=Expected),'Compact letters: '+VisibleAlphabet(Bar));
+    PreviousRight:=0;
+    for var I:=0 to Bar.ButtonCount-1 do
+    begin
+      var B:=Bar.Buttons[I];
+      if not B.Visible then Continue;
+      Require((B.Left>=PreviousRight) and (B.Width>0) and (B.BoundsRect.Right<=Bar.Width) and
+        (B.BoundsRect.Bottom<=Bar.ClientHeight) and Assigned(B.OnClick),
+        Format('Compact letter %s geometry x=%d width=%d prev=%d right=%d height=%d/%d',
+          [B.Caption,B.Left,B.Width,PreviousRight,Bar.Width,B.BoundsRect.Bottom,Bar.ClientHeight]));
+      PreviousRight:=B.BoundsRect.Right;
+    end;
+  end;
   procedure ClickLetter(Bar: TToolBar; Index: Integer);
   begin Bar.Buttons[Index].OnClick(Bar.Buttons[Index]); end;
   procedure CheckSelector(Tree: TVirtualStringTree; const Relation, Key: string);
@@ -405,6 +427,32 @@ begin
     CheckAlphabet(frmMain.tbarAuthorsEng,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+LATIN_ALPHABET);
     CheckAlphabet(frmMain.tbarSeriesRus,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+CYRILLIC_ALPHABET);
     CheckAlphabet(frmMain.tbarSeriesEng,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+LATIN_ALPHABET);
+    var AuthorBar:=frmMain.FindComponent('CompactAuthorAlphabet') as TToolBar;
+    var SeriesBar:=frmMain.FindComponent('CompactSeriesAlphabet') as TToolBar;
+    var Compact:=frmMain.FindComponent('miCompactAlphabet') as TMenuItem;
+    var Deadline:=GetTickCount64+5000;
+    repeat
+      Application.ProcessMessages;
+      Sleep(5);
+    until ((VisibleAlphabet(AuthorBar)='*#A') and (VisibleAlphabet(SeriesBar)='*#S')) or (GetTickCount64>Deadline);
+    CheckCompactBar(AuthorBar,'*#A');
+    Require(not frmMain.tbarAuthorsRus.Visible and not frmMain.tbarAuthorsEng.Visible,
+      'Compact alphabet leaves duplicate bars');
+    ClickLetter(AuthorBar,1);
+    Require(frmMain.tvAuthors.RootNodeCount=0,'Non-alphabetic button did not filter the author list');
+    ClickLetter(AuthorBar,2+Length(CYRILLIC_ALPHABET));
+    Require(frmMain.tvAuthors.RootNodeCount=1,'Compact A did not find author');
+    ClickLetter(AuthorBar,0);
+    Compact.Click;
+    Require(not AuthorBar.Visible and frmMain.tbarAuthorsRus.Visible and frmMain.tbarAuthorsEng.Visible,
+      'Full alphabets not restored');
+    Compact.Click;
+    Require(AuthorBar.Visible and Settings.CompactAlphabet,'Compact mode not restored');
+    Deadline:=GetTickCount64+5000;
+    repeat
+      Application.ProcessMessages;
+      Sleep(5);
+    until (VisibleAlphabet(AuthorBar)='*#A') or (GetTickCount64>Deadline);
     var OriginalPPI:=frmMain.CurrentPPI;
     var OriginalTheme:=MHLThemeDark;
     try
@@ -415,6 +463,7 @@ begin
         begin
           var PreviousPPI:=frmMain.CurrentPPI;
           frmMain.ScaleForPPI(PPI); frmMain.FormAfterMonitorDpiChanged(nil,PreviousPPI,PPI);
+          CheckCompactBar(AuthorBar,'*#A');
           CheckAlphabet(frmMain.tbarAuthorsRus,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+CYRILLIC_ALPHABET);
           CheckAlphabet(frmMain.tbarAuthorsEng,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+LATIN_ALPHABET);
           CheckAlphabet(frmMain.tbarSeriesRus,ALPHA_FILTER_ALL+ALPHA_FILTER_NON_ALPHA+CYRILLIC_ALPHABET);
@@ -441,6 +490,12 @@ begin
     ClickLetter(frmMain.tbarAuthorsEng,0);
     Require(frmMain.tvAuthors.RootNodeCount=1,'Streamed Author all action failed');
     ShowPage(PAGE_SERIES);
+    CheckCompactBar(SeriesBar,'*#S');
+    ClickLetter(SeriesBar,1);
+    Require(frmMain.tvSeries.RootNodeCount=0,'Non-alphabetic filter retained series');
+    ClickLetter(SeriesBar,2+Length(CYRILLIC_ALPHABET)+18);
+    Require(frmMain.tvSeries.RootNodeCount=1,'Compact S did not find series');
+    Writeln('PASS compact author and series alphabets show only data initials and shared controls');
     ClickLetter(frmMain.tbarSeriesEng,20);
     Require(frmMain.tvSeries.RootNodeCount=1,'Streamed Series S action does not find the fixture');
     ClickLetter(frmMain.tbarSeriesEng,27);

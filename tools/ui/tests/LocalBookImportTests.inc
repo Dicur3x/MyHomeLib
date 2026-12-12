@@ -1199,6 +1199,22 @@ procedure CheckImportMetadataParity(const SystemData: ISystemData;
       Require(Worker.Success and Worker.CommittedChanges,'First metadata pass failed for '+Tag);
     finally Messages.Free; Worker.Free; end;
     var Catalog:=SystemData.GetCollection(ID,True);
+    if (Tag='samples-epub') and (GetEnvironmentVariable('HOMELIB_TEST_EPUB_SUBJECTS')<>'') then
+    begin
+      var Expected:=GetEnvironmentVariable('HOMELIB_TEST_EPUB_SUBJECTS').Split(['|']);
+      var SampleBooks:=Catalog.CaptureLocalBooks;
+      Require(Length(SampleBooks)=1,'Expected one subject sample');
+      var Saved:=SampleBooks[0].Book;
+      Require(Saved.GenreCount=Length(Expected),'Unexpected subject count');
+      for var Subject in Expected do
+      begin
+        var Found:=False;
+        for var Genre in Saved.Genres do
+          Found:=Found or (Genre.GenreAlias=Subject);
+        Require(Found,'Missing EPUB subject '+Subject);
+      end;
+      Writeln('PASS exact EPUB subjects from catalogue: ',Saved.GenreCount);
+    end;
     if Tag='first-pass' then
       for var Item in Catalog.CaptureLocalBooks do
         if Item.Book.FileExt='.fb2' then
@@ -1210,6 +1226,7 @@ procedure CheckImportMetadataParity(const SystemData: ISystemData;
         end;
     Plan:=PreviewCollectionMetadata(Catalog,[msfPublisher..msfAnnotation],Counts);
     try
+      for var Failure in Counts.ErrorExamples do Writeln('METADATA failure ',Failure);
       Writeln('METADATA ',Tag,' inputs=',Length(Paths),' checked=',Counts.BooksChecked,
         ' read=',Counts.FilesRead,' failed=',Counts.BooksFailed,' planned=',Counts.BooksPlanned,
         ' publisher=',Counts.FieldCounts[msfPublisher],' city=',Counts.FieldCounts[msfCity],
@@ -1503,6 +1520,10 @@ begin
   try AddedNote:=Notes.Put(Note); finally Notes.Free; end;
   Catalog:=nil;
 
+  // A correct title and other subjects can share an OPF with a broken genre.
+  var BrokenSubject:='';
+  for var Octet in TEncoding.UTF8.GetBytes('Ужасы и Мистика') do
+    BrokenSubject:=BrokenSubject+Char(Octet);
   EPUB:=Files+'wrong filename.epub';
   SourceZip:=TZipFile.Create;
   try
@@ -1516,7 +1537,8 @@ begin
       '<dc:identifier>urn:isbn:1234567890</dc:identifier><dc:description>Об издании</dc:description>'+
       '<dc:contributor id="t">Светлана</dc:contributor><meta refines="#t" property="role">trl</meta>'+
       '<dc:subject>Теория цвета &amp; света</dc:subject><dc:subject>Теория цвета &amp; света</dc:subject>'+
-      '<dc:subject>Математика / λ</dc:subject><dc:subject> </dc:subject></metadata>'+
+      '<dc:subject>'+BrokenSubject+'</dc:subject><dc:subject>Ужасы и Мистика</dc:subject>'+
+      '<dc:subject>Ð / Þjóð</dc:subject><dc:subject>Математика / λ</dc:subject><dc:subject> </dc:subject></metadata>'+
       '<manifest><item id="text" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>'+
       '<spine><itemref idref="text"/></spine></package>'),'book.opf');
     SourceZip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Текст EPUB.</p></body></html>'),'book.xhtml');
@@ -1577,15 +1599,20 @@ begin
         LeGuinFound:=LeGuinFound or ((Person.LastName='Le Guin') and (Person.FirstName='Ursula K.'));
       end;
       Require(PushkinFound and LeGuinFound,'EPUB author names were not filed by surname');
-      Require(Entry.Book.GenreCount=2,'EPUB subjects were lost or duplicated');
+      Require(Entry.Book.GenreCount=4,'EPUB subjects were lost or duplicated');
+      var RepairedFound:=False;
+      var LatinFound:=False;
       var ColorFound:=False;
       var MathFound:=False;
       for var Subject in Entry.Book.Genres do
       begin
+        RepairedFound:=RepairedFound or (Subject.GenreAlias='Ужасы и Мистика');
+        LatinFound:=LatinFound or (Subject.GenreAlias='Ð / Þjóð');
         ColorFound:=ColorFound or (Subject.GenreAlias='Теория цвета & света');
         MathFound:=MathFound or (Subject.GenreAlias='Математика / λ');
       end;
-      Require(ColorFound and MathFound,'EPUB subject spelling or punctuation changed');
+      Require(ColorFound and MathFound and RepairedFound and LatinFound,'EPUB subject spelling or punctuation changed');
+      Writeln('PASS EPUB repairs double-encoded Cyrillic subjects before deduplication and preserves valid Latin and Greek');
       Require(THashSHA2.GetHashStringFromFile(Entry.Book.GetBookFileName)=THashSHA2.GetHashStringFromFile(EPUB),
         'The EPUB copy changed');
     end;
