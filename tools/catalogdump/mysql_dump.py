@@ -2,6 +2,7 @@
 import gzip
 from pathlib import Path
 import re
+import zlib
 
 
 MAX_STATEMENT = 16 * 1024 * 1024
@@ -123,5 +124,7 @@ def read_rows(path, table, required, optional=()):
                     yield from value_rows(statement, match.end(), len(insert_columns), indices, encoding)
         if not columns:
             raise DumpError(f"нет описания таблицы {table}")
-    except (DumpError, OSError, EOFError, UnicodeError) as error:
+    except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+        raise DumpError(f"{path.name}: архив SQL-дампа повреждён или загружен не полностью.") from error
+    except (DumpError, OSError, UnicodeError) as error:
         raise DumpError(f"{path.name}: {error}") from error

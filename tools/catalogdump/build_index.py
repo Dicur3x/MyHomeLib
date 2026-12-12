@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from contextlib import closing
 from datetime import date, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException, IncompleteRead
 from pathlib import Path
 import json
 import re
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from time import monotonic
 from urllib.parse import urlsplit
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
 
@@ -237,55 +239,76 @@ class CatalogueRedirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
+def download_table(opener, request, target, report, snapshot):
+    """Retry one interrupted transfer, never a validation or local write error."""
+    for attempt in range(2):
+        try:
+            with opener.open(request, timeout=30) as response:
+                if response.status != 200:
+                    raise DumpError(f'Сервер вернул код {response.status}.')
+                modified = response.headers.get('Last-Modified')
+                if not modified:
+                    raise DumpError('Сервер не указал дату дампа.')
+                day = parsedate_to_datetime(modified).astimezone(timezone.utc).date()
+                if snapshot is not None and snapshot != day:
+                    raise DumpError('Файлы относятся к разным снимкам. Повторите попытку позже.')
+                length = response.headers.get('Content-Length')
+                if length is not None and not re.fullmatch(r'[0-9]{1,18}', length):
+                    raise DumpError('Сервер указал неверный размер файла.')
+                expected = int(length) if length is not None else None
+                if expected is not None and expected > MAX_DOWNLOAD:
+                    raise DumpError('Слишком большой размер дампа. Допускается до 256 МБ.')
+                with target.open('wb') as stream:
+                    size = 0
+                    report(f'Соединение установлено: {target.name}')
+                    next_report = monotonic()
+                    while block := response.read(256 * 1024):
+                        size += len(block)
+                        if size > MAX_DOWNLOAD:
+                            raise DumpError('Размер дампа превышает 256 МБ.')
+                        stream.write(block)
+                        now = monotonic()
+                        if now >= next_report:
+                            unit, divisor = ('КиБ', 1024)
+                            if max(size, expected or 0) >= 1024**2:
+                                unit, divisor = ('МиБ', 1024**2)
+                            received = f'{size / divisor:.1f}'
+                            if expected is not None:
+                                received += f' из {expected / divisor:.1f}'
+                            report(f'Загрузка {target.name}: {received} {unit}')
+                            next_report = now + 1
+                    if not size or (expected is not None and size != expected):
+                        raise IncompleteRead(b'', expected)
+                return day
+        except (ConnectionError, TimeoutError, IncompleteRead, URLError) as error:
+            if isinstance(error, HTTPError):
+                error.close()
+                if error.code not in (408, 502, 503, 504):
+                    raise DumpError(f'Сервер вернул код {error.code}.') from error
+            elif isinstance(error, URLError) and not isinstance(error.reason, (ConnectionError, TimeoutError)):
+                raise
+            if attempt:
+                if isinstance(error, HTTPError):
+                    raise DumpError(f'Сервер вернул код {error.code}. Повторите попытку позже.') from error
+                raise DumpError('Загрузка оборвалась дважды. Проверьте подключение и повторите попытку.') from error
+            report(f'Повторная загрузка: {target.name}')
+
+
 def download_index(source, output, report):
     _, base, prefix = LIBRARIES[source]
     opener = build_opener(CatalogueRedirects(urlsplit(base).netloc))
     with tempfile.TemporaryDirectory(prefix='catalogdump-download-', dir=output.parent) as temp:
         root = Path(temp)
-        versions = set()
+        snapshot = None
         for _, table, _, _ in SOURCE_SCHEMAS[source]:
             filename = f'{prefix}{table}.sql.gz'
             report(f'Подключаемся: {filename}')
             request = Request(f'{base}sql/{filename}', headers={'User-Agent': 'HomeLibre'})
             try:
-                with opener.open(request, timeout=30) as response:
-                    if response.status != 200:
-                        raise DumpError(f'Сервер вернул код {response.status}.')
-                    modified = response.headers.get('Last-Modified')
-                    if not modified:
-                        raise DumpError('Сервер не указал дату дампа.')
-                    day = parsedate_to_datetime(modified).astimezone(timezone.utc).date()
-                    versions.add(day)
-                    if len(versions) > 1:
-                        raise DumpError('Файлы относятся к разным снимкам. Повторите попытку позже.')
-                    length_header = response.headers.get('Content-Length')
-                    expected_bytes = int(length_header) if length_header else None
-                    if expected_bytes is not None and expected_bytes > MAX_DOWNLOAD:
-                        raise DumpError('Размер дампа превышает 256 МБ.')
-                    with (root / filename).open('wb') as target:
-                        size = 0
-                        report(f'Соединение установлено: {filename}')
-                        next_report = monotonic()
-                        while block := response.read(256 * 1024):
-                            size += len(block)
-                            if size > MAX_DOWNLOAD:
-                                raise DumpError('Размер дампа превышает 256 МБ.')
-                            target.write(block)
-                            now = monotonic()
-                            if now >= next_report:
-                                unit, divisor = ('КиБ', 1024)
-                                if max(size, expected_bytes or 0) >= 1024**2:
-                                    unit, divisor = ('МиБ', 1024**2)
-                                received = f'{size / divisor:.1f}'
-                                if expected_bytes is not None:
-                                    received += f' из {expected_bytes / divisor:.1f}'
-                                report(f'Загрузка {filename}: {received} {unit}')
-                                next_report = now + 1
-                        if expected_bytes is not None and size != expected_bytes:
-                            raise DumpError('Сервер передал неполный файл.')
-            except (OSError, ValueError) as error:
+                snapshot = download_table(opener, request, root / filename, report, snapshot)
+            except (OSError, ValueError, HTTPException) as error:
                 raise DumpError(f'{filename}: {error}') from error
-        build_index(source, root, output, versions.pop().strftime('%Y%m%d'), report)
+        build_index(source, root, output, snapshot.strftime('%Y%m%d'), report)
 
 
 def main():

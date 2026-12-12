@@ -1,4 +1,5 @@
 import gzip
+from http.client import IncompleteRead
 import io
 import json
 from pathlib import Path
@@ -55,6 +56,80 @@ def read_entries(index):
 
 
 class CatalogDumpTests(TestCase):
+    def test_interrupted_download_retries_only_the_failed_table(self):
+        class Response(io.BytesIO):
+            status = 200
+            headers = {'Last-Modified': 'Mon, 19 Oct 2026 22:00:00 GMT'}
+
+        class Opener:
+            def __init__(self, fail):
+                self.fail = fail
+                self.calls = []
+                self.dumps = dict(fixture('flibusta'))
+
+            def open(self, request, *, timeout):
+                table = request.full_url.split('/lib.')[-1].removesuffix('.sql.gz')
+                self.calls.append(table)
+                payload = gzip.compress(self.dumps[table])
+                if table == 'libbook' and self.fail(self.calls.count(table)):
+                    if self.calls.count(table) == 1:
+                        res = Response(payload[:15])
+                        res.headers = dict(res.headers, **{'Content-Length': str(len(payload))})
+                        return res
+                    raise IncompleteRead(b'aborted')
+                return Response(payload)
+
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            output = folder / 'online.inpx'
+            updates = []
+            opener = Opener(lambda attempt: attempt == 1)
+            with patch('build_index.build_opener', return_value=opener):
+                download_index('flibusta', output, updates.append)
+            self.assertEqual(len(opener.calls), 8)
+            self.assertEqual(opener.calls[-2:], ['libbook', 'libbook'])
+            self.assertTrue(any('Повтор' in line and 'lib.libbook.sql.gz' in line for line in updates))
+            self.assertEqual(len(read_entries(output)[2]), 3)
+            before = output.read_bytes()
+            opener = Opener(lambda _: True)
+            with patch('build_index.build_opener', return_value=opener):
+                with self.assertRaisesRegex(DumpError, 'lib.libbook.sql.gz.*оборвалась'):
+                    download_index('flibusta', output, updates.append)
+            self.assertEqual(len(opener.calls), 8)
+            self.assertEqual(output.read_bytes(), before)
+            self.assertFalse(list(folder.glob('catalogdump-*')))
+
+    def test_corrupt_response_is_not_retried_or_installed(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            output = folder / 'online.inpx'
+            output.write_bytes(b'old')
+            for value in ('-1', '123x', '5000000000'):
+                with self.subTest(length=value), patch('build_index.build_opener') as opener:
+                    response = opener.return_value.open.return_value.__enter__.return_value
+                    response.status = 200
+                    response.headers = {'Last-Modified': 'Mon, 19 Oct 2026 22:00:00 GMT', 'Content-Length': value}
+                    response.read.return_value = b''
+                    with self.assertRaisesRegex(DumpError, 'lib.libavtorname.sql.gz.*размер'):
+                        download_index('flibusta', output, lambda _: None)
+                    self.assertEqual(opener.return_value.open.call_count, 1)
+                    response.read.assert_not_called()
+                    self.assertEqual(output.read_bytes(), b'old')
+                    self.assertFalse(list(folder.glob('catalogdump-*')))
+
+    def test_truncated_gzip_does_not_replace_catalogue(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for table, payload in fixture('flibusta'):
+                data = gzip.compress(payload)
+                (folder / f'lib.{table}.sql.gz').write_bytes(data[:-5] if table == 'libbook' else data)
+            output = folder / 'catalog.inpx'
+            output.write_bytes(b'old')
+            with self.assertRaisesRegex(DumpError, 'lib.libbook.sql.gz.*повреждён'):
+                build_index('flibusta', folder, output, '20261019')
+            self.assertEqual(output.read_bytes(), b'old')
+            self.assertFalse(list(folder.glob('catalogdump-*')))
+
     def test_local_snapshots(self):
         for source, prefix in (('flibusta', 'lib.'), ('librusec', '20261019.'),
                                ('librusec', '2026-10-19.')):
