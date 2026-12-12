@@ -799,6 +799,7 @@ type
     procedure FinishInitialLoading(Failed: Boolean = False);
     procedure UpdateBookToolbarForView;
     procedure UpdateMarkAllHint(Sender: TObject);
+    function NextDisplayedBookNode(Tree: TBookTree; Previous: PVirtualNode): PVirtualNode;
     function NextVisibleBookMark(Tree: TBookTree; out Mark: Boolean): Boolean;
     function ConfirmGroupChange(const Group: TGroupData; Remove: Boolean): Boolean;
     function SearchCompletionMessage: string;
@@ -2732,6 +2733,7 @@ begin
     FCoverOrders[Tree.Tag] := Key;
     SyncCoverSort(Tree);
   end;
+  if (Key.Tag = COL_DATE) and not (UseList and FBookListCancelled) then FCoverGrid.ShowFirstRow;
 end;
 
 procedure TfrmMain.GroupBooksClick(Sender: TObject);
@@ -2751,12 +2753,12 @@ begin
   if (Sender as TMenuItem).Tag = 1 then State := csCheckedNormal else State := csUncheckedNormal;
   Tree.BeginUpdate;
   try
-    Node := Tree.GetFirstVisible;
+    Node := NextDisplayedBookNode(Tree, nil);
     while Assigned(Node) do
     begin
       Data := Tree.GetNodeData(Node);
       if Assigned(Data) and (Data^.NodeType = ntBookInfo) then Node^.CheckState := State;
-      Node := Tree.GetNextVisible(Node);
+      Node := NextDisplayedBookNode(Tree, Node);
     end;
   finally
     Tree.EndUpdate;
@@ -2778,13 +2780,13 @@ begin
   Tree := GetViewTree(ActiveView);
   Books := TList<TBookRecord>.Create;
   try
-    Node := Tree.GetFirstVisible;
+    Node := NextDisplayedBookNode(Tree, nil);
     while Assigned(Node) do
     begin
       Data := Tree.GetNodeData(Node);
       if IsSelectedBookNode(Node, Data) and
         ((Tree <> tvBooksF) or CatalogBookMatchesSaved(Data^, False)) then Books.Add(Data^);
-      Node := Tree.GetNextVisible(Node);
+      Node := NextDisplayedBookNode(Tree, Node);
     end;
     if Books.Count = 0 then
     begin
@@ -10525,11 +10527,19 @@ begin
   end;
 end;
 
+function TfrmMain.NextDisplayedBookNode(Tree: TBookTree; Previous: PVirtualNode): PVirtualNode;
+begin
+  if Assigned(FCoverGrid) and (FCoverGrid.Tree = Tree) then
+    Result := FCoverGrid.NextCoverNode(Previous)
+  else if Previous = nil then Result := Tree.GetFirstVisible
+  else Result := Tree.GetNextVisible(Previous);
+end;
+
 function TfrmMain.NextVisibleBookMark(Tree: TBookTree; out Mark: Boolean): Boolean;
 var Node: PVirtualNode; Book: PBookRecord;
 begin
   Mark := False; Result := False;
-  Node := Tree.GetFirstVisible;
+  Node := NextDisplayedBookNode(Tree, nil);
   while Assigned(Node) do
   begin
     Book := Tree.GetNodeData(Node);
@@ -10542,7 +10552,7 @@ begin
         Exit;
       end;
     end;
-    Node := Tree.GetNextVisible(Node);
+    Node := NextDisplayedBookNode(Tree, Node);
   end;
 end;
 
@@ -10568,12 +10578,12 @@ begin
   if Mark then State := csCheckedNormal else State := csUncheckedNormal;
   Tree.BeginUpdate;
   try
-    Node := Tree.GetFirstVisible;
+    Node := NextDisplayedBookNode(Tree, nil);
     while Assigned(Node) do
     begin
       Book := Tree.GetNodeData(Node);
       if Assigned(Book) and (Book^.NodeType = ntBookInfo) then Node^.CheckState := State;
-      Node := Tree.GetNextVisible(Node);
+      Node := NextDisplayedBookNode(Tree, Node);
     end;
   finally
     Tree.EndUpdate;

@@ -20,7 +20,7 @@ type
     FQueue: TQueue<PVirtualNode>;
     FTimer: TTimer;
     FVersion, FActionVersion: UInt64;
-    FIndexing, FIndexStarted, FBookHit, FPreviewing: Boolean;
+    FIndexing, FIndexStarted, FBookHit, FPreviewing, FShowFirst: Boolean;
     FNextNode, FLoading, FReveal: PVirtualNode;
     FWorker: TThread;
     FAnchor, FTileWidth, FWheelRemainder: Integer;
@@ -44,6 +44,9 @@ type
     procedure PreviewRows(Tree: TBookTree; First: Boolean);
     procedure SetCoverSize(Size: Integer);
     procedure SetGridOrder(const Key: TBookSortKey; Compare: TCompareCoverBooks);
+    procedure ShowFirstRow;
+    function OrderPending: Boolean;
+    function NextCoverNode(Previous: PVirtualNode): PVirtualNode;
     procedure RefreshCover(Tree: TBookTree; Node: PVirtualNode);
     property Tree: TBookTree read FTree;
     property OnRead: TNotifyEvent read FOnRead write FOnRead;
@@ -133,6 +136,7 @@ begin
   FReveal := nil;
   FIndexStarted := False;
   FPreviewing := False;
+  FShowFirst := False;
   FIndexing := Assigned(FTree);
   if FIndexing then
   begin
@@ -143,6 +147,36 @@ begin
   TopRow := 0;
   RowCount := 1;
   Invalidate;
+end;
+
+function TBookCoverGrid.OrderPending: Boolean;
+begin
+  Result := FIndexing or (FRunSize > 0);
+end;
+
+function TBookCoverGrid.NextCoverNode(Previous: PVirtualNode): PVirtualNode;
+begin
+  // A collapsed series is a presentation choice in the table. The grid
+  // contains all matching books, without expanding the user's tree.
+  if Previous = nil then Result := FTree.GetFirst
+  else Result := FTree.GetNext(Previous);
+  while Assigned(Result) and not FTree.IsEffectivelyVisible[Result] do
+  begin
+    // Skip the entire filtered subtree, including any unfiltered children.
+    while (Result <> FTree.RootNode) and (Result^.NextSibling = nil) do
+      Result := Result^.Parent;
+    if Result = FTree.RootNode then Exit(nil);
+    Result := FTree.GetNextSibling(Result);
+  end;
+end;
+
+procedure TBookCoverGrid.ShowFirstRow;
+begin
+  // Explicit newest/oldest orders should reveal the first results even
+  // when the previously selected book sorts to the very last row.
+  FShowFirst := True;
+  FReveal := nil;
+  TopRow := 0;
 end;
 
 procedure TBookCoverGrid.SetGridOrder(const Key: TBookSortKey; Compare: TCompareCoverBooks);
@@ -217,7 +251,8 @@ begin
   FSortTarget := nil;
   FRunSize := 0;
   FAnchor := -1;
-  Focus := FNodes.IndexOf(FTree.FocusedNode);
+  if FShowFirst then Focus := -1
+  else Focus := FNodes.IndexOf(FTree.FocusedNode);
   if Focus >= 0 then
   begin
     Col := Focus mod ColCount;
@@ -237,7 +272,7 @@ begin
     FVersion := Tree.DataVersion;
     if not FIndexing and (FNodes.Count > 0) then
     begin
-      FNextNode := Tree.GetNextVisible(FNodes.Last);
+      FNextNode := NextCoverNode(FNodes.Last);
       FIndexing := FNextNode <> nil;
     end;
   end;
@@ -306,13 +341,13 @@ begin
     RevealIndex := -1;
     if not FIndexStarted then
     begin
-      FNextNode := FTree.GetFirstVisible;
+      FNextNode := NextCoverNode(nil);
       FIndexStarted := True;
     end;
     while Assigned(FNextNode) do
     begin
       Node := FNextNode;
-      FNextNode := FTree.GetNextVisible(Node);
+      FNextNode := NextCoverNode(Node);
       Book := FTree.GetNodeData(Node);
       if Assigned(Book) and (Book^.NodeType = ntBookInfo) then
       begin
@@ -502,6 +537,7 @@ begin
   if not Assigned(FTree) or (FVersion <> FTree.DataVersion) or
     (Index < 0) or (Index >= FNodes.Count) then Exit;
   FReveal := nil;
+  FShowFirst := False;
   Node := FNodes[Index];
   FTree.BeginUpdate;
   try

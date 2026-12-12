@@ -6815,6 +6815,89 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
     Require(not Direction.Enabled and (ClickFirst=First), 'Reset did not restore original order');
   end;
 
+  procedure CheckLatestInLongList(Grouped: Boolean);
+  var Oldest: TBookKey; N: PVirtualNode; Book: PBookRecord; Stamp: TDateTime;
+    Started: UInt64; FirstRow, FirstID: Integer;
+  begin
+    if Grouped then Settings.TreeModes[PAGE_SEARCH] := tmTree
+    else Settings.TreeModes[PAGE_SEARCH] := tmFlat;
+    Tree := frmMain.tvBooksSR;
+    Oldest := CreateBookKey(1,Settings.ActiveCollection);
+    frmMain.FillBooksTree(Tree,nil,TProfileBooks.Create as IBookIterator,True,True,@Oldest);
+    Stamp := EncodeDate(2026,12,12) + EncodeTime(8,10,0,0);
+    N := Tree.GetFirst;
+    while Assigned(N) do
+    begin
+      Book := Tree.GetNodeData(N);
+      if Book^.NodeType = ntBookInfo then
+        Book^.Date := Stamp + ((Book^.BookKey.BookID-1) div 10)/86400;
+      N := Tree.GetNext(N);
+    end;
+    ModeButton.Checked := True;
+    WaitGrid;
+    Require(Grid.Tree=Tree,'Search cover view is detached');
+    if Grouped then
+    begin
+      SortPicker.ItemIndex := SortPicker.Items.IndexOfObject(TObject(NativeInt(COL_TITLE)));
+      SortPicker.OnChange(SortPicker);
+      Require(Grid.OrderPending,'Large cover index was not deferred');
+      Application.ProcessMessages;
+    end;
+    Started := GetTickCount64;
+    ChooseOrder(COL_DATE);
+    while Grid.OrderPending and (GetTickCount64-Started < 10000) do
+    begin
+      Application.ProcessMessages;
+      Sleep(10);
+    end;
+    Require(not Grid.OrderPending,'Newest-first did not settle on a large result');
+    FirstRow := Grid.TopRow;
+    Writeln('TRACE newest first grouped=',Ord(Grouped),' rows=',Grid.RowCount,
+      ' columns=',Grid.ColCount,' top=',FirstRow,' elapsed ms=',GetTickCount64-Started);
+    Require(Grid.RowCount=(50000+Grid.ColCount-1) div Grid.ColCount,
+      'Cover order is missing books from the 50,000-result search');
+    Require(PBookRecord(Tree.GetNodeData(Tree.FocusedNode))^.BookKey.BookID=Oldest.BookID,
+      'The original book selection changed while sorting a long list');
+    Require(FirstRow=0,'Newest first scrolled back to the old selection at row '+IntToStr(FirstRow));
+    Grid.Perform(WM_KEYDOWN,VK_HOME,0);
+    FirstID := PBookRecord(Tree.GetNodeData(Tree.FocusedNode))^.BookKey.BookID;
+    Require(FirstID=50000,'Newest book is missing from first cell: '+IntToStr(FirstID));
+    Grid.Perform(WM_KEYDOWN,VK_END,0);
+    Require(PBookRecord(Tree.GetNodeData(Tree.FocusedNode))^.BookKey.BookID=1,
+      'Oldest book missing from last cell');
+    if Grouped then
+    begin
+      var Hidden := Tree.FocusedNode;
+      Tree.IsFiltered[Hidden] := True;
+      Grid.RefreshOrder(Tree);
+      Started := GetTickCount64;
+      while Grid.OrderPending and (GetTickCount64-Started < 10000) do
+      begin
+        Application.ProcessMessages;
+        Sleep(10);
+      end;
+      Require(not Grid.OrderPending,'Cover filtering did not settle');
+      Grid.Perform(WM_KEYDOWN,VK_END,0);
+      Require(PBookRecord(Tree.GetNodeData(Tree.FocusedNode))^.BookKey.BookID=2,
+        'A filtered book stayed in the cover grid');
+      TMenuItem(frmMain.FindComponent('miMarkVisibleGroupBooks')).Click;
+      var CheckedCount := 0;
+      N := Tree.GetFirst;
+      while Assigned(N) do
+      begin
+        if (PBookRecord(Tree.GetNodeData(N))^.NodeType = ntBookInfo) and
+           (N^.CheckState = csCheckedNormal) then Inc(CheckedCount);
+        N := Tree.GetNext(N);
+      end;
+      Require((CheckedCount = 49999) and (Hidden^.CheckState <> csCheckedNormal),
+        'Cover selection skipped a collapsed series or included the filtered book');
+      TMenuItem(frmMain.FindComponent('miClearVisibleGroupBooks')).Click;
+      Tree.IsFiltered[Hidden] := False;
+    end;
+    ChooseOrder(0);
+    TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
+  end;
+
   procedure CheckCoverResampling;
   var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
 
@@ -6928,6 +7011,10 @@ begin
     'Cover view did not follow the active catalogue tab');
   TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
   Writeln('PASS cover mode keeps the tree selection and visible group marks across views');
+  ShowPage(PAGE_SEARCH);
+  CheckLatestInLongList(True);
+  CheckLatestInLongList(False);
+  Writeln('PASS newest-first opens at the latest import in 50000 grouped and flat search results');
 end;
 
 procedure TestScanCoverChoices;

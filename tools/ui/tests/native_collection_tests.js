@@ -164,6 +164,7 @@ const requiredViews = {
   ],
   "cover-grid": [
     "PASS cover sorting preserves grouped lists, follows table order and distinguishes imports within a day",
+    "PASS newest-first opens at the latest import in 50000 grouped and flat search results",
     "PASS cover mode keeps the tree selection and visible group marks across views"
   ],
   "fbd-copies": ["PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions",
