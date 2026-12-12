@@ -38,16 +38,17 @@ type
     FName:UTF8String;
     FDirectory:string;
     FGuard:THandle;
-    FRegistered:Boolean;
+    FRegistered, FAppendWAL:Boolean;
     // SQLite permits a VFS to retain filenames until xClose. Keep allocated
     // sqlite3_filename objects even longer, until this connection is closed.
     FNames:TList<PUTF8Char>;
     FError:string;
+    procedure GuardDirectory(const Directory:string);
     function TemporaryName:PUTF8Char;
     procedure CheckSpace;
     procedure Failed(const Text:string);
   public
-    constructor Create(const Directory:string);
+    constructor Create(const Directory:string; AppendWAL:Boolean=False);
     destructor Destroy; override;
     function Name:PUTF8Char;
     function ErrorText:string;
@@ -76,11 +77,53 @@ begin
   try Owner(VFS).Failed(Text); except end;
 end;
 
+// Public sqlite3_io_methods v3 ABI. Only the WAL's xWrite is wrapped.
+// Leave the database, shared memory, locking, sync and checkpoint methods native.
+type
+  TFileWrite = function(F, Buffer:Pointer; Bytes:Integer; Offset:Int64):Integer; cdecl;
+  PFileMethods = ^TFileMethods;
+  TFileMethods = record
+    Version:Integer;
+    Close, Read:Pointer;
+    Write:TFileWrite;
+    Truncate, Sync:Pointer;
+    FileSize:function(F:Pointer; var Bytes:Int64):Integer; cdecl;
+    Other:array[7..18] of Pointer;
+  end;
+  PWALMethods = ^TWALMethods;
+  TWALMethods = record
+    Methods:TFileMethods;
+    NativeWrite:TFileWrite;
+  end;
+
+function AppendPage(F, Buffer:Pointer; Bytes:Integer; Offset:Int64):Integer; cdecl;
+const Header=24; Page=4096;
+var
+  Ops:PWALMethods;
+  LengthNow:Int64;
+  Frame:array[0..Header+Page-1] of Byte;
+begin
+  Ops:=PWALMethods(PPointer(F)^);
+  // SQLite 3.55.0 writes the page before its header. On NTFS leaving
+  // a 24-byte hole on each extension can take seconds per MiB. Only
+  // materialize that gap if it lies entirely beyond the current EOF,
+  // under SQLite's single WAL writer lock. Never rewrite a reused header
+  // or publish the real header early. No buffering or deferred writes.
+  if (Bytes=Page) and (Offset>=32+Header) and ((Offset-32-Header) mod (Page+Header)=0)
+    and (Ops.Methods.FileSize(F,LengthNow)=SQLITE_OK) and (LengthNow=Offset-Header) then
+  begin
+    FillChar(Frame[0],Header,0);
+    Move(Buffer^,Frame[Header],Page);
+    Exit(Ops.NativeWrite(F,@Frame[0],SizeOf(Frame),LengthNow));
+  end;
+  Result:=Ops.NativeWrite(F,Buffer,Bytes,Offset);
+end;
+
 function RoutedOpen(VFS:PSQLiteVFS; Name:PUTF8Char; FileObject:Pointer; Flags:Integer; OutFlags:PInteger):Integer; cdecl;
 begin
   try
     var Item:=Owner(VFS);
-    if Name=nil then
+    if (Name=nil) and (Item.FDirectory<>'') then
     begin
       // SQLite promises DELETEONCLOSE for anonymous files. Refuse an unknown
       // request rather than letting an error spill into the system temp folder.
@@ -90,6 +133,19 @@ begin
       Flags:=Flags or SQLITE_OPEN_EXCLUSIVE;
     end;
     Result:=Item.FParent.Open(Item.FParent,Name,FileObject,Flags,OutFlags);
+    if Item.FAppendWAL and (Result=SQLITE_OK) and ((Flags and SQLITE_OPEN_WAL)<>0) then
+    begin
+      var Native:=PFileMethods(PPointer(FileObject)^);
+      if (Native=nil) or (Native.Version<>3) or not Assigned(Native.Write)
+        or not Assigned(Native.FileSize) then Exit;
+      // SQLite allocates szOsFile bytes per handle, including this private
+      // tail. No shared or vendor-owned method table is modified.
+      var Ops:=PWALMethods(PByte(FileObject)+(Item.FNative.FileSize-SizeOf(TWALMethods)));
+      Ops.Methods:=Native^;
+      Ops.NativeWrite:=Native.Write;
+      Ops.Methods.Write:=AppendPage;
+      PPointer(FileObject)^:=Ops;
+    end;
   except
     on E:EOutOfMemory do begin NoteFailure(VFS,E.Message); Result:=SQLITE_NOMEM; end;
     on E:ESQLiteTemporarySpace do begin NoteFailure(VFS,E.Message); Result:=SQLITE_FULL; end;
@@ -128,10 +184,8 @@ begin var P:=Owner(VFS).FParent; Result:=P.GetSystemCall(P,Name); end;
 function ForwardNextCall(VFS:PSQLiteVFS; Name:PUTF8Char):PUTF8Char; cdecl;
 begin var P:=Owner(VFS).FParent; Result:=P.NextSystemCall(P,Name); end;
 
-constructor TSQLiteTemporaryVFS.Create(const Directory:string);
+procedure TSQLiteTemporaryVFS.GuardDirectory(const Directory:string);
 begin
-  inherited Create; FGuard:=INVALID_HANDLE_VALUE;
-  FNames:=TList<PUTF8Char>.Create;
   if not TPath.IsPathRooted(Directory) then raise EArgumentException.Create('Нужна абсолютная рабочая папка SQLite.');
   var NativeDirectory:=TPath.GetFullPath(Directory);
   if not NativeDirectory.StartsWith('\\?\') then
@@ -152,7 +206,17 @@ begin
   if Count>=DWORD(Length(Buffer)) then raise EArgumentException.Create('Слишком длинный рабочий путь SQLite.');
   SetString(FDirectory,PChar(@Buffer[0]),Count);
   FDirectory:=IncludeTrailingPathDelimiter(FDirectory);
-  FParent:=SQLiteVFSFind('win32-longpath');
+end;
+
+constructor TSQLiteTemporaryVFS.Create(const Directory:string; AppendWAL:Boolean);
+begin
+  inherited Create; FGuard:=INVALID_HANDLE_VALUE;
+  FNames:=TList<PUTF8Char>.Create;
+  if (Directory<>'') or not AppendWAL then
+  begin
+    GuardDirectory(Directory);
+    FParent:=SQLiteVFSFind('win32-longpath');
+  end;
   if FParent=nil then FParent:=SQLiteVFSFind(nil);
   if (FParent=nil) or not (FParent.Version in [1..3]) then
     raise EInvalidOperation.Create('Неизвестный файловый интерфейс SQLite.');
@@ -161,6 +225,10 @@ begin
   FName:=UTF8String('HomeLibre-temp-'+GUIDToString(TGUID.NewGuid));
   FNative:=Default(TSQLiteVFS); FNative.Version:=FParent.Version;
   FNative.FileSize:=FParent.FileSize; FNative.MaxPath:=FParent.MaxPath;
+  FAppendWAL:=AppendWAL and (FParent.Version=3) and
+    ((UTF8String(FParent.Name)='win32') or (UTF8String(FParent.Name)='win32-longpath'));
+  if FAppendWAL then
+    FNative.FileSize:=((FParent.FileSize+7) and not 7)+SizeOf(TWALMethods);
   FNative.Name:=PUTF8Char(FName); FNative.Data:=Self;
   FNative.Open:=RoutedOpen; FNative.Delete:=ForwardDelete;
   FNative.Access:=ForwardAccess; FNative.FullPath:=ForwardFullPath;

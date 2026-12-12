@@ -441,7 +441,10 @@ begin
   FProfileName := ExtractFileName(ExcludeTrailingPathDelimiter(ExtractFilePath(FileName))) +
     '/' + ExtractFileName(FileName);
   try
-    if TempDirectory<>'' then FTemporaryVFS:=TSQLiteTemporaryVFS.Create(TempDirectory);
+    var AppendWAL:=EnableWAL and (FileName<>':memory:') and
+      (UTF8String(SQLite3_Version)='3.55.0');
+    if (TempDirectory<>'') or AppendWAL then
+      FTemporaryVFS:=TSQLiteTemporaryVFS.Create(TempDirectory,AppendWAL);
     if EnableURI or (FTemporaryVFS<>nil) then
     begin
       var Flags:=SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE;

@@ -1,10 +1,72 @@
-﻿procedure TestSQLiteMapping;
+﻿// Recover snapshots using the stock VFS, including a simulated interruption
+// after the final page was written but before its frame header was published.
+procedure TestSQLiteWALBoundary;
+const PayloadBytes=4*1024*1024;
+var FileName, Snapshot, Expected:string;
+    DB, CheckDB:TSQLiteDatabase;
+    Data, Base:TBytes;
+    HeaderPos, PageSize:Integer;
+
+  function ReadIdleFixture(const Path:string):TBytes;
+  var Source:TFileStream;
+  begin
+    Result:=nil;
+    Source:=TFileStream.Create(Path,fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(Result,Source.Size);
+      if Length(Result)>0 then Source.ReadBuffer(Result[0],Length(Result));
+    finally Source.Free; end;
+  end;
+
+begin
+  RequireIsolatedRegression;
+  FileName:=TPath.Combine(Settings.AppPath,'wal-append.db');
+  DB:=TSQLiteDatabase.Create(FileName);
+  try
+    PageSize:=DB.QuerySingleInt('PRAGMA page_size');
+    DB.QuerySingleInt('PRAGMA wal_autocheckpoint=0');
+    DB.ExecSQL('CREATE TABLE Witness(ID INTEGER PRIMARY KEY, Payload BLOB)');
+    DB.ExecSQL('INSERT INTO Witness VALUES(1,randomblob(2048))');
+    Require(DB.QuerySingleInt('PRAGMA wal_checkpoint(TRUNCATE)')=0,'WAL boundary checkpoint failed');
+    DB.ExecSQL('INSERT INTO Witness VALUES(2,randomblob(1024))');
+    Expected:=DB.QuerySingleString('SELECT hex(Payload) FROM Witness WHERE ID=2');
+    DB.ExecSQL('INSERT INTO Witness VALUES(3,randomblob(4194304))');
+    Base:=ReadIdleFixture(FileName);
+    Data:=ReadIdleFixture(FileName+'-wal');
+    HeaderPos:=Length(Data)-PageSize-24;
+    Require((HeaderPos>32) and (((HeaderPos-32) mod (PageSize+24))=0),
+      'Unexpected WAL frame alignment');
+    for var Interrupted:=0 to 1 do
+    begin
+      Snapshot:=FileName+IntToStr(Interrupted);
+      TFile.WriteAllBytes(Snapshot,Base);
+      if Interrupted=1 then FillChar(Data[HeaderPos],24,0);
+      TFile.WriteAllBytes(Snapshot+'-wal',Data);
+      CheckDB:=TSQLiteDatabase.Create(Snapshot,False);
+      try
+        Require((CheckDB.QuerySingleInt('SELECT COUNT(*) FROM Witness')=3-Interrupted) and
+          (CheckDB.QuerySingleString('SELECT hex(Payload) FROM Witness WHERE ID=2')=Expected),
+          'WAL recovery lost an earlier commit or exposed an incomplete one');
+        if Interrupted=0 then
+          Require((CheckDB.QuerySingleInt('SELECT length(Payload) FROM Witness WHERE ID=3')=PayloadBytes) and
+            (CheckDB.QuerySingleString('SELECT hex(substr(Payload,-256)) FROM Witness WHERE ID=3')=
+              DB.QuerySingleString('SELECT hex(substr(Payload,-256)) FROM Witness WHERE ID=3')),
+            'Last WAL page differs after a full commit');
+        Require(CheckDB.QuerySingleString('PRAGMA integrity_check')='ok','Recovered WAL integrity failure');
+      finally CheckDB.Free; end;
+    end;
+    Writeln('PASS stock SQLite recovers complete and interrupted WAL frames without exposing a partial commit');
+  finally DB.Free; end;
+end;
+
+procedure TestSQLiteMapping;
 const Count = 260; LabelText = 'Книга Ёжик — 日本語';
 var LastDone: Integer; Retried: Boolean;
   DB, Writer: TSQLiteDatabase; Query: TSQLiteQuery;
   FileName, BackupFile: string; Seen: Integer; LargeSize: Int64; Started: UInt64;
 begin
   RequireIsolatedRegression;
+  TestSQLiteWALBoundary;
   FileName:=TPath.Combine(Settings.AppPath,'mapped-fixture.db');
   BackupFile:=TPath.Combine(Settings.AppPath,'mapped-backup.db');
   DB:=TSQLiteDatabase.Create(FileName); Writer:=nil; Query:=nil;
