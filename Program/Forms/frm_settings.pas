@@ -443,7 +443,7 @@ begin
   FCacheCoverThumbnails:=TCheckBox.Create(Self); FCacheCoverThumbnails.Parent:=FCachePage;
   FCacheCoverThumbnails.Name:='cbCacheCoverThumbnails'; FCacheCoverThumbnails.SetBounds(12,209,410,22);
   FCacheCoverThumbnails.Caption:='Сохранять миниатюры обложек на диске';
-  FCacheCoverThumbnails.Hint:='Миниатюры создаются при просмотре сетки и занимают место в общем кэше книг.';
+  FCacheCoverThumbnails.Hint:='Миниатюры хранятся в общем кэше книг. Если для выбранного размера миниатюра мала, обложка загружается из источника.';
   FCacheCoverThumbnails.ShowHint:=True;
   ClearButton:=TButton.Create(Self); ClearButton.Parent:=FCachePage; ClearButton.SetBounds(12,234,190,30);
   ClearButton.Name:='btnClearBookCache'; ClearButton.Caption:='Очистить кэш сейчас'; ClearButton.OnClick:=ClearCacheClick;

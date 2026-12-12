@@ -118,7 +118,8 @@ begin
       SetStretchBltMode(DC,HALFTONE);
       SetBrushOrgEx(DC,0,0,nil);
       if Image is Graphics.TBitmap then Bitmap:=Graphics.TBitmap(Image)
-      else if Image is TJPEGImage then
+      else if (Image is TJPEGImage) or ((Image is TPngImage) and not Image.Transparent and
+        (Bounds.Width<Image.Width) and (Bounds.Height<Image.Height)) then
       begin
         Decoded:=Graphics.TBitmap.Create;
         Decoded.Assign(Image);

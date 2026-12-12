@@ -163,6 +163,7 @@ const requiredViews = {
     "PASS import preview isolates a locked unknown input, lists causes and retries after release"
   ],
   "cover-grid": [
+    "PASS extra large cover setting, PNG reduction and wide grid retention",
     "PASS cover sorting preserves grouped lists, follows table order and distinguishes imports within a day",
     "PASS newest-first opens at the latest import in 50000 grouped and flat search results",
     "PASS recovered FB2 pair leads covers and table by catalogue time after SQLite readback",
@@ -171,6 +172,7 @@ const requiredViews = {
   "fbd-copies": ["PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions",
     "PASS adjacent FBD uses the source name, is discovered by the catalogue, and preserves old files"],
   "scan-cover-choices": ["PASS scan cover page, custom image, reset, invalid page fallback and original PDF identity",
+    "PASS high DPI cover uses source resolution without duplicating cache",
     "PASS optional cover disk cache keeps distinct revisions, recovers corruption and clears safely",
     ...(process.env.HLRU_SCAN_COVER_DJVU ? ["PASS DjVu cover page, custom image, reset, invalid page fallback and original identity"] : [])],
   "missing-record-selection": ["PASS owner-data missing book preview enables Delete for a native Shift range"],
@@ -223,7 +225,7 @@ const requiredViews = {
     "PASS toolbar opens catalog title search and F3 keeps no-match feedback visible",
     "PASS compact search reaches extra fields and collapsed headers by Tab Space and wheel",
     "PASS extra-field expansion persists and compact search leaves catalogue bytes unchanged"],
-  'book-preview-adaptive': ['PASS adaptive preview uses actual Main bounded automatic height in all six views', 'PASS expanded illustrations keep panel height and wide description position', 'PASS reading progress fits the footer and preserves the description bounds', 'PASS adaptive preview keeps thumbnail pixels and original source unchanged', 'PASS manual preview height survives new books, views, DPI and profile reload'],
+  'book-preview-adaptive': ['PASS lower card keeps the original and refreshes the scaled image on replacement', 'PASS adaptive preview uses actual Main bounded automatic height in all six views', 'PASS expanded illustrations keep panel height and wide description position', 'PASS reading progress fits the footer and preserves the description bounds', 'PASS adaptive preview keeps thumbnail pixels and original source unchanged', 'PASS manual preview height survives new books, views, DPI and profile reload'],
   'book-preview-manual-height': ['PASS manual preview height survives new books, views, DPI and profile reload'],
   'book-preview-reviews': ['PASS saved review preview reads the selected catalogue record in both themes at 96/144/192 DPI'],
   'review-preview-http': ['PASS lower review panel loads refreshes and preserves previous text on empty or failed responses', 'PASS lower review panel cancels and ignores obsolete book source and concurrent edits'],

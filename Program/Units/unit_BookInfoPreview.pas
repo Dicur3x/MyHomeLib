@@ -37,7 +37,8 @@ type
     property OnCoverChanged: TProc<TObject> read FOnCoverChanged write FOnCoverChanged;
   end;
 
-function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean = False): TThread;
+function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean = False;
+  TargetWidth: Integer = 320; TargetHeight: Integer = 420): TThread;
 function TakeBookCoverThumbnail(Worker: TThread): Vcl.Graphics.TBitmap;
 
 implementation
@@ -109,30 +110,49 @@ type
     RasterPixels:TBytes;
     RasterWidth,RasterHeight,ScanChoice,ScanPageCount,RenderedScanPage:Integer;
     CustomScanCover, CacheThumbnail: Boolean;
+    ThumbWidth, ThumbHeight: Integer;
+    Thumbnail: Vcl.Graphics.TBitmap;
     destructor Destroy; override;
   end;
 
 destructor TPreviewThread.Destroy;
-begin Cover.Free; inherited; end;
+begin
+  // The decoder may still be writing both images when the grid closes.
+  inherited;
+  Thumbnail.Free;
+  Cover.Free;
+end;
 
-function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean): TThread;
+function StartBookCoverThumbnail(const Book: TBookRecord; CacheOnDisk: Boolean;
+  TargetWidth, TargetHeight: Integer): TThread;
 var Worker: TPreviewThread;
 begin
   Worker := TPreviewThread.Create(True);
   Worker.Book := Book;
   Worker.NeedCover := True;
   Worker.CoverOnly := True;
-  Worker.CacheThumbnail := CacheOnDisk;
+  Worker.ThumbWidth := EnsureRange(TargetWidth, 1, 1024);
+  Worker.ThumbHeight := EnsureRange(TargetHeight, 1, 1024);
+  // Never enlarge a cached preview when the original has more detail.
+  // Large display sizes must not duplicate or enlarge the disk cache.
+  Worker.CacheThumbnail := CacheOnDisk and (Worker.ThumbWidth<=320) and (Worker.ThumbHeight<=420);
   Worker.LocalSource := True;
   Worker.Start;
   Result := Worker;
 end;
 
 function TakeBookCoverThumbnail(Worker: TThread): Vcl.Graphics.TBitmap;
-var Preview: TPreviewThread; Image: TGraphic; Source: Vcl.Graphics.TBitmap; Scale: Double;
+var Preview: TPreviewThread;
+begin
+  Preview:=Worker as TPreviewThread;
+  Result:=Preview.Thumbnail;
+  Preview.Thumbnail:=nil;
+end;
+
+function BuildCoverThumbnail(Preview: TPreviewThread; MaxWidth,MaxHeight: Integer): Vcl.Graphics.TBitmap;
+var Image: TGraphic; Source: Vcl.Graphics.TBitmap; Scale: Double;
 begin
   Result := nil;
-  Preview := Worker as TPreviewThread;
   Source := nil;
   try
     Image := Preview.Cover;
@@ -148,7 +168,7 @@ begin
       Image := Source;
     end;
     if not Assigned(Image) or Image.Empty or (Image.Width <= 0) or (Image.Height <= 0) then Exit;
-    Scale := Min(1.0, Min(320 / Image.Width, 420 / Image.Height));
+    Scale := Min(1.0, Min(MaxWidth / Image.Width, MaxHeight / Image.Height));
     Result := Vcl.Graphics.TBitmap.Create;
     try
       Result.PixelFormat := pf24bit;
@@ -372,7 +392,7 @@ procedure TPreviewThread.StoreCachedThumbnail(const Name, Source: string);
 var Bitmap: Vcl.Graphics.TBitmap; Picture: TPngImage; Writer: TBookCacheWrite; Pending, Destination: string;
 begin
   if Terminated or (RequiredCoverComponent<>'') then Exit;
-  Bitmap:=TakeBookCoverThumbnail(Self);
+  Bitmap:=BuildCoverThumbnail(Self,320,420);
   if not Assigned(Bitmap) then Exit;
   try
     Picture:=TPngImage.Create;
@@ -393,26 +413,32 @@ begin
 end;
 
 procedure TPreviewThread.Execute;
-var Name, Source: string;
+var Name, Source: string; Found: Boolean;
 begin
+  Found:=False;
   if CacheThumbnail then
     try
       Source:=Book.GetBookFileName;
       Name:=CoverThumbnailName(Book,Source);
-      if (Name<>'') and LoadCachedThumbnail(Name) then Exit;
+      Found:=(Name<>'') and LoadCachedThumbnail(Name);
     except
       // An unavailable or damaged cache falls back to the original source.
     end;
-  LoadPreview;
-  if Name<>'' then
+  if not Found then LoadPreview;
+  // A card retains the original graphic. Grid cells take a prepared bitmap
+  // once, so decoding and reducing a large illustration never stall painting.
+  if Terminated or (ThumbWidth=0) then Exit;
+  if not Found and (Name<>'') then
     try StoreCachedThumbnail(Name,Source); except end;
+  if not Terminated then
+    Thumbnail:=BuildCoverThumbnail(Self,ThumbWidth,ThumbHeight);
 end;
 
 procedure TPreviewThread.LoadPreview;
 var Stream, ArchiveStream, PreviewLease, EpubSource: TStream; Corrected: TFileStream; Document: IXMLFictionBook; HR: HRESULT; NeedFileAnnotation: Boolean;
   User: ISystemData; Collection: IBookCollection; Stored: TBookRecord;
   CoverBytes:TBytes; CoverStatus,PreviewKind,PreviewFile,PreviewExtension:string; Image:TBytesStream;
-  Raster:TReaderRaster; PDF:TReaderPDFWorker; IsPDF:Boolean;
+  Raster:TReaderRaster; PDF:TReaderPDFWorker; IsPDF:Boolean; PreviewEdge:Integer;
   function OpenCoverSource: TStream;
   begin
     if Assigned(PreviewLease) then Result:=OpenCachedBookFile(PreviewFile)
@@ -718,6 +744,7 @@ begin
           try
             if not (Stream is TFileStream) then raise EReadError.Create('Нет локального файла для предпросмотра.');
             PreviewFile:=TFileStream(Stream).FileName;
+            PreviewEdge:=Max(600,Max(ThumbWidth,ThumbHeight));
             if IsPDF then
             begin
               if not PDFWorkerAvailable then
@@ -729,18 +756,18 @@ begin
                 ScanPageCount:=PDF.PageCount;
                 RenderedScanPage:=EnsureRange(ScanChoice,1,Max(1,ScanPageCount));
                 if ScanChoice>ScanPageCount then RenderedScanPage:=1;
-                PDF.RenderPage(RenderedScanPage-1,RasterPixels,RasterWidth,RasterHeight,600);
+                PDF.RenderPage(RenderedScanPage-1,RasterPixels,RasterWidth,RasterHeight,PreviewEdge);
               finally PDF.Free; end;
             end
             else
             begin
-              Raster:=TReaderRaster.Create(PreviewFile,600,False,ScanChoice>1);
+              Raster:=TReaderRaster.Create(PreviewFile,PreviewEdge,False,ScanChoice>1);
               try
                 if Terminated then Exit;
                 ScanPageCount:=Raster.PageCount;
                 RenderedScanPage:=EnsureRange(ScanChoice,1,Max(1,ScanPageCount));
                 if ScanChoice>ScanPageCount then RenderedScanPage:=1;
-                Raster.PreparePage(RenderedScanPage-1,False,600);
+                Raster.PreparePage(RenderedScanPage-1,False,PreviewEdge);
                 RasterPixels:=Raster.PreparedPagePixels(RenderedScanPage-1,RasterWidth,RasterHeight);
               finally Raster.Free; end;
             end;

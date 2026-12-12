@@ -7011,7 +7011,14 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
       CheckGraphic(Source);
       JPEG.Assign(Source);
       CheckGraphic(JPEG);
+      var PNG:=TPngImage.Create;
+      try
+        PNG.Assign(Source);
+        CheckGraphic(PNG);
+      finally PNG.Free; end;
       Writeln('PASS bitmap and JPEG cover reduction preserves subpixel detail');
+      Require((CoverCacheCapacity(100,150,144)>=144) and
+        (CoverCacheCapacity(524,786,6)<=21), 'Grid cache evicts visible cells or retains too many large bitmaps');
     finally
       JPEG.Free;
       Scaled.Free;
@@ -7052,6 +7059,23 @@ begin
   end;
   Writeln('PASS cover size picker is centered at 96, 144 and 192 DPI');
   Grid := TBookCoverGrid(frmMain.FindComponent('BookCoverGrid'));
+  var OldSize:=SizePicker.ItemIndex;
+  Require(SizePicker.Items.Count>=4,'Missing extra large covers');
+  SizePicker.ItemIndex:=2;
+  SizePicker.OnChange(SizePicker);
+  var LargeRow:=Grid.DefaultRowHeight;
+  SizePicker.ItemIndex:=3;
+  SizePicker.OnChange(SizePicker);
+  Require(Grid.DefaultRowHeight>LargeRow*13 div 10,'Largest size did not enlarge covers');
+  Settings.SaveSettings;
+  var Saved:=TMHLSettings.Create;
+  try
+    Saved.LoadSettings;
+    Require(Saved.CoverGridSize=3,'Cover size lost on restart');
+  finally Saved.Free; end;
+  SizePicker.ItemIndex:=OldSize;
+  SizePicker.OnChange(SizePicker);
+  Writeln('PASS extra large cover setting, PNG reduction and wide grid retention');
   Require(Assigned(Grid) and Grid.Visible and not Tree.Visible and (Grid.Tree = Tree),
     'Cover mode did not replace the active book table');
   for var I := 1 to 25 do
@@ -7120,10 +7144,10 @@ var
   begin
     WriteObject('<< /Length '+IntToStr(Length(Paint))+' >>'+#10+'stream'+#10+Paint+#10+'endstream');
   end;
-  function ReadCover: Vcl.Graphics.TBitmap;
+  function ReadCover(Width: Integer=320; Height: Integer=420): Vcl.Graphics.TBitmap;
   var Worker: TThread;
   begin
-    Worker:=StartBookCoverThumbnail(Book,CacheOnDisk);
+    Worker:=StartBookCoverThumbnail(Book,CacheOnDisk,Width,Height);
     try
       Require(WaitForSingleObject(Worker.Handle,30000)=WAIT_OBJECT_0,'Scan cover worker timed out');
       Result:=TakeBookCoverThumbnail(Worker);
@@ -7155,15 +7179,15 @@ var
     Ini.WriteInteger('ScanCover',Key,Value);
     Ini.UpdateFile;
   end;
-  procedure WriteSolidCover(const Name: string; Color: TColor);
+  procedure WriteSolidCover(const Name: string; Color: TColor; W: Integer=24; H: Integer=36);
   var Bitmap: Vcl.Graphics.TBitmap; Image: TPngImage;
   begin
     Bitmap:=Vcl.Graphics.TBitmap.Create;
     Image:=nil;
     try
       Image:=TPngImage.Create;
-      Bitmap.SetSize(24,36); Bitmap.Canvas.Brush.Color:=Color;
-      Bitmap.Canvas.FillRect(Rect(0,0,24,36));
+      Bitmap.SetSize(W,H); Bitmap.Canvas.Brush.Color:=Color;
+      Bitmap.Canvas.FillRect(Rect(0,0,W,H));
       Image.Assign(Bitmap); Image.SaveToFile(Name);
     finally Image.Free; Bitmap.Free; end;
   end;
@@ -7222,6 +7246,18 @@ begin
     ForceDirectories(ExtractFileDir(CoverName));
     WriteSolidCover(CoverName,clLime);
     Choose(-1); ExpectColor(8);
+    WriteSolidCover(CoverName,clLime,800,1200);
+    var Small:=ReadCover;
+    try Require((Small.Width=280) and (Small.Height=420),'Standard disk thumbnail was resized incorrectly');
+    finally Small.Free; end;
+    var CacheCount:=Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'));
+    var Big:=ReadCover(524,786);
+    try
+      Require((Big.Width=524) and (Big.Height=786),'High DPI tile received the small disk thumbnail');
+    finally Big.Free; end;
+    Require(Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'))=CacheCount,
+      'Extra large display size duplicated the disk cache');
+    Writeln('PASS high DPI cover uses source resolution without duplicating cache');
     Choose(0); ExpectColor(0);
     Require(THashSHA2.GetHashStringFromFile(Filename)=SourceHash,'Cover selection changed the original PDF');
     var BeforeChange:=Length(TDirectory.GetFiles(BookCachePath,'homelibre-thumb-*.png'));

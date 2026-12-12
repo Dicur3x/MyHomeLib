@@ -24,7 +24,9 @@ type
     FNextNode, FLoading, FReveal: PVirtualNode;
     FWorker: TThread;
     FAnchor, FTileWidth, FWheelRemainder: Integer;
+    FThumbWidth, FThumbHeight, FLoadingIndex: Integer;
     FOnRead, FOnDelete: TNotifyEvent;
+    procedure TrimCoverCache(First, Last: Integer);
     procedure ContinueSort;
     procedure Tick(Sender: TObject);
     procedure UpdateGridSize;
@@ -52,6 +54,8 @@ type
     property OnRead: TNotifyEvent read FOnRead write FOnRead;
     property OnDelete: TNotifyEvent read FOnDelete write FOnDelete;
   end;
+
+function CoverCacheCapacity(ThumbWidth, ThumbHeight, RequiredCount: Integer): Integer;
 
 implementation
 
@@ -287,6 +291,19 @@ begin
   if not Assigned(FNodes) or (ClientWidth <= 0) then Exit;
   PrevFirst := TopRow * ColCount;
   Width := Max(1, MulDiv(FTileWidth, CurrentPPI, 96));
+  // One predictable resolution per size and DPI. Resizing the window or
+  // receiving another batch of rows should not invalidate the visible covers.
+  var TargetHeight:=Min(1024, MulDiv(FTileWidth * 3 div 2, CurrentPPI, 96));
+  var TargetWidth:=Min(1024, Width);
+  if (FThumbWidth<>TargetWidth) or (FThumbHeight<>TargetHeight) then
+  begin
+    FThumbWidth:=TargetWidth;
+    FThumbHeight:=TargetHeight;
+    if Assigned(FWorker) then FWorker.Terminate;
+    FLoading:=nil;
+    FImages.Clear;
+    FQueue.Clear;
+  end;
   Columns := Max(1, (ClientWidth - GetSystemMetrics(SM_CXVSCROLL)) div Width);
   if ColCount <> Columns then ColCount := Columns;
   DefaultColWidth := Max(1, (ClientWidth - 2) div Columns);
@@ -298,7 +315,7 @@ end;
 
 procedure TBookCoverGrid.SetCoverSize(Size: Integer);
 begin
-  FTileWidth := Size;
+  FTileWidth := EnsureRange(Size, 80, 320);
   UpdateGridSize;
   Invalidate;
 end;
@@ -328,8 +345,35 @@ begin
   UpdateGridSize;
 end;
 
+function CoverCacheCapacity(ThumbWidth, ThumbHeight, RequiredCount: Integer): Integer;
+const Budget = 32 * 1024 * 1024;
+begin
+  var Bytes:=4*EnsureRange(ThumbWidth,1,1024)*EnsureRange(ThumbHeight,1,1024);
+  Result:=Max(RequiredCount,Min(80,Budget div Bytes));
+end;
+
+procedure TBookCoverGrid.TrimCoverCache(First, Last: Integer);
+var Pending: Integer; Candidate: PVirtualNode; VisibleNodes: TDictionary<PVirtualNode,Boolean>;
+begin
+  // Bound off-screen retention by pixels. Pin the visible rows and the
+  // look-ahead row even on wide displays, otherwise FIFO keeps reloading them.
+  var Capacity:=CoverCacheCapacity(FThumbWidth,FThumbHeight,Last-First+1);
+  if FQueue.Count<=Capacity then Exit;
+  VisibleNodes:=TDictionary<PVirtualNode,Boolean>.Create;
+  try
+    for var I:=First to Last do VisibleNodes.AddOrSetValue(FNodes[I],True);
+    Pending:=FQueue.Count;
+    while (Pending>0) and (FQueue.Count>Capacity) do
+    begin
+      Candidate:=FQueue.Dequeue;
+      if VisibleNodes.ContainsKey(Candidate) then FQueue.Enqueue(Candidate)
+      else FImages.Remove(Candidate);
+      Dec(Pending);
+    end;
+  finally VisibleNodes.Free; end;
+end;
+
 procedure TBookCoverGrid.Tick(Sender: TObject);
-const CachedThumbs = 80;
 var Started: UInt64; Index, First, Last, RevealIndex: Integer; Node: PVirtualNode; Book: PBookRecord;
   Thumb: TBitmap;
 begin
@@ -389,8 +433,9 @@ begin
         try Thumb := TakeBookCoverThumbnail(FWorker); except end;
         FImages.Add(FLoading, Thumb);
         FQueue.Enqueue(FLoading);
-        while FQueue.Count > CachedThumbs do FImages.Remove(FQueue.Dequeue);
-        Invalidate;
+        if (FLoadingIndex<FNodes.Count) and (FNodes[FLoadingIndex]=FLoading) then
+          InvalidateCell(FLoadingIndex mod ColCount,FLoadingIndex div ColCount)
+        else Invalidate; // the sort order changed while decoding
       end;
     finally
       FreeAndNil(FWorker);
@@ -399,13 +444,15 @@ begin
   end;
   First := TopRow * ColCount;
   Last := Min(FNodes.Count - 1, (TopRow + (ClientHeight div Max(1, DefaultRowHeight)) + 2) * ColCount - 1);
+  TrimCoverCache(First,Last);
   for Index := First to Last do
   begin
     Node := FNodes[Index];
     if FImages.ContainsKey(Node) then Continue;
     Book := FTree.GetNodeData(Node);
     if not Assigned(Book) or not (bpIsLocal in Book^.BookProps) then Continue;
-    FWorker := StartBookCoverThumbnail(Book^, Settings.CacheCoverThumbnails);
+    FLoadingIndex:=Index;
+    FWorker := StartBookCoverThumbnail(Book^, Settings.CacheCoverThumbnails,FThumbWidth,FThumbHeight);
     FLoading := Node;
     Break;
   end;

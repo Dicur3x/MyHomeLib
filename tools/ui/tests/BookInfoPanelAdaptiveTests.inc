@@ -47,6 +47,49 @@ var Infos: TArray<TInfoPanel>; Trees: TArray<TBookTree>; Panel: TInfoPanel;
     finally Info.EndUpdate; end;
   end;
 
+  procedure CheckChangedCover;
+  var Cover: TImage; Picture, Rendered: TBitmap;
+    procedure Expect(Color: TColor);
+    begin
+      Picture.Canvas.Brush.Color:=Color;
+      Picture.Canvas.FillRect(Rect(0,0,Picture.Width,Picture.Height));
+      Panel.SetBookCover(Picture);
+      for var Pass:=1 to 2 do
+      begin
+        Rendered.SetSize(Panel.Width,Panel.Height);
+        Rendered.Canvas.Brush.Color:=clBlack;
+        Rendered.Canvas.FillRect(Rect(0,0,Rendered.Width,Rendered.Height));
+        Panel.PaintTo(Rendered.Canvas.Handle,0,0);
+        Require(ColorToRGB(Rendered.Canvas.Pixels[Cover.Left+Cover.Width div 2,
+          Cover.Top+Cover.Height div 2])=ColorToRGB(Color),
+          'The lower card displayed a stale or empty cover');
+        Require((Cover.Picture.Width=800) and (Cover.Picture.Height=1200),
+          'Card painting replaced the source image');
+      end;
+    end;
+  begin
+    SelectView(0);
+    Panel:=Infos[0];
+    Fill(Panel,False);
+    Cover:=nil;
+    for var I:=0 to Panel.ControlCount-1 do
+      if Panel.Controls[I] is TImage then Cover:=TImage(Panel.Controls[I]);
+    Require(Assigned(Cover) and Cover.Visible and (Cover.Width>0),'Card cover missing');
+    Picture:=TBitmap.Create;
+    Rendered:=TBitmap.Create;
+    try
+      Picture.SetSize(800,1200);
+      Expect(clRed);
+      Expect(clLime);
+      Panel.SetBookCover(nil);
+      Expect(clBlue);
+    finally
+      Rendered.Free;
+      Picture.Free;
+    end;
+    Writeln('PASS lower card keeps the original and refreshes the scaled image on replacement');
+  end;
+
   procedure FindDetails;
   begin
     Viewport:=InfoFooterViewport(Panel); Content:=InfoFooterContent(Viewport);
@@ -84,6 +127,7 @@ begin
     frmMain.WindowState:=wsNormal; frmMain.Show; Application.ProcessMessages;
     if not ManualOnly then
     begin
+      CheckChangedCover;
       for Dark in TArray<Boolean>.Create(False,True) do
       begin
         SetMHLTheme(Dark);

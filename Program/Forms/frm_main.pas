@@ -2445,6 +2445,8 @@ begin
   Key := 0;
 end;
 
+const CoverSizePickerWidth = 122;
+
 procedure TfrmMain.CreateBookModeBar;
 var Item: TMenuItem; GroupMenu: TPopupMenu;
 
@@ -2497,12 +2499,13 @@ begin
   FCoverSize.Visible := False;
   FCoverSize.Parent := FBookModeBar;
   FCoverSize.Style := csDropDownList;
-  FCoverSize.Width := MulDiv(107, CurrentPPI, 96);
+  FCoverSize.Width := MulDiv(CoverSizePickerWidth, CurrentPPI, 96);
   FCoverSize.Align := alCustom;
   FCoverSize.Items.Add('Мелкие');
   FCoverSize.Items.Add('Средние');
   FCoverSize.Items.Add('Крупные');
-  FCoverSize.ItemIndex := 1;
+  FCoverSize.Items.Add('Очень крупные');
+  FCoverSize.ItemIndex := Settings.CoverGridSize;
   FCoverSize.OnChange := BookCoverSizeChanged;
   FCoverSize.Hint := 'Размер обложек';
   FCoverSize.ShowHint := True;
@@ -2565,6 +2568,7 @@ begin
   FCoverGrid := TBookCoverGrid.Create(Self);
   FCoverGrid.Name := 'BookCoverGrid';
   FCoverGrid.Parent := tvBooksA.Parent;
+  BookCoverSizeChanged(FCoverSize);
   FCoverGrid.PopupMenu := pmMain;
   FCoverGrid.OnKeyDown := BookGridKeyDown;
   FCoverGrid.OnRead := ReadBuiltinExecute;
@@ -2588,7 +2592,7 @@ begin
   var Gap := MulDiv(4, Sender.CurrentPPI, 96);
   var Arrow := MulDiv(30, Sender.CurrentPPI, 96);
   var Room := Max(0, AlignRect.Width - 4 * Gap - Arrow);
-  var SizeWidth := Min(MulDiv(107, Sender.CurrentPPI, 96), Room * 2 div 5);
+  var SizeWidth := Min(MulDiv(CoverSizePickerWidth, Sender.CurrentPPI, 96), Room * 2 div 5);
   var SortWidth := Min(MulDiv(180, Sender.CurrentPPI, 96), Room - SizeWidth);
   NewLeft := AlignRect.Left + Gap;
   if Control = FCoverSize then NewWidth := SizeWidth
@@ -2665,9 +2669,11 @@ begin
 end;
 
 procedure TfrmMain.BookCoverSizeChanged(Sender: TObject);
-const Sizes: array[0..2] of Integer = (100, 132, 174);
+const Sizes: array[0..3] of Integer = (100, 132, 174, 262);
 begin
-  if FCoverSize.ItemIndex >= 0 then FCoverGrid.SetCoverSize(Sizes[FCoverSize.ItemIndex]);
+  if (FCoverSize.ItemIndex < 0) or (FCoverSize.ItemIndex > High(Sizes)) then Exit;
+  Settings.CoverGridSize := FCoverSize.ItemIndex;
+  FCoverGrid.SetCoverSize(Sizes[FCoverSize.ItemIndex]);
 end;
 
 procedure TfrmMain.SyncCoverSort(Tree: TBookTree);

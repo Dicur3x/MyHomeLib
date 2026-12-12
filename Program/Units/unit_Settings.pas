@@ -107,6 +107,7 @@ type
     FDoCheckUpdate: Boolean;
     FBookCacheLimitMB: Integer;
     FCacheCoverThumbnails: Boolean;
+    FCoverGridSize: Integer;
     FBookCachePolicy: TBookCachePolicy;
     FBookCacheKeepDays: Integer;
     FBookCacheDirectory, FBookCachePreviousPath: string;
@@ -310,6 +311,7 @@ type
     property TempPath: string read MHLGetTempPath;
     property BookCacheLimitMB: Integer read FBookCacheLimitMB write FBookCacheLimitMB;
     property CacheCoverThumbnails: Boolean read FCacheCoverThumbnails write FCacheCoverThumbnails;
+    property CoverGridSize: Integer read FCoverGridSize write FCoverGridSize;
     property BookCachePolicy: TBookCachePolicy read FBookCachePolicy write FBookCachePolicy;
     property BookCacheKeepDays: Integer read FBookCacheKeepDays write FBookCacheKeepDays;
     property BookCachePreviousPath: string read FBookCachePreviousPath write FBookCachePreviousPath;
@@ -749,6 +751,7 @@ begin
     FBookCachePreviousPath := iniFile.ReadString(SYSTEM_SECTION, 'BookCachePreviousPath', '');
     FBookCacheDirectory := iniFile.ReadString(SYSTEM_SECTION, 'BookCacheDirectory', '');
     FCacheCoverThumbnails := iniFile.ReadBool(SYSTEM_SECTION, 'CacheCoverThumbnails', False);
+    FCoverGridSize := EnsureRange(iniFile.ReadInteger(BEHAVIOR_SECTION, 'CoverGridSize', 1),0,3);
     FBookCacheLimitMB := iniFile.ReadInteger(SYSTEM_SECTION, 'BookCacheLimitMB', 5120);
     if (FBookCacheLimitMB<1) or (FBookCacheLimitMB>1048576) then FBookCacheLimitMB:=5120;
     FBookCachePolicy:=TBookCachePolicy(EnsureRange(iniFile.ReadInteger(SYSTEM_SECTION,'BookCachePolicy',0),0,2));
@@ -980,6 +983,7 @@ begin
     iniFile.WriteString(SYSTEM_SECTION, 'BookCachePreviousPath', FBookCachePreviousPath);
     iniFile.WriteString(SYSTEM_SECTION, 'BookCacheDirectory', FBookCacheDirectory);
     iniFile.WriteBool(SYSTEM_SECTION, 'CacheCoverThumbnails', FCacheCoverThumbnails);
+    iniFile.WriteInteger(BEHAVIOR_SECTION, 'CoverGridSize', EnsureRange(FCoverGridSize,0,3));
     iniFile.WriteInteger(SYSTEM_SECTION, 'BookCacheLimitMB', FBookCacheLimitMB);
     iniFile.WriteInteger(SYSTEM_SECTION, 'BookCachePolicy', Ord(FBookCachePolicy));
     iniFile.WriteInteger(SYSTEM_SECTION, 'BookCacheKeepDays', FBookCacheKeepDays);

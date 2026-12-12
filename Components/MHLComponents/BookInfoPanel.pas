@@ -241,6 +241,17 @@ implementation
 uses unit_MHLTheme;
 
 type
+  TCoverSurface = class(TGraphicControl);
+  TInfoCoverImage = class(TImage)
+  private
+    FReduced: Graphics.TBitmap;
+  protected
+    procedure Paint; override;
+  public
+    destructor Destroy; override;
+    procedure SetCover(Image: TGraphic);
+  end;
+
   TInfoPreviewContent = class(TPanel)
   protected
     procedure AlignControls(AControl: TControl; var Rect: TRect); override;
@@ -331,6 +342,53 @@ begin
   Result := True;
   // RestoreInfoRedraw clears the flag before its coalesced native invalidation
   // (including frame/children), so the actual final style is painted normally.
+end;
+
+destructor TInfoCoverImage.Destroy;
+begin
+  FReduced.Free;
+  inherited;
+end;
+
+procedure TInfoCoverImage.SetCover(Image: TGraphic);
+begin
+  FreeAndNil(FReduced);
+  Picture.Assign(Image);
+end;
+
+procedure TInfoCoverImage.Paint;
+begin
+  if (csDesigning in ComponentState) or not Assigned(Picture.Graphic) or Picture.Graphic.Empty then
+  begin
+    inherited;
+    Exit;
+  end;
+  // TImage.Canvas can create a bitmap in Picture. Always paint onto the
+  // control's own surface, keeping the full-size graphic for later resizes.
+  var R := DestRect;
+  if R.IsEmpty then Exit;
+  var Surface := TCoverSurface(Self).Canvas;
+  var Source := Picture.Graphic;
+  if Source.Transparent or (R.Width >= Source.Width) or (R.Height >= Source.Height) then
+  begin
+    DrawSmoothBookImage(Surface, R, Source);
+    Exit;
+  end;
+  // Repaint the same card without decoding or scaling the original again.
+  if not Assigned(FReduced) or (FReduced.Width <> R.Width) or (FReduced.Height <> R.Height) then
+  begin
+    FreeAndNil(FReduced);
+    FReduced := Graphics.TBitmap.Create;
+    try
+      FReduced.PixelFormat := pf24bit;
+      FReduced.SetSize(R.Width, R.Height);
+      DrawSmoothBookImage(FReduced.Canvas, Rect(0,0,R.Width,R.Height), Source);
+    except
+      FreeAndNil(FReduced);
+      raise;
+    end;
+  end;
+  Surface.Draw(R.Left, R.Top, FReduced);
 end;
 
 procedure TInfoPreviewContent.AlignControls(AControl: TControl; var Rect: TRect);
@@ -489,7 +547,7 @@ begin
   // The outer cover and viewport share one explicit layout. Changing an
   // alLeft cover from inside an alClient resize can otherwise leave the
   // viewport at the old cover edge until another realignment occurs.
-  FCover := TImage.Create(Self);
+  FCover := TInfoCoverImage.Create(Self);
   FCover.Parent := Self;
   FCover.SetBounds(0, 0, GetCoverWidth(200), 200);
   FCover.Align := alNone;
@@ -1740,7 +1798,7 @@ procedure TInfoPanel.SetBookCover(
   BookCover: TGraphic
   );
 begin
-  FCover.Picture.Assign(BookCover);
+  TInfoCoverImage(FCover).SetCover(BookCover);
 end;
 
 
@@ -1838,7 +1896,7 @@ begin
   SetBookKeywords('');
   if FFb2Info.Items.Count > 0 then FFb2Info.Items.Clear;
   UpdateDetailVisibility;
-  FCover.Picture.Assign(nil);
+  TInfoCoverImage(FCover).SetCover(nil);
   FContentSizePending:=False;
   SetPublisherSeries('');
 end;
