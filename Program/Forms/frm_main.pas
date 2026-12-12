@@ -1164,6 +1164,7 @@ type
     FSelectorDeleteMenu, FSelectorDeleteSeparator: TMenuItem;
     FSelectorMergeMenu: TMenuItem;
     FGenreCodesMenu: TMenuItem;
+    FGenreEditMenus: array[TCatalogGenreAction] of TMenuItem;
 
     FFileOpMode: (fmFb2Zip, fmFb2);
 
@@ -1334,6 +1335,8 @@ type
     function SeriesBookFilter: TFilterValue;
     function IncludeNestedGenreBooks: Boolean;
     procedure ToggleGenreCodes(Sender: TObject);
+    procedure CreateGenreCommands;
+    procedure EditCatalogGenresClick(Sender: TObject);
     procedure RefreshGenrePresentation;
     procedure ReloadGenreSelector;
     procedure StartGenreCounts;
@@ -7206,6 +7209,7 @@ begin
   FGenreCodesMenu.Visible:=False;
   FGenreCodesMenu.OnClick:=ToggleGenreCodes;
   pmAuthor.Items.Add(FGenreCodesMenu);
+  CreateGenreCommands;
   FSelectorDeleteSeparator:=TMenuItem.Create(Self); FSelectorDeleteSeparator.Caption:='-';
   pmAuthor.Items.Add(FSelectorDeleteSeparator);
   FSelectorDeleteMenu:=TMenuItem.Create(Self); FSelectorDeleteMenu.Name:='miDeleteSelectorBooks';
@@ -15073,6 +15077,29 @@ begin
   FGenreCodesMenu.Visible:=Assigned(FCollection) and (ActiveView=GenresView);
   FGenreCodesMenu.Enabled:=not FFormBusy and not FBookListLoading;
   FGenreCodesMenu.Checked:=Settings.ShowGenreCodes;
+  var GenreViewActive:=FGenreCodesMenu.Visible and not IsOnline;
+  var CanEditGenre:=GenreViewActive and FGenreCodesMenu.Enabled and not Assigned(FBookDeletionOperation)
+    and not FBookDeletionNeedsRecovery;
+  var OnlyLeaves:=True;
+  if GenreViewActive then
+  begin
+    var Node:=tvGenres.GetFirstSelected;
+    while Assigned(Node) do
+    begin
+      var G:PGenreData:=tvGenres.GetNodeData(Node);
+      if not Assigned(G) or (G.GenreCode=UNKNOWN_GENRE_CODE) or G.HasSubgenres or (Node^.ChildCount>0) then
+      begin OnlyLeaves:=False; Break; end;
+      Node:=tvGenres.GetNextSelected(Node);
+    end;
+  end;
+  for var Action:=Low(TCatalogGenreAction) to High(TCatalogGenreAction) do
+  begin
+    FGenreEditMenus[Action].Visible:=GenreViewActive;
+    FGenreEditMenus[Action].Enabled:=CanEditGenre and ((Action=cgCreateGenre) or
+      (OnlyLeaves and (((Action=cgRenameGenre) and (tvGenres.SelectedCount=1)) or
+       ((Action=cgMergeGenres) and (tvGenres.SelectedCount>=2)) or
+       ((Action=cgRemoveGenres) and (tvGenres.SelectedCount>0)))));
+  end;
   FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and
     (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView]);
   if FSelectorMergeMenu.Visible then
@@ -15775,13 +15802,22 @@ end;
 procedure TfrmMain.UpdateGenresExecute(Sender: TObject);
 var
   AFileName: string;
+  SourceGenres: Variant;
 begin
   if CompressionBlocksCatalogChange then Exit;
   Assert(Assigned(FCollection));
   if isFB2Collection(FCollection.CollectionCode) then
-    FCollection.ReloadGenres(Settings.SystemFileName[sfGenresFB2])
-  else if unit_Helpers.GetFileName(fnGenreList, AFileName) then
-    FCollection.ReloadGenres(AFileName);
+    AFileName := Settings.SystemFileName[sfGenresFB2]
+  else if not unit_Helpers.GetFileName(fnGenreList, AFileName) then
+    Exit;
+  SourceGenres := FCollection.GetProperty(PROP_SOURCE_GENRES);
+  if not VarIsEmpty(SourceGenres) and not VarIsNull(SourceGenres) then
+    if Boolean(SourceGenres) then
+      if MHLShowWarning('Заменить справочник жанров во всей коллекции?' + sLineBreak +
+        'Собственные названия будут сброшены. Жанры, которых нет в новом справочнике, ' +
+        'и их связи с книгами будут удалены. Сами книги сохранятся.', mbYesNo) <> mrYes then
+        Exit;
+  FCollection.ReloadGenres(AFileName);
   InitCollection;
 end;
 
@@ -16741,6 +16777,83 @@ procedure TfrmMain.StopGenreCounts;
 begin
   if Assigned(FGenreCountsTimer) then FGenreCountsTimer.Enabled := False;
   FreeAndNil(FGenreCountsWorker);
+end;
+
+procedure TfrmMain.CreateGenreCommands;
+const
+  Labels: array[TCatalogGenreAction] of string =
+    ('Создать жанр…','Переименовать жанр…','Объединить выбранные жанры…','Убрать выбранные жанры у книг…');
+  Names: array[TCatalogGenreAction] of string =
+    ('miNewCatalogGenre','miRenameCatalogGenre','miMergeCatalogGenres','miDetachCatalogGenres');
+begin
+  for var Kind:=Low(TCatalogGenreAction) to High(TCatalogGenreAction) do
+  begin
+    var Item:=TMenuItem.Create(Self);
+    FGenreEditMenus[Kind]:=Item;
+    Item.Name:=Names[Kind];
+    Item.Caption:=Labels[Kind];
+    Item.Tag:=Ord(Kind);
+    Item.Visible:=False;
+    Item.OnClick:=EditCatalogGenresClick;
+    pmAuthor.Items.Add(Item);
+  end;
+end;
+
+procedure TfrmMain.EditCatalogGenresClick(Sender: TObject);
+var
+  Target: string;
+  Selection: TBookGenres;
+  Item: TGenreData;
+begin
+  if not Assigned(FCollection) or (ActiveView<>GenresView) or IsOnline or
+    FFormBusy or FBookListLoading or Assigned(FBookDeletionOperation) or FBookDeletionNeedsRecovery then Exit;
+  if CollectionTransferPending then begin ShowCollectionTransfer(Sender); Exit; end;
+  if CompressionBlocksCatalogChange then Exit;
+  if IsPackedCollectionCatalog(FCollection.GetProperty(PROP_DATAFILE)) then
+  begin
+    MHLShowInfo('Для изменения жанров распакуйте каталог коллекции.');
+    Exit;
+  end;
+  var Kind:=TCatalogGenreAction(TMenuItem(Sender).Tag);
+  var CID:=FCollection.CollectionID;
+  FFormBusy:=True;
+  try
+    try
+      if Kind<>cgCreateGenre then
+      begin
+        var Mode:TBookIteratorMode;
+        var Rows:=SelectedDeletionSelectors(Mode);
+        if (Mode<>bmByGenre) or (Length(Rows)=0) then Exit;
+        // The flat view shows codes. Resolve the real catalogue names for
+        // confirmation and capture them for the worker's stale-selection check.
+        var Index:=TDictionary<string,Integer>.Create;
+        try
+          SetLength(Selection,Length(Rows));
+          for var I:=0 to High(Rows) do Index.Add(Rows[I].GenreCode,I);
+          var Genres:=FCollection.GetGenreIterator(gmAll);
+          while Genres.Next(Item) do
+          begin
+            var Posn:Integer;
+            if Index.TryGetValue(Item.GenreCode,Posn) then Selection[Posn]:=Item;
+          end;
+          Genres:=nil;
+        finally Index.Free; end;
+        for var G in Selection do
+          if (G.GenreCode='') or (G.GenreCode=UNKNOWN_GENRE_CODE) then Exit;
+      end;
+      if not EditSelectedGenres(Self,FCollection,Kind,Selection,Target) then Exit;
+    except
+      on E:Exception do begin MHLShowWarning(E.Message); Exit; end;
+    end;
+  finally FFormBusy:=False; end;
+  if not Assigned(FCollection) or (FCollection.CollectionID<>CID) then Exit;
+  if Kind<>cgCreateGenre then
+  begin
+    FLastGenreCode:=Target;
+    FLastGenreBookID.Clear;
+    FRootGenreBooksRequested:=False;
+    RefreshBookMetadataViews(CID);
+  end;
 end;
 
 procedure TfrmMain.ToggleGenreCodes(Sender: TObject);

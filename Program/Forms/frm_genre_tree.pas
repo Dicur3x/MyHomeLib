@@ -21,7 +21,7 @@ interface
 
 uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
-  Dialogs, VirtualTrees, ExtCtrls, unit_globals, StdCtrls;
+  Dialogs, VirtualTrees, ExtCtrls, unit_globals, StdCtrls, unit_Interfaces;
 
 type
   TfrmGenreTree = class(TForm)
@@ -52,6 +52,9 @@ type
     procedure GetSelectedGenres(var Genres: TBookGenres); overload;
   end;
 
+function EditSelectedGenres(Owner: TForm; const Collection: IBookCollection;
+  Action: TCatalogGenreAction; const Selection: TBookGenres; out Target: string): Boolean;
+
 var
   frmGenreTree: TfrmGenreTree;
 
@@ -60,9 +63,188 @@ implementation
 uses
   unit_Consts,
   unit_Localization,
-  unit_MHLTheme;
+  unit_MHLTheme, unit_CollectionWorkerThread, frm_ImportProgressForm, SQLiteWrap, ComCtrls;
 
 {$R *.dfm}
+
+type
+  TGenreEditWorker = class(TCollectionWorker)
+  private
+    function IsCancelled: Boolean;
+  protected
+    procedure WorkFunction; override;
+  public
+    Action: TCatalogGenreAction;
+    Selected: TBookGenres;
+    Title, Target, Failure: string;
+    KeepIndex: Integer;
+  end;
+
+function TGenreEditWorker.IsCancelled: Boolean;
+begin
+  Result:=Canceled;
+end;
+
+procedure TGenreEditWorker.WorkFunction;
+var Editor: ICatalogGenreEditor;
+begin
+  var Saved: TSQLiteCancelCallback := SQLiteCancelCallback;
+  try
+    try
+      SetProgressHint(pbstMarquee);
+      SetComment('Обновляем жанры в каталоге…');
+      if not Supports(FCollection,ICatalogGenreEditor,Editor) then
+        raise EInvalidOperation.Create('Эта коллекция не поддерживает изменение жанров.');
+      SQLiteCancelCallback:=IsCancelled;
+      Target:=Editor.EditCatalogGenres(Action,Selected,Title,KeepIndex,
+        function: Boolean begin Result:=Canceled; end);
+      FChangesCommitted:=True;
+      FOperationSuccess:=True;
+    except
+      on E:Exception do if not Canceled then Failure:=E.Message;
+    end;
+  finally SQLiteCancelCallback:=Saved; end;
+end;
+
+function EditSelectedGenres(Owner: TForm; const Collection: IBookCollection;
+  Action: TCatalogGenreAction; const Selection: TBookGenres; out Target: string): Boolean;
+const
+  Titles: array[TCatalogGenreAction] of string =
+    ('Создать жанр','Переименовать жанр','Объединить жанры','Убрать жанры у книг');
+  Verbs: array[TCatalogGenreAction] of string =
+    ('Создать','Сохранить','Объединить','Убрать у книг');
+var
+  Editor: ICatalogGenreEditor;
+  Dialog: TForm;
+  Worker: TGenreEditWorker;
+  Names: TListBox;
+  NameEdit: TEdit;
+  function Px(Value: Integer): Integer;
+  begin Result:=MulDiv(Value,Dialog.CurrentPPI,96); end;
+  function LabelAt(Y,H: Integer; const Text: string): TLabel;
+  begin
+    Result:=TLabel.Create(Dialog);
+    Result.Parent:=Dialog;
+    Result.AutoSize:=False;
+    Result.WordWrap:=True;
+    Result.ShowAccelChar:=False;
+    Result.SetBounds(Px(16),Px(Y),Px(478),Px(H));
+    Result.Caption:=Text;
+  end;
+  function AddButton(X,Y,W,Answer: Integer; const Text: string): TButton;
+  begin
+    Result:=TButton.Create(Dialog);
+    Result.Parent:=Dialog;
+    Result.SetBounds(Px(X),Px(Y),Px(W),Px(30));
+    Result.Caption:=Text;
+    Result.ModalResult:=Answer;
+  end;
+begin
+  Result:=False;
+  Target:='';
+  if not Supports(Collection,ICatalogGenreEditor,Editor) then Exit;
+  if (Action<>cgCreateGenre) and (Length(Selection)=0) then Exit;
+  Dialog:=TForm.CreateNew(Owner);
+  try
+    Dialog.Name:='CatalogGenreDialog';
+    Dialog.BorderStyle:=bsDialog;
+    Dialog.Position:=poOwnerFormCenter;
+    Dialog.Font:=Owner.Font;
+    Dialog.Caption:=Titles[Action];
+    Dialog.ClientWidth:=Px(510);
+    var Y:=16;
+    Names:=nil;
+    NameEdit:=nil;
+    if Action in [cgCreateGenre,cgRenameGenre] then
+    begin
+      var Explanation: string;
+      if Action=cgCreateGenre then Explanation:='Название нового жанра'
+      else Explanation:='Новое название жанра в каталоге';
+      LabelAt(Y,24,Explanation);
+      NameEdit:=TEdit.Create(Dialog);
+      NameEdit.Name:='GenreName';
+      NameEdit.Parent:=Dialog;
+      NameEdit.MaxLength:=512;
+      NameEdit.SetBounds(Px(16),Px(Y+25),Px(478),Px(26));
+      if Action=cgRenameGenre then NameEdit.Text:=Selection[0].GenreAlias;
+      Inc(Y,64);
+      if Action=cgCreateGenre then
+        LabelAt(Y,54,'Жанр появится в разделе «Мои жанры» при редактировании книги. На вкладке «Жанры» он будет виден, когда в нём появятся книги.')
+      else
+        LabelAt(Y,54,'Название изменится во всей коллекции. Исходный код жанра и содержимое файлов сохранятся.');
+    end
+    else
+    begin
+      if Action=cgMergeGenres then LabelAt(Y,24,'Выберите жанр, который останется у всех этих книг')
+      else LabelAt(Y,24,'Эти жанры будут сняты со всех книг коллекции');
+      Names:=TListBox.Create(Dialog);
+      Names.Name:='SelectedGenres';
+      Names.Parent:=Dialog;
+      Names.SetBounds(Px(16),Px(Y+26),Px(478),Px(125));
+      Names.Items.BeginUpdate;
+      try
+        for var Genre in Selection do
+        begin
+          var S:=Genre.GenreAlias;
+          if (Genre.FB2GenreCode<>'') and (Genre.FB2GenreCode<>S) and
+             not Genre.FB2GenreCode.StartsWith('homelibre_') then S:=S+'  ·  '+Genre.FB2GenreCode;
+          Names.Items.Add(S);
+          if Names.Canvas.TextWidth(S)+Px(16)>Names.ScrollWidth then
+            Names.ScrollWidth:=Names.Canvas.TextWidth(S)+Px(16);
+        end;
+      finally Names.Items.EndUpdate; end;
+      Inc(Y,163);
+      if Action=cgMergeGenres then
+      begin
+        Names.ItemIndex:=0;
+        LabelAt(Y,62,'Изменятся все книги этих жанров, включая скрытые фильтрами. Остальные жанры и файлы книг останутся без изменений.');
+      end
+      else
+      begin
+        // For removal all rows are affected. A read-only report still
+        // allows scrolling without implying that one row can be deselected.
+        var Summary:=TMemo.Create(Dialog);
+        Summary.Parent:=Dialog;
+        Summary.BoundsRect:=Names.BoundsRect;
+        Summary.ReadOnly:=True;
+        Summary.WordWrap:=False;
+        Summary.ScrollBars:=ssBoth;
+        Summary.Lines.Assign(Names.Items);
+        Names.Visible:=False;
+        LabelAt(Y,62,'Книги и файлы останутся на месте. Если у книги больше нет жанров, она попадёт в «Неотсортированное». Изменения затронут и скрытые книги.');
+      end;
+    end;
+    Inc(Y,70);
+    Dialog.ClientHeight:=Px(Y+46);
+    var Accept:=AddButton(236,Y,150,mrOk,Verbs[Action]);
+    Accept.Name:='ConfirmGenreEdit';
+    var Cancel:=AddButton(394,Y,100,mrCancel,'Отмена');
+    Cancel.Cancel:=True;
+    if Action in [cgMergeGenres,cgRemoveGenres] then Cancel.Default:=True
+    else Accept.Default:=True;
+    ApplyMHLControlTheme(Dialog);
+    if Dialog.ShowModal<>mrOk then Exit;
+    Worker:=TGenreEditWorker.Create(Collection.CollectionID);
+    try
+      Worker.Action:=Action;
+      Worker.Selected:=Selection;
+      if Assigned(NameEdit) then Worker.Title:=NameEdit.Text;
+      if Assigned(Names) then Worker.KeepIndex:=Names.ItemIndex;
+      var Progress:=TImportProgressForm.Create(Owner);
+      try
+        Progress.Caption:=Titles[Action];
+        Progress.WorkerThread:=Worker;
+        Progress.ShowModal;
+        Worker.WaitFor;
+      finally Progress.Free; end;
+      if Worker.Failure<>'' then raise EInvalidOperation.Create(Worker.Failure);
+      if not Worker.CommittedChanges then Exit;
+      Target:=Worker.Target;
+      Editor.RefreshGenreCache;
+      Result:=True;
+    finally Worker.Free; end;
+  finally Dialog.Free; end;
+end;
 
 procedure TfrmGenreTree.DoCreate;
 var AddButton: TButton;

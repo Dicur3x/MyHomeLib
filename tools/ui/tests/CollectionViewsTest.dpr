@@ -7419,6 +7419,117 @@ begin
   Writeln('PASS Unsorted is last, first genre is default, explicit selection and fallback work');
 end;
 
+type
+  TGenreDialogProbe = class
+    Destination: string;
+    Seen: Boolean;
+    Abandon: Boolean;
+    procedure Choose(Sender: TObject);
+  end;
+
+procedure TGenreDialogProbe.Choose(Sender: TObject);
+begin
+  var Dialog:=Screen.ActiveForm;
+  if not Assigned(Dialog) or (Dialog.Name<>'CatalogGenreDialog') then Exit;
+  var Names:=Dialog.FindComponent('SelectedGenres') as TListBox;
+  if not Assigned(Names) or (Names.Count<>2) then begin Dialog.ModalResult:=mrCancel; Exit; end;
+  Seen:=True;
+  if Abandon then Dialog.ModalResult:=mrCancel
+  else
+  begin
+    Names.ItemIndex:=Names.Items.IndexOf(Destination);
+    if Names.ItemIndex<0 then begin Dialog.ModalResult:=mrCancel; Exit; end;
+    (Dialog.FindComponent('ConfirmGenreEdit') as TButton).Click;
+  end;
+end;
+
+procedure TestEditCatalogGenres(const Collection: IBookCollection; ID1,ID2: Integer);
+var Editor: ICatalogGenreEditor; A,B,C: TGenreData; CheckCount: Integer;
+  function Row(const Code: string): TGenreData;
+  begin
+    var Rows:=Collection.GetGenreIterator(gmAll);
+    while Rows.Next(Result) do if Result.GenreCode=Code then Exit;
+    raise Exception.Create('Missing genre '+Code);
+  end;
+  function Book(ID: Integer): TBookRecord;
+  begin Collection.GetBookRecord(CreateBookKey(ID,Collection.CollectionID),Result,False); end;
+begin
+  RequireIsolatedRegression;
+  Require(Supports(Collection,ICatalogGenreEditor,Editor),'Genre editing unavailable');
+  A:=Row(Editor.EditCatalogGenres(cgCreateGenre,nil,'Техника · А',0,nil));
+  B:=Row(Editor.EditCatalogGenres(cgCreateGenre,nil,'Техника · Б',0,nil));
+  C:=Collection.EnsureGenre('sf_igor','Техника · В','Жанры из INPX');
+  Collection.SetBookGenres(ID1,TBookGenres.Create(A,B,C),True);
+  Collection.SetBookGenres(ID2,TBookGenres.Create(A),True);
+  var OldC:=C;
+  C:=Row(Editor.EditCatalogGenres(cgRenameGenre,TBookGenres.Create(C),'Моя техника',0,nil));
+  Require((C.GenreAlias='Моя техника') and (C.FB2GenreCode='sf_igor'),'Rename changed the source code');
+  try
+    Editor.EditCatalogGenres(cgRemoveGenres,TBookGenres.Create(OldC),'',0,nil);
+    Require(False,'Stale genre identity accepted');
+  except on E:EInvalidOperation do ; end;
+  CheckCount:=0;
+  try
+    Editor.EditCatalogGenres(cgRemoveGenres,TBookGenres.Create(A,B),'',0,
+      function: Boolean
+      begin Inc(CheckCount); Result:=CheckCount=5; end);
+    Require(False,'Cancellation committed a partial removal');
+  except on E:EAbort do ; end;
+  Require((Book(ID1).GenreCount=3) and (Book(ID2).Genres[0].GenreCode=A.GenreCode),
+    'Cancelled genre removal changed a membership');
+
+  ShowPage(PAGE_GENRES);
+  var Toggle := frmMain.FindComponent('miShowGenreCodes') as TMenuItem;
+  Toggle.Click;
+  var Tree:=frmMain.tvGenres;
+  Require(Settings.ShowGenreCodes and (toMultiSelect in Tree.TreeOptions.SelectionOptions),
+    'Source list must allow selecting multiple genres');
+  Tree.ClearSelection;
+  var Node:=Tree.GetFirst;
+  while Assigned(Node) do
+  begin
+    var Info: PGenreData:=Tree.GetNodeData(Node);
+    if (Info.GenreCode=A.GenreCode) or (Info.GenreCode=B.GenreCode) then Tree.Selected[Node]:=True;
+    Node:=Tree.GetNext(Node);
+  end;
+  frmMain.pmAuthorPopup(frmMain.pmAuthor);
+  var Merge:=frmMain.FindComponent('miMergeCatalogGenres') as TMenuItem;
+  Require((Tree.SelectedCount=2) and Merge.Visible and Merge.Enabled and
+    (frmMain.FindComponent('miDetachCatalogGenres') as TMenuItem).Enabled and
+    not (frmMain.FindComponent('miRenameCatalogGenre') as TMenuItem).Enabled,
+    'Wrong context commands for two selected genres');
+  var Probe:=TGenreDialogProbe.Create;
+  var Watch:=TTimer.Create(nil);
+  try
+    Watch.Interval:=40;
+    Watch.OnTimer:=Probe.Choose;
+    Probe.Destination:=B.GenreAlias;
+    Probe.Abandon:=True;
+    Merge.Click;
+    Require(Probe.Seen and (Book(ID1).GenreCount=3),'Declining genre merge changed memberships');
+    Probe.Seen:=False;
+    Probe.Abandon:=False;
+    Merge.Click;
+    Require(Probe.Seen,'Genre merge confirmation missing');
+    Editor.RefreshGenreCache;
+  finally Watch.Free; Probe.Free; end;
+  Require((Book(ID1).GenreCount=2) and (Book(ID2).GenreCount=1) and
+    (Book(ID2).Genres[0].GenreCode=B.GenreCode),'Genre merge lost an unrelated tag or doubled the target');
+  Node:=Tree.GetFirst;
+  while Assigned(Node) do
+  begin
+    Require(PGenreData(Tree.GetNodeData(Node)).GenreCode<>A.GenreCode,
+      'Merged genre still shown in the navigation list');
+    Node:=Tree.GetNext(Node);
+  end;
+  Toggle.Click;
+  Editor.EditCatalogGenres(cgRemoveGenres,TBookGenres.Create(B),'',0,nil);
+  Require((Book(ID1).GenreCount=1) and (Book(ID1).Genres[0].GenreCode=C.GenreCode) and
+    (Book(ID2).GenreCount=1) and (Book(ID2).Genres[0].GenreCode=UNKNOWN_GENRE_CODE),
+    'Removing genres damaged books or misclassified a book with other genres');
+  Writeln('PASS catalogue genre create rename merge detach stale selection cancellation and only-tag fallback');
+end;
+
 procedure TestSourceCodeView(const Expected: TGenreData);
 begin
   ShowPage(PAGE_GENRES);
@@ -8804,6 +8915,7 @@ begin
         ChangeCollection(TwoID);
         ChangeCollection(OneID);
         TestSourceGenrePreservation(One, ImportedGenre);
+        TestEditCatalogGenres(One,FirstBook,LastBook);
       end
       else
       begin

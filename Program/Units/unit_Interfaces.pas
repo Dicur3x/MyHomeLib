@@ -195,6 +195,14 @@ type
     procedure EndMetadataRootGuard;
   end;
 
+  TCatalogGenreAction = (cgCreateGenre, cgRenameGenre, cgMergeGenres, cgRemoveGenres);
+  ICatalogGenreEditor = interface
+    ['{B83F59B7-647A-4C5B-AA27-2A476729B82D}']
+    function EditCatalogGenres(Action: TCatalogGenreAction; const Selected: TBookGenres;
+      const Name: string; KeepIndex: Integer; const Cancelled: TFunc<Boolean>): string;
+    procedure RefreshGenreCache;
+  end;
+
   // Additive capability: bounded source-only reads, and empty-only writes.
   // No personal card, relations, index completion marker or schema is changed.
   IBookMetadataFillWriter = interface

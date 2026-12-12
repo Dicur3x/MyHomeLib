@@ -29,7 +29,7 @@ uses
   unit_Database_Abstract;
 
 type
-  TBookCollection_SQLite = class(TBookCollection, IBookCollection, IBookSeriesStreamProvider, IBookMergeMetadataUpdater, IBookMergeMetadataDeltaUpdater, IPackingPublisherWriter, IBookImportedLocationWriter, IArchiveIndexAppender, IReviewedBookIDWriter, IBookMergeOriginalCopyRecorder, IAuthorFavoriteCollectionView, IBookIdentityDeletionWriter, IBookIdentityProgressWriter, IBookIdentityPersonalWriter, IBookMetadataFillWriter, ICatalogUserDataRestorer, ICatalogContentDigest)
+  TBookCollection_SQLite = class(TBookCollection, IBookCollection, IBookSeriesStreamProvider, IBookMergeMetadataUpdater, IBookMergeMetadataDeltaUpdater, IPackingPublisherWriter, IBookImportedLocationWriter, IArchiveIndexAppender, IReviewedBookIDWriter, IBookMergeOriginalCopyRecorder, IAuthorFavoriteCollectionView, IBookIdentityDeletionWriter, IBookIdentityProgressWriter, IBookIdentityPersonalWriter, IBookMetadataFillWriter, ICatalogUserDataRestorer, ICatalogContentDigest, ICatalogGenreEditor)
   strict private type
     TStreamAuthor = record
       Data: TAuthorData;
@@ -324,6 +324,9 @@ type
     procedure CompactDatabase;
     function CheckDatabase: string;
     procedure ReloadGenres(const FileName: string);
+    function EditCatalogGenres(Action: TCatalogGenreAction; const Selected: TBookGenres;
+      const Name: string; KeepIndex: Integer; const Cancelled: TFunc<Boolean>): string;
+    procedure RefreshGenreCache;
     function EnsureGenre(const FB2Code, Alias, Category: string): TGenreData; override;
     procedure GetStatistics(out AuthorsCount: Integer; out BooksCount: Integer; out SeriesCount: Integer);
 
@@ -5109,6 +5112,124 @@ begin
     Result := Trim(Lines.Text);
   finally
     Lines.Free;
+  end;
+end;
+
+procedure TBookCollection_SQLite.RefreshGenreCache;
+begin
+  InternalLoadGenres;
+end;
+
+function TBookCollection_SQLite.EditCatalogGenres(Action: TCatalogGenreAction;
+  const Selected: TBookGenres; const Name: string; KeepIndex: Integer;
+  const Cancelled: TFunc<Boolean>): string;
+var
+  Title, TargetCode, UserCode: string;
+  Seen: TDictionary<string,Boolean>;
+  SavedCancel: TSQLiteCancelCallback;
+  procedure CheckCancel;
+  begin
+    if Assigned(Cancelled) and Cancelled() then Abort;
+  end;
+begin
+  if not isLocalCollection(CollectionCode) then
+    raise EInvalidOperation.Create('Жанры можно изменить в локальной коллекции.');
+  if FDatabase.InTransaction then
+    raise EInvalidOperation.Create('Другая операция меняет каталог. Повторите позже.');
+  Title := Trim(Name);
+  if Action in [cgCreateGenre,cgRenameGenre] then
+  begin
+    if (Title='') or (Length(Title)>512) then
+      raise EArgumentException.Create('Введите название жанра от 1 до 512 символов.');
+    UserCode := 'homelibre_custom_' + THashSHA2.GetHashString(Char.ToUpper(Title));
+  end;
+  if ((Action=cgCreateGenre) and (Length(Selected)<>0)) or
+     ((Action=cgRenameGenre) and (Length(Selected)<>1)) or
+     ((Action=cgRemoveGenres) and (Length(Selected)=0)) or
+     ((Action=cgMergeGenres) and ((Length(Selected)<2) or (KeepIndex<0) or (KeepIndex>High(Selected)))) then
+    raise EArgumentException.Create('Проверьте выбранные жанры.');
+
+  Result := '';
+  Seen := TDictionary<string,Boolean>.Create;
+  SavedCancel := SQLiteCancelCallback;
+  try
+    CheckCancel;
+    FDatabase.Start('','IMMEDIATE');
+    try
+      // Resolve the selection again after acquiring the write lock. A stale
+      // selection or a category with hidden children must never affect books.
+      for var G in Selected do
+      begin
+        CheckCancel;
+        if (G.GenreCode='') or (G.GenreCode=UNKNOWN_GENRE_CODE) or Seen.ContainsKey(G.GenreCode) or
+          (FDatabase.QuerySingleInt('SELECT COUNT(*) FROM Genres g WHERE GenreCode=? '+
+            'AND GenreAlias COLLATE BINARY=? AND IFNULL(FB2Code,'''') COLLATE BINARY=? '+
+            'AND NOT EXISTS(SELECT 1 FROM Genres c WHERE c.ParentCode=g.GenreCode)',
+            [G.GenreCode,G.GenreAlias,G.FB2GenreCode])<>1) then
+          raise EInvalidOperation.Create('Выберите отдельные жанры без вложенных рубрик и обновите список.');
+        Seen.Add(G.GenreCode,True);
+      end;
+      if Action in [cgCreateGenre,cgRenameGenre] then
+      begin
+        var OldCode := '';
+        if Action=cgRenameGenre then OldCode:=Selected[0].GenreCode;
+        if FDatabase.QuerySingleInt('SELECT COUNT(*) FROM Genres WHERE (GenreAlias=? OR FB2Code=?) '+
+          'AND GenreCode<>?', [Title,UserCode,OldCode])<>0 then
+          raise EArgumentException.Create('Такой жанр уже есть. Можно объединить жанры или выбрать другое название.');
+        if Action=cgCreateGenre then
+        begin
+          var Created := EnsureGenre(UserCode,Title,'Мои жанры');
+          Result:=Created.GenreCode;
+        end
+        else
+        begin
+          // Only a private label has a key derived from its editable name.
+          // Codes from external catalogues remain stable across a rename.
+          if not Selected[0].FB2GenreCode.StartsWith('homelibre_custom_') then
+            UserCode:=Selected[0].FB2GenreCode;
+          FDatabase.ExecSQL('UPDATE Genres SET GenreAlias=?,FB2Code=? WHERE GenreCode=?',
+            [Title,UserCode,OldCode]);
+          SetProperty(PROP_SOURCE_GENRES,True);
+          Result:=OldCode;
+        end;
+      end
+      else
+      begin
+        if Action=cgMergeGenres then TargetCode:=Selected[KeepIndex].GenreCode;
+        for var G in Selected do
+        begin
+          if G.GenreCode=TargetCode then Continue;
+          CheckCancel;
+          if Action=cgMergeGenres then
+            FDatabase.ExecSQL('INSERT OR IGNORE INTO Genre_List(BookID,GenreCode) '+
+              'SELECT BookID,? FROM Genre_List WHERE GenreCode=?',[TargetCode,G.GenreCode])
+          else
+            // Do this per genre. A book with several removed tags loses
+            // its last tag only once. Unrelated memberships remain intact.
+            FDatabase.ExecSQL('INSERT OR IGNORE INTO Genre_List(BookID,GenreCode) '+
+              'SELECT old.BookID,? FROM Genre_List old WHERE old.GenreCode=? AND NOT EXISTS '+
+              '(SELECT 1 FROM Genre_List keep WHERE keep.BookID=old.BookID AND keep.GenreCode<>old.GenreCode)',
+              [UNKNOWN_GENRE_CODE,G.GenreCode]);
+          FDatabase.ExecSQL('DELETE FROM Genre_List WHERE GenreCode=?',[G.GenreCode]);
+          // Keep the installed dictionary so future imports can use it again.
+          if G.FB2GenreCode.StartsWith('homelibre_custom_') then
+            FDatabase.ExecSQL('DELETE FROM Genres WHERE GenreCode=?',[G.GenreCode]);
+        end;
+        Result:=TargetCode;
+      end;
+      CheckCancel;
+      SQLiteCancelCallback:=nil;
+      FDatabase.Commit;
+    except
+      SQLiteCancelCallback:=nil;
+      if FDatabase.InTransaction then FDatabase.Rollback;
+      InternalLoadGenres;
+      raise;
+    end;
+    InternalLoadGenres;
+  finally
+    SQLiteCancelCallback:=SavedCancel;
+    Seen.Free;
   end;
 end;
 

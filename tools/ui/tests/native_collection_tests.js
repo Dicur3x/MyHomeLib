@@ -344,7 +344,7 @@ const requiredViews = {
   "favorites-add": ["PASS adding a book before first group visit"],
   "author-link-export": ["PASS author link export uses the linked author"],
   "genre-link": ["PASS genre link restores"],
-  "source-genres": ["PASS imported source genre survives", "PASS flat original genre codes and translated tree switch"],
+  "source-genres": ["PASS imported source genre survives", "PASS flat original genre codes and translated tree switch", "PASS catalogue genre create rename merge detach"],
   "adjacent-series": ["PASS adjacent series consistently select the first book"],
   "publisher-selection": ["PASS deferred publisher view restores"],
   "publisher-startup": ["PASS saved publisher page starts with visible cover and information panel", "PASS startup publisher view survives collection switches"],
