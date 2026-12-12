@@ -15,7 +15,7 @@ type
     FFilter: TComboBox;
     FExtensions, FFileNameMask: TEdit;
     FRecursive, FSkipDuplicates, FKeepSource: TCheckBox;
-    FStatus: TLabel;
+    FStatus, FStorageNote: TLabel;
     FTimer: TTimer;
     FScan: TBookImportScan;
     FFiles: TArray<TBookImportFile>;
@@ -26,6 +26,7 @@ type
     procedure RemoveSource(Sender: TObject);
     procedure OptionsChanged(Sender: TObject);
     procedure RefreshControls(Sender: TObject);
+    procedure StorageChanged(Sender: TObject);
     procedure ShowProblems(Sender: TObject);
     procedure ConfirmImport(Sender: TObject);
     procedure StartOrCancel(Sender: TObject);
@@ -167,13 +168,23 @@ begin
   FKeepSource := AddCheck(Actions,'Оставить файлы на месте',0,42,220,False,nil);
   FKeepSource.Name := 'ImportKeepSource';
   FKeepSource.ShowHint := True;
-  FKeepSource.Hint := 'Если снять галочку, HomeLibre скопирует файлы в папку коллекции.';
+  FKeepSource.Hint := 'С галочкой HomeLibre запомнит путь к файлу или архиву. При удалении записи оригинал сохранится.'+
+    sLineBreak+'Без галочки в папке коллекции появится копия. Её можно будет удалить с диска.';
+  FStorageNote := TLabel.Create(Self);
+  FStorageNote.Name := 'ImportStorageNote';
+  FStorageNote.Parent := Actions;
+  FStorageNote.AutoSize := False;
+  FStorageNote.SetBounds(222,42,Actions.ClientWidth-222,24);
+  FStorageNote.Anchors := [akLeft,akTop,akRight];
+  FStorageNote.Layout := tlCenter;
+  FKeepSource.OnClick := StorageChanged;
+  StorageChanged(nil);
   FProblemButton := AddButton(Actions,'Пропущенные файлы…',0,66,210,ShowProblems);
   FProblemButton.Name := 'ImportScanProblems';
-  FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,52,148,ConfirmImport);
+  FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,66,148,ConfirmImport);
   FImportButton.Name := 'ApplyImport';
   FImportButton.Anchors := [akTop,akRight];
-  CloseButton := AddButton(Actions,'Закрыть',Actions.ClientWidth-94,52,94,nil);
+  CloseButton := AddButton(Actions,'Закрыть',Actions.ClientWidth-94,66,94,nil);
   CloseButton.ModalResult := mrCancel;
   CloseButton.Cancel := True;
   CloseButton.Anchors := [akTop,akRight];
@@ -272,6 +283,14 @@ begin
   FExaminedCount := 0;
   FStatus.Caption := 'Выберите файлы или папки и нажмите «Сканировать».';
   RefreshControls(Sender);
+end;
+
+procedure TfrmBookImport.StorageChanged(Sender: TObject);
+begin
+  if FKeepSource.Checked then
+    FStorageNote.Caption := 'Добавится ссылка. Удалить можно только запись.'
+  else
+    FStorageNote.Caption := 'В папке коллекции появится копия файла.';
 end;
 
 procedure TfrmBookImport.RefreshControls(Sender: TObject);

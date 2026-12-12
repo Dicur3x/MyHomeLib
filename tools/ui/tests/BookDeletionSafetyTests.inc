@@ -6,7 +6,7 @@
     ExpectedCount, ExpectedArchives: Integer;
     Failure, LastConfirmation, LastReport: string;
     BeforeAccept: TProc;
-    OverrideFiles: Boolean;
+    OverrideFiles, ExpectLinksOnly: Boolean;
     DeleteSource: Boolean;
     procedure Tick(Sender: TObject);
   end;
@@ -50,6 +50,11 @@ begin
         Require(DefaultNo, 'Destructive confirmation must default to No');
         var Files := Form.FindComponent('DeleteBookSourceFiles');
         Require(Files is TCheckBox, 'Deletion omitted its explicit physical-file choice');
+        if ExpectLinksOnly then
+          Require(not TCheckBox(Files).Enabled and not TCheckBox(Files).Checked and
+            Text.Contains('Исходные файлы и архивы останутся на месте.') and
+            ((Form.FindComponent('ConfirmBookDeletion') as TButton).Caption='Удалить записи'),
+            'Linked-only confirmation did not clearly protect source files');
         if OverrideFiles then
         begin
           Require(TCheckBox(Files).Enabled, 'Record deletion did not allow changing the file choice');
@@ -1170,6 +1175,11 @@ begin
     var OwnedPath:=Root+'owned-next-to-links.fb2';
     TFile.WriteAllText(OwnedPath,XML('Owned copy'),TEncoding.UTF8);
     var OwnedID:=Insert('Owned copy','','owned-next-to-links','.fb2');
+    Probe.ExpectLinksOnly:=True;
+    try
+      Rows([RawID,ArchiveID]); Execute(False,False,2,0);
+      Require(Exists(RawID) and Exists(ArchiveID),'Cancelling linked-only deletion lost a record');
+    finally Probe.ExpectLinksOnly:=False; end;
     Rows([RawID,ArchiveID,OwnedID]); Execute(True,False,3,0);
     Require(not Exists(RawID) and not Exists(ArchiveID) and not Exists(OwnedID) and
       not FileExists(OwnedPath) and (THashSHA2.GetHashStringFromFile(RawPath)=BeforeRaw) and

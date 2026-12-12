@@ -1,7 +1,7 @@
 ﻿type
   TGroupedDeletionProbe = class
     Timer:TTimer;
-    Accept:Boolean;
+    Accept,CheckLinked:Boolean;
     FileChoice,ExpectedCount,ExpectedCollections,Confirmations,Warnings:Integer;
     Failure,LastConfirmation:string;
     BeforeAccept:TProc;
@@ -38,6 +38,23 @@ begin
             string(Component.Name).StartsWith('DeleteBookSourceFiles') and (FileChoice>=0) then
             TCheckBox(Component).Checked:=FileChoice=1;
         end;
+        if CheckLinked then
+        begin
+          var Disabled:=0;
+          var Enabled:=0;
+          for var Component in Dialog do
+            if (Component is TCheckBox) and string(Component.Name).StartsWith('DeleteBookSourceFiles') then
+            begin
+              if TCheckBox(Component).Enabled then Inc(Enabled)
+              else
+              begin
+                Require(not TCheckBox(Component).Checked,'A linked source defaulted to file deletion');
+                Inc(Disabled);
+              end;
+            end;
+          Require((Disabled=1) and (Enabled=1) and Text.Contains('оригиналы сохранятся'),
+            'Group confirmation offered to delete the protected original or disabled the owned file');
+        end;
         Require(SafeDefault,'Group deletion confirmation defaults to removal');
         if Accept and Assigned(BeforeAccept) then begin BeforeAccept(); BeforeAccept:=nil; end;
         if Accept then Dialog.ModalResult:=mrYes else Dialog.ModalResult:=mrNo;
@@ -57,13 +74,18 @@ procedure TestGroupedBookDeletion;
 var Root:string; IDs:array[0..2] of Integer; Collections:array[0..2] of IBookCollection;
   Selected,Neighbours:array[0..2] of TBookRecord; Paths,Hashes:array[0..2] of string;
   GroupID:Integer; Probe:TGroupedDeletionProbe; SavedDelete,SavedSelection,SavedDialogs:Boolean;
-  procedure Source(Index,CaseNo:Integer; Zipped:Boolean);
+  procedure Source(Index,CaseNo:Integer; Zipped:Boolean; Linked:Boolean=False);
   var Book:TBookRecord; FileName:string;
     function Insert(const Name:string):TBookRecord;
     begin
       Book.Clear; Book.Title:=Format('Group case %d collection %d %s',[CaseNo,Index,Name]);
       Book.LibID:=Book.Title; Book.FileName:=Name; Book.FileExt:='.fb2'; Book.Lang:='ru';
       if Zipped then Book.Folder:=FileName else Book.FileName:=FileName+'-'+Name;
+      if Linked then
+      begin
+        Book.Folder:=Root+Book.Folder;
+        Book.LibID:=NewLocalBookID(True);
+      end;
       Include(Book.BookProps,bpIsLocal); TAuthorsHelper.Add(Book.Authors,'Group author','','');
       TGenresHelper.Add(Book.Genres,'','','prose_contemporary');
       var ID:=Collections[Index].InsertBook(Book,False,False);
@@ -150,9 +172,19 @@ var Root:string; IDs:array[0..2] of Integer; Collections:array[0..2] of IBookCol
         if GetTickCount64-Started>30000 then raise Exception.Create('Grouped Main deletion exceeded deadline');
         Sleep(5);
       end;
+      // Worker failures now use the persistent, non-modal report instead of a message box.
+      var Report:=frmMain.FindComponent('BookDeletionReport') as TForm;
+      if Assigned(Report) and Report.Visible then
+      begin
+        var Details:string:=(Report.FindComponent('BookDeletionReportText') as TMemo).Text;
+        Require(frmMain.Enabled and Details.Contains('Не удалось завершить удаление.') and
+          Details.Contains('изменилась'), 'Unexpected grouped deletion report: '+Details);
+        Inc(Probe.Warnings);
+        Report.Close;
+      end;
       Require(Probe.Confirmations=1,'Grouped deletion did not ask exactly once');
       Require(Probe.Warnings=ExpectedWarnings,'Unexpected grouped deletion warning: '+Probe.Failure);
-      if ExpectedWarnings=0 then Require(Probe.Failure='',Probe.Failure);
+      Require(Probe.Failure='',Probe.Failure);
     finally Probe.Timer.Enabled:=False; end;
   end;
   procedure Retained(Index:Integer; Zipped,Removed:Boolean);
@@ -255,6 +287,19 @@ begin
     Require(Exists(Selected[0]) and Exists(Selected[1]),'Stale second source allowed partial first-collection deletion');
     Retained(0,False,False); Retained(1,False,False);
     Require(not Settings.DeleteFiles,'Grouped confirmation changed the global deletion preference');
+    SystemDB.ClearGroup(GroupID); Source(0,7,True,True); Source(1,7,False); LoadGroup([0,1]);
+    Probe.CheckLinked:=True; Settings.DeleteFiles:=True;
+    try
+      Execute(False,False,2,2);
+      Require(Exists(Selected[0]) and Exists(Selected[1]),'Cancelling a linked group changed the catalogue');
+      Retained(0,True,False); Retained(1,False,False);
+      Execute(True,False,2,2);
+      Require(not Exists(Selected[0]) and not Exists(Selected[1]) and not FileExists(Paths[1]),
+        'Grouped deletion did not remove the two rows and the owned file');
+      Retained(0,True,False);
+      Require(Settings.DeleteFiles,'Protected source overrode the deletion preference');
+    finally Probe.CheckLinked:=False; Settings.DeleteFiles:=False; end;
+    Writeln('PASS group confirmation protects linked ZIP sources without blocking a managed copy');
     GroupID:=FAVORITES_GROUP_ID; Source(0,6,False); LoadGroup([0]); Probe.FileChoice:=0;
     Execute(True,False,1,1);
     Require(not Exists(Selected[0]),'Built-in Favorites did not use the source-collection deletion action');

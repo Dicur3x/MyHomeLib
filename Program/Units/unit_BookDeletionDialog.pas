@@ -784,10 +784,15 @@ begin
     Details:=TLabel.Create(Dialog); Details.Parent:=Dialog;
     Details.SetBounds(20,116,550,86); Details.Anchors:=[akLeft,akTop,akRight,akBottom];
     Details.AutoSize:=False; Details.WordWrap:=True; Details.ShowAccelChar:=False;
-    if RemoveRecords then
+    if LinkedCount=BookCount then
+    begin
+      Details.Caption:='Книги добавлены ссылками. Из коллекции исчезнут только записи.'+
+        sLineBreak+'Исходные файлы и архивы останутся на месте.';
+    end
+    else if RemoveRecords then
       Details.Caption:='Без галочки удаляются только записи из коллекции. Файлы книг остаются на диске.'
     else Details.Caption:='Будут удалены загруженные файлы. Записи в каталоге, оценки и заметки сохранятся.';
-    if LinkedCount>0 then
+    if (LinkedCount>0) and (LinkedCount<BookCount) then
     begin
       Details.Caption:=Details.Caption+sLineBreak+Format(
         'У книг, добавленных ссылками (%d), исходные файлы останутся на месте.',[LinkedCount]);
@@ -799,7 +804,9 @@ begin
     Footer:=TPanel.Create(Dialog); Footer.Parent:=Dialog; Footer.Align:=alBottom;
     Footer.Height:=54; Footer.BevelOuter:=bvNone;
     Button:=TButton.Create(Dialog); Button.Parent:=Footer; Button.Name:='ConfirmBookDeletion';
-    Button.Caption:='Удалить'; Button.ModalResult:=mrYes;
+    if LinkedCount=BookCount then Button.Caption:='Удалить записи'
+    else Button.Caption:='Удалить';
+    Button.ModalResult:=mrYes;
     Button.SetBounds(312,10,120,30); Button.Anchors:=[akTop,akRight];
     Button:=TButton.Create(Dialog); Button.Parent:=Footer; Button.Name:='CancelBookDeletion';
     Button.Caption:='Отмена'; Button.ModalResult:=mrNo; Button.Cancel:=True; Button.Default:=True;
@@ -820,17 +827,32 @@ end;
 function ConfirmBookDeletionBatch(var Items:TArray<TBookDeletionBatchItem>):Boolean;
 var Dialog,Owner:TForm; Summary:TLabel; Rows:TScrollBox; Footer,Row:TPanel;
   Checks:TArray<TCheckBox>; Button:TButton; Books,Archives,Total,Linked:Integer;
+  LinkCounts:TArray<Integer>; HasAction:Boolean;
 begin
   Result:=False;
   if Length(Items)=0 then Exit;
   if Length(Items)=1 then
   begin
-    Books:=Length(Items[0].Binding.ExpectedBooks); Archives:=0; Linked:=0;
+    Books:=Items[0].Binding.ExpectedBookCount; Archives:=0; Linked:=0;
     for var Book in Items[0].Binding.ExpectedBooks do
       if Book.IsLinkedSource then Inc(Linked)
       else if IsArchiveBookSource(Book) then Inc(Archives);
     Exit(ConfirmBookDeletion(Items[0].CollectionName,Books,Archives,
       Items[0].Binding.RemoveRecords,Items[0].RemoveFiles,'',Linked));
+  end;
+  HasAction:=False; Total:=0;
+  SetLength(LinkCounts,Length(Items));
+  for var I:=0 to High(Items) do
+  begin
+    Books:=Items[I].Binding.ExpectedBookCount;
+    Inc(Total,Books);
+    LinkCounts[I]:=Items[I].Binding.LinkedBookCount;
+    if Items[I].Binding.RemoveRecords or (LinkCounts[I]<Books) then HasAction:=True;
+  end;
+  if not HasAction then
+  begin
+    MHLShowInfo('Выбранные книги добавлены ссылками. Исходные файлы останутся на месте.');
+    Exit;
   end;
   Owner:=Screen.ActiveForm; if not Assigned(Owner) then Owner:=Application.MainForm;
   Dialog:=TForm.CreateNew(Owner);
@@ -841,7 +863,6 @@ begin
     Dialog.Font.Name:='Segoe UI'; Dialog.Font.Size:=9;
     Dialog.ClientWidth:=640; Dialog.ClientHeight:=Min(520,180+Length(Items)*76);
     Dialog.Constraints.MinWidth:=560; Dialog.Constraints.MinHeight:=300;
-    Total:=0; for var Item in Items do Inc(Total,Length(Item.Binding.ExpectedBooks));
     Summary:=TLabel.Create(Dialog); Summary.Parent:=Dialog; Summary.Align:=alTop;
     Summary.AutoSize:=False; Summary.Height:=64; Summary.WordWrap:=True; Summary.ShowAccelChar:=False;
     Summary.Margins.SetBounds(18,14,18,6); Summary.AlignWithMargins:=True;
@@ -866,8 +887,10 @@ begin
       var Title:=TLabel.Create(Dialog); Title.Parent:=Row; Title.Name:='DeleteCollectionTitle'+IntToStr(I);
       Title.SetBounds(18,4,580,23); Title.Anchors:=[akLeft,akTop,akRight];
       Title.AutoSize:=False; Title.EllipsisPosition:=epEndEllipsis; Title.ShowAccelChar:=False;
-      Title.Caption:=Format('%s · книг: %d',[Items[I].CollectionName,Length(Items[I].Binding.ExpectedBooks)]);
+      Books:=Items[I].Binding.ExpectedBookCount;
+      Title.Caption:=Format('%s · книг: %d',[Items[I].CollectionName,Books]);
       Title.Hint:=Items[I].CollectionName; Title.ShowHint:=True;
+      Linked:=LinkCounts[I];
       if Items[I].Binding.RemoveRecords then
       begin
         var Detail:=TLabel.Create(Dialog); Detail.Parent:=Row;
@@ -876,20 +899,37 @@ begin
         Checks[I]:=TCheckBox.Create(Dialog); Checks[I].Parent:=Row;
         Checks[I].Name:='DeleteBookSourceFiles'+IntToStr(I);
         Checks[I].SetBounds(18,46,580,23); Checks[I].Anchors:=[akLeft,akTop,akRight];
-        Checks[I].Caption:='Также удалить файлы этих книг с диска'; Checks[I].Checked:=Items[I].RemoveFiles;
+        Checks[I].Enabled:=Linked<Books;
+        Checks[I].Checked:=Checks[I].Enabled and Items[I].RemoveFiles;
+        if Linked=Books then
+        begin
+          Detail.Caption:='Удалить только записи. Книги добавлены ссылками, оригиналы сохранятся.';
+          Checks[I].Caption:='Удалить файлы книг с диска';
+        end
+        else if Linked>0 then
+        begin
+          Detail.Caption:=Format('Удалить записи. Оригиналы по ссылкам сохранятся (%d).',[Linked]);
+          Checks[I].Caption:=Format('Также удалить файлы остальных книг с диска (%d)',[Books-Linked]);
+        end
+        else Checks[I].Caption:='Также удалить файлы этих книг с диска';
       end
       else
       begin
         var Detail:=TLabel.Create(Dialog); Detail.Parent:=Row;
         Detail.SetBounds(18,28,580,40); Detail.Anchors:=[akLeft,akTop,akRight];
         Detail.AutoSize:=False; Detail.WordWrap:=True;
-        Detail.Caption:='Удалить только загруженные файлы. Записи в каталоге, оценки и заметки сохранятся.';
+        if Linked=Books then
+          Detail.Caption:='Пропустить эту коллекцию. Все книги добавлены ссылками.'
+        else if Linked>0 then
+          Detail.Caption:=Format('Удалить загруженные файлы книг (%d). Записи и оригиналы по ссылкам (%d) сохранятся.',
+            [Books-Linked,Linked])
+        else Detail.Caption:='Удалить только загруженные файлы. Записи в каталоге, оценки и заметки сохранятся.';
       end;
     end;
     ApplyMHLControlTheme(Dialog);
     Result:=Dialog.ShowModal=mrYes;
     if Result then for var I:=0 to High(Items) do
-      if Assigned(Checks[I]) then Items[I].RemoveFiles:=Checks[I].Checked
+      if Assigned(Checks[I]) then Items[I].RemoveFiles:=Checks[I].Enabled and Checks[I].Checked
       else Items[I].RemoveFiles:=True;
   finally Dialog.Free; end;
 end;

@@ -38,6 +38,8 @@ type
     function SourceKeys: TArray<string>;
     function PrimaryBooks: TArray<TBookRecord>;
     function ExpectedBooks: TArray<TBookRecord>;
+    function ExpectedBookCount: Integer;
+    function LinkedBookCount: Integer;
     function Slice(const Indices: TArray<Integer>): TBookDeletionBinding;
     property CollectionID: Integer read FCollectionID;
     property RemoveRecords: Boolean read FRemoveRecords;
@@ -245,6 +247,16 @@ end;
 
 function TBookDeletionBinding.ExpectedBooks:TArray<TBookRecord>;
 begin Result:=Copy(FBooks); end;
+
+function TBookDeletionBinding.ExpectedBookCount:Integer;
+begin Result:=Length(FBooks); end;
+
+function TBookDeletionBinding.LinkedBookCount:Integer;
+begin
+  Result:=0;
+  for var I:=0 to High(FBooks) do
+    if FBooks[I].IsLinkedSource then Inc(Result);
+end;
 
 function TBookDeletionBinding.RemovesCopies:Boolean;
 begin Result:=Length(FCopyKeys)>0; end;

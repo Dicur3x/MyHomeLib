@@ -92,7 +92,7 @@
 <!-- BODY:BEGIN -->
 <p>The <span class="ui">Delete</span> command (the Book menu or the context menu of the book list; see <a href="menu_book.html">Book menu</a>) behaves differently depending on the type of the active collection — and in one of the two cases it really does remove the book from the database for good. The command always asks for confirmation first, and the wording of the question tells you what is about to happen.</p>
 
-<p class="note">You cannot delete a book while viewing it through a group tab or through Favorites — the program will ask you to switch to the tab of the collection the book actually belongs to first. That is by design: groups are only a way of viewing books, not collections of their own; see <a href="groups.html">Groups and favorites</a>.</p>
+<p class="note">In <a href="groups.html">Groups and favorites</a>, removing a book from the group leaves its catalogue record intact. Use <span class="ui">Book → Delete from source collections…</span> to review the action for each collection.</p>
 
 <h2>Online collection: Delete the downloaded files?</h2>
 <p>Here Delete does not touch the catalog at all. If the book file has already been downloaded to disk, HomeLibre deletes only that file and marks the book as not downloaded; the catalog record itself, its rating, reading progress and group membership all stay as they were. You can always download the book again — see <a href="download.html">Downloading books</a>.</p>
@@ -106,10 +106,11 @@
 <p>The only way to bring a deleted record back is to import it again (by re-importing the collection from INPX, say, or by scanning the files anew) — the program keeps no copy of the deleted book description anywhere.</p>
 
 <h3>Is the file deleted from disk</h3>
-<p>That depends on the <span class="ui">Delete files when deleting books</span> option in the settings (see <a href="set_other.html">Behavior</a>):</p>
+<p class="note">Books added with <span class="ui">Keep files in place</span> or from watched folders link to the original files. Removing a book deletes only the record. If all selected books are linked, the file deletion checkbox is disabled.</p>
+<p>Choose whether to delete files in the confirmation window. The initial setting comes from <a href="set_other.html">Behavior</a>.</p>
 <ul>
-<li>the option is off — only the catalog record is deleted; the file stays on disk as it is (orphaned), and you can bring it back into the catalog later by importing it again;</li>
-<li>the option is on — the selected loose book files are deleted, including files in connected local FB2 collections. ZIP and 7z containers are currently retained because they may hold other books.</li>
+<li>Leave the box unchecked to remove only the records. The files can be imported again.</li>
+<li>Check the box to delete the selected managed files too. HomeLibre checks the exact entries in ZIP and supported 7z archives, preserves other books and may remove an empty archive.</li>
 </ul>
 
 <p class="note">When the file does get deleted, it is an ordinary Windows deletion that bypasses the recycle bin (the code for moving files to the recycle bin exists but is disabled as "behaving oddly") — such a file can only be brought back with data recovery tools, and the HomeLibre help makes no promises there.</p>

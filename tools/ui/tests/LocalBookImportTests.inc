@@ -91,7 +91,14 @@ begin
       'The optional filename mask must start empty and show its example only as a hint');
     var KeepFile := Active.FindComponent('ImportKeepSource') as TCheckBox;
     Require(Assigned(KeepFile) and not KeepFile.Checked,'Explicit files must default to making a copy');
+    var Storage := Active.FindComponent('ImportStorageNote') as TLabel;
+    Require(Assigned(Storage) and Storage.Visible and string(Storage.Caption).Contains('копия') and
+      (Storage.Left>=KeepFile.Left+KeepFile.Width) and (Storage.Top+Storage.Height<=
+        (Active.FindComponent('ApplyImport') as TButton).Top),'Missing or overlapping import storage note');
+    KeepFile.Checked := True;
+    Require(string(Storage.Caption).Contains('только запись'),'Linked import did not explain deletion');
     KeepFile.Checked := KeepSource;
+    Require(string(Storage.Caption).Contains('копия')=not KeepSource,'Import note did not follow the file choice');
     (Active.FindComponent('SkipImportDuplicates') as TCheckBox).Checked := SkipDuplicates;
     if Reply=mrYes then
     begin
@@ -954,6 +961,25 @@ var StorePath, WatchRoot, Source, InvalidLoose, GoodLoose, OriginalHash: string;
     finally Archive.Free; end;
   end;
 
+  procedure CheckFolderFilter(const Fragment: string; Expected: Integer);
+  var Criteria: TBookSearchCriteria; Matches: IBookIterator; Hit: TBookRecord; Count: Integer;
+  begin
+    Criteria:=Default(TBookSearchCriteria);
+    Criteria.DateIdx:=-1;
+    Criteria.QueryMode:=sqmText;
+    Criteria.Folder:=Fragment;
+    Criteria.CollapseMultiSeriesResults:=True;
+    Matches:=Catalog.Search(Criteria,False);
+    Count:=0;
+    while Matches.Next(Hit) do
+    begin
+      Require(Hit.IsLinkedSource and UpperCase(Hit.Folder).Contains(UpperCase(Fragment)),
+        'Folder search matched a book from another source');
+      Inc(Count);
+    end;
+    Require(Count=Expected,Format('Folder filter %s: expected %d, received %d',[Fragment,Expected,Count]));
+  end;
+
   procedure ApplyScan(ExpectedFiles, ExpectedPending, ExpectedReported: Integer);
   var Snapshot: TLiveFolderSnapshot; Worker: TCalibreLiveFolderProbe;
     Store: TLiveFolderStore; Found: Boolean;
@@ -996,7 +1022,8 @@ begin
   finally Store.Free; end;
   Source := WatchRoot+'mixed.zip';
   InvalidLoose := WatchRoot+'broken.fb2';
-  GoodLoose := WatchRoot+'good.html';
+  ForceDirectories(WatchRoot+'Source 42\');
+  GoodLoose := WatchRoot+'Source 42\good.html';
   TFile.WriteAllText(InvalidLoose,'<FictionBook><body>'+#0+'</body>',TEncoding.UTF8);
   TFile.WriteAllText(GoodLoose,'<html><body>Readable HTML</body></html>',TEncoding.UTF8);
   WriteArchive(False,False);
@@ -1039,6 +1066,27 @@ begin
       Recovered := True;
     end;
   Require(Recovered,'A repaired archive member with an uppercase extension was forgotten');
+  CheckFolderFilter('live-recovery\',4);
+  CheckFolderFilter('source 42',1);
+  CheckFolderFilter('mixed.zip',3);
+  Writeln('PASS literal folder search finds the linked branch, a nested source and the ZIP separately');
+  var LooseHash:=THashSHA2.GetHashStringFromFile(GoodLoose);
+  for var Entry in Catalog.CaptureLocalBooks do
+    if SameText(Entry.Book.FileExt,'.html') or SameText(Entry.Book.FileExt,'.fb2') then
+    begin
+      Require(Entry.Book.IsLinkedSource,'Live scan changed a book to a managed copy');
+      Catalog.DeleteBook(Entry.Book.BookKey);
+    end;
+  Require(Length(Catalog.CaptureLocalBooks)=2,'The two linked records were not removed');
+  ApplyScan(0,0,0);
+  Require((Length(Catalog.CaptureLocalBooks)=2) and
+    (OriginalHash=THashSHA2.GetHashStringFromFile(Source)) and
+    (LooseHash=THashSHA2.GetHashStringFromFile(GoodLoose)),
+    'A live rescan restored removed rows or changed an original');
+  CheckFolderFilter('live-recovery\',2);
+  CheckFolderFilter('source 42',0);
+  CheckFolderFilter('mixed.zip',2);
+  Writeln('PASS unchanged live rescan keeps the deleted loose and ZIP rows absent and both originals intact');
   Writeln('PASS live folders import healthy EPUB, TXT and HTML, remember failed archive entries and retry only them after a change');
 end;
 

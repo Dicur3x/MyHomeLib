@@ -161,7 +161,7 @@ begin
       if Seen.ContainsKey(ID) then
         raise EArgumentException.Create('Одна коллекция повторяется в плане удаления.');
       Seen.Add(ID,0);
-      Inc(BookCount,Length(FBatch[I].Binding.ExpectedBooks));
+      Inc(BookCount,FBatch[I].Binding.ExpectedBookCount);
       if BookCount>100000 then
         raise EArgumentException.Create('Выберите не более 100000 книг за одну операцию.');
       for var Book in FBatch[I].Binding.ExpectedBooks do
@@ -225,7 +225,7 @@ begin
   Create(Selection.Removed,UserFile,JournalRoot);
   if Selection.Removed.RemovesCopies then Exit;
   if (Selection.Retained.CollectionID<>Selection.Removed.CollectionID) or
-    not Selection.Removed.RemoveRecords or (Length(Selection.Retained.ExpectedBooks)=0) then
+    not Selection.Removed.RemoveRecords or (Selection.Retained.ExpectedBookCount=0) then
     raise EArgumentException.Create('Не выбраны сохраняемые копии дублей.');
   FRetainedDuplicates:=Selection.Retained;
 end;
@@ -404,8 +404,8 @@ var Retained: TDictionary<string,Byte>; Containers: TDictionary<string,Byte>;
 begin
   if (FRetainedDuplicates.CollectionID=0) and not FBinding.RemovesCopies then Exit;
   CheckedCopies:=0;
-  CopiesToCheck:=Length(FBinding.ExpectedBooks);
-  if not FBinding.RemovesCopies then Inc(CopiesToCheck,Length(FRetainedDuplicates.ExpectedBooks));
+  CopiesToCheck:=FBinding.ExpectedBookCount;
+  if not FBinding.RemovesCopies then Inc(CopiesToCheck,FRetainedDuplicates.ExpectedBookCount);
   Report('Проверка файлов дублей','',0,0,0,CopiesToCheck);
   Retained:=nil; Containers:=nil; Personal:=nil; Catalogue:=nil; PrimaryIDs:=nil; MemberIndex:=nil;
   try
@@ -589,7 +589,7 @@ begin
   end;
   if Binding.RemoveRecords then Binding.CommitRecords(User,Notify)
   else Binding.CommitSourceMissing(User);
-  var Count:=Length(Binding.ExpectedBooks);
+  var Count:=Binding.ExpectedBookCount;
   TMonitor.Enter(FLock);
   try Inc(FState.CompletedBooks,Count); finally TMonitor.Exit(FLock); end;
 end;
@@ -690,7 +690,7 @@ begin
     if Assigned(FDuplicatePlan) and FDuplicatePlan.Ready then
       RecordsKept:=FDuplicatePlan.KeepRecordsWithSkippedFiles(Binding.PrimaryBooks);
   end
-  else Copies:=Length(Binding.ExpectedBooks);
+  else Copies:=Binding.ExpectedBookCount;
   TMonitor.Enter(FLock);
   try
     Inc(FState.SkippedDuplicates,Copies+RecordsKept);
@@ -796,7 +796,7 @@ begin
           Binding:=TBookDeletionBinding.Parse(Task.CatalogueBinding);
           TMonitor.Enter(FLock);
           try
-            Inc(FState.SharedArchiveBooks,Length(Binding.ExpectedBooks));
+            Inc(FState.SharedArchiveBooks,Binding.ExpectedBookCount);
             if Length(FState.SharedArchiveDetails)<12 then
               FState.SharedArchiveDetails:=FState.SharedArchiveDetails+[Task.Archive+' — '+Reason];
           finally TMonitor.Exit(FLock); end;
