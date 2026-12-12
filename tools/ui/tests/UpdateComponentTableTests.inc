@@ -10,6 +10,10 @@ begin
   if not View.Visible then Exit;
   Artifacts:=TPath.Combine(Settings.AppPath,'update-table-artifacts'); ForceDirectories(Artifacts);
   Form.Show; Form.BringToFront; Form.Update; View.Repaint; Application.ProcessMessages;
+  // The pointer can be over a different row after the DPI change. Check
+  // the normal background on every unselected row without moving it.
+  View.Perform(WM_MOUSELEAVE,0,0);
+  View.Repaint;
   Bitmap:=TBitmap.Create; Png:=TPngImage.Create;
   try
     Bitmap.SetSize(View.ClientWidth,View.ClientHeight); Bitmap.PixelFormat:=pf32bit;

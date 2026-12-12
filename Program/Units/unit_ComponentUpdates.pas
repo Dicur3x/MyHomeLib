@@ -1318,7 +1318,7 @@ begin
         FReleases[I].Size := 0; FReleases[I].SecondarySize := 0;
         FReleases[I].SHA256 := ''; FReleases[I].SourceSHA3 := '';
         FReleases[I].OfficialComponent := False; FReleases[I].ComponentWarning := '';
-        FReleases[I].ComponentError := 'Не удалось проверить доступность модуля «' + UPDATE_COMPONENTS[I].Title + '»' +
+        FReleases[I].ComponentError := 'Не удалось проверить доступность модуля «' + ComponentTitle(I) + '»' +
           '. Повторите проверку или откройте сайт автора. Установленные файлы не изменены.';
         // Transport exceptions can contain server HTML or private proxy paths.
         // Keep bounded diagnostics for an explicit Copy error command only.

@@ -142,7 +142,8 @@ procedure TestCachedComponentWithoutUpdater(const Fixture, Cache: string);
 var Job, Version, Archive, Installed: string; SavedReady: TBytes; Root: TJSONObject;
   Probe: TRepairForm; Primary: TButton;
 begin
-  Require(not FileExists(Settings.AppPath+'HomeLibRuUpdater.exe'),'Cached helper regression requires an absent installed helper');
+  Require(not FileExists(Settings.AppPath+UPDATE_HELPER_NAME) and not FileExists(Settings.AppPath+LEGACY_UPDATE_HELPER_NAME),
+    'Cached helper regression requires an absent installed helper');
   Job:=TPath.Combine(Cache,'HomeLibRu-update-cached-component-'+IntToStr(GetCurrentProcessId));
   Require(not DirectoryExists(Job),'Cached helper regression would overwrite an existing job');
   ForceDirectories(Job); Archive:=TPath.Combine(Job,'release.zip');
@@ -227,8 +228,8 @@ begin
   HadLocal:=(EnvLength<>0) or (GetLastError<>ERROR_ENVVAR_NOT_FOUND);
   CacheRoot:=TPath.Combine(Settings.AppPath,'repair-owned-cache'); ForceDirectories(CacheRoot);
   if not SetEnvironmentVariableW('LOCALAPPDATA',PChar(CacheRoot)) then RaiseLastOSError;
-  Names:=TArray<string>.Create('tools/7zip/7z.exe','tools/doc/HomeLibDoc.exe',
-    'tools/djvu/HomeLibDjvu.exe','HomeLibRuUpdater.exe'); SetLength(Hashes,Length(Names));
+  Names:=TArray<string>.Create('tools/7zip/7z.exe','tools/doc/HomeLibreDoc.exe',
+    'tools/djvu/HomeLibreDjvu.exe',UPDATE_HELPER_NAME); SetLength(Hashes,Length(Names));
   SourceHash:=THashSHA2.GetHashStringFromFile(Settings.AppPath+'sqlite3.dll');
   try
     Require(Assigned(Index) and (Index.GetValue<string>('tag')=PROGRAM_RELEASE_VERSION),'Repair fixture release differs from compiled release');

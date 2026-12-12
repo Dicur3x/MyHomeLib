@@ -3,7 +3,8 @@
 interface
 
 uses System.Classes, System.SysUtils, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Controls, Vcl.ExtCtrls,
-  Winapi.Windows, Winapi.Messages, unit_ProgramUpdates, unit_ComponentUpdates, unit_UpdateNotes, unit_MHLTheme, unit_ContextToolGuide;
+  Winapi.Windows, Winapi.Messages, unit_ProgramUpdates, unit_ComponentUpdates, unit_UpdateNotes, unit_MHLTheme, unit_ContextToolGuide,
+  unit_ControlNotifications;
 
 type
 {$IFDEF MHL_RELEASE_PERFORMANCE}
@@ -20,7 +21,7 @@ type
     Versions: TArray<string>;
   end;
 
-  TfrmProgramUpdate = class(TForm)
+  TfrmProgramUpdate = class(TNotificationForm)
   private
     FStatus, FVersion, FBytes: TLabel;
     FNotes: TUpdateNotesView;
@@ -254,7 +255,7 @@ begin
 end;
 
 type
-  TOperationComponentPrompt = class(TForm)
+  TOperationComponentPrompt = class(TNotificationForm)
   private
     FStandaloneReader: Boolean;
   protected

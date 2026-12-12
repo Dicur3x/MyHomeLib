@@ -480,7 +480,8 @@ begin
   Form.ScaleForPPI(DPI);
   // Keep CurrentPPI on the explicit VCL scale instead of querying the host monitor.
   Form.Scaled:=False;
-  Require(Form.CurrentPPI=DPI,'Dialog still reports host DPI: '+IntToStr(Form.CurrentPPI));
+  Require(Form.CurrentPPI=DPI,Format('Dialog %s requested DPI %d but reports %d (client %dx%d)',
+    [Form.ClassName,DPI,Form.CurrentPPI,Form.ClientWidth,Form.ClientHeight]));
 end;
 
 procedure TestProgramUpdateUI;
@@ -4633,9 +4634,14 @@ end;
 procedure CheckSourceDialogLayout(Form: TCustomForm);
 var R: TRect; LabelText: string;
 begin
+  // Keep the synthetic 300% layout on the same display on mixed-DPI desktops.
+  if Form is TForm then TForm(Form).Position:=poDesigned;
+  Form.SetBounds(Screen.PrimaryMonitor.Left,Screen.PrimaryMonitor.Top,Form.Width,Form.Height);
   for var DPI in TArray<Integer>.Create(96,144,192,240,288) do
   begin
     ScaleAuditForm(Form,DPI);
+    Writeln('TRACE layout ',Form.ClassName,' ',DPI,' client ',Form.ClientWidth,'x',Form.ClientHeight,
+      ' window ',Form.Width,'x',Form.Height,' at ',Form.Left,',',Form.Top);
     for var C in Form do
     begin
       if C is TLabel then

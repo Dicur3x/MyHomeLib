@@ -35,6 +35,17 @@ const packingImagesArg = process.argv.find(arg => arg.startsWith('--packing-imag
 const packingJpegXL = process.argv.includes('--packing-jpeg-xl');
 const packingMenuReaderArg = process.argv.find(arg => arg.startsWith('--packing-menu-reader='));
 const viewsMode = viewsModeArg ? viewsModeArg.slice("--views-mode=".length) : null;
+// Run each scenario in a fresh profile, retain the first error per scenario,
+// and make any failure (including a native timeout) fail the entire run.
+const stabilityModes = [
+  'sqlite-mapping','backup-restore','query-batch',
+  'unified-book-import','local-book-import','fb2-encoding','explorer-file-drop',
+  'reader-small-fb2','reader-conversion-audit','cover-grid','fbd-copies','fbd-editor-save',
+  'duplicate-source','duplicate-unified','duplicate-copy-actions','duplicate-metadata-priority',
+  'missing-record-selection','book-deletion-identity','book-deletion-batch','book-deletion-shared-member',
+  'archive-deletion-owner','duplicate-file-removal','zip-member-deletion',
+  'search-query-modes','selector-counts','update-source-failures','update-form-notifier','update-manual-reopen'
+];
 if (packingJpegXL && (viewsMode!=='packing-fbd' || !packingImagesArg || process.argv.includes('--packing-grayscale')))
   throw Error('JPEG XL packing requires its own packing-fbd image fixture.');
 if (packingMenuReaderArg && (viewsMode !== 'packing-fbd' || !packingInventoryArg))
@@ -65,6 +76,12 @@ if (!runtimeArg || !genreArg || !importArg || !viewsArg) {
   process.exit(2);
 }
 const runtime = fs.realpathSync(runtimeArg);
+function installedName(root, current, legacy) {
+  return fs.existsSync(path.join(root,current)) ? current : legacy;
+}
+const updaterName = installedName(runtime,'HomeLibreUpdater.exe','HomeLibRuUpdater.exe');
+const readerLicense = updaterName === 'HomeLibreUpdater.exe' ? 'HomeLibreReader-LICENSE.txt' : 'HomeLibReader-LICENSE.txt';
+const pythonDir = fs.existsSync(path.join(runtime,'tools/python/python.exe')) ? 'tools/python' : 'tools/kindle/python';
 const focusedViews = viewsMode !== null || process.argv.includes('--download-scenarios-only') || onlineOnly || archiveOnly || plainOnly || reviewsOnly;
 const tests = [genreArg, importArg, viewsArg].map((p,i) => i<2 && p==='-' && focusedViews ? null : fs.realpathSync(p));
 const names = ["GenreRegistryTest.exe", "MetabibImportTest.exe", viewsMode==='reader-story' ? "StoryReaderTest.exe" : "CollectionViewsTest.exe"];
@@ -94,6 +111,7 @@ modes.push('update-manual-reopen','feedback529-series');
 modes.push('toolbar-icon-theme');
 modes.push('reader-scroll-live','reader-wheel-routing','diagnostics-view');
 if (viewsMode === 'reading-progress-column') modes.push(viewsMode);
+if (viewsMode === 'stability') modes.push(viewsMode);
 if (viewsMode === 'reader-cache-names') modes.push(viewsMode);
 modes.push('reader-associations','duplicate-unified','duplicate-file-removal','duplicate-source','duplicate-linked-mass','duplicate-metadata-priority','duplicate-copy-actions','review-formatting');
 modes.push('book-preview-manual-height');
@@ -233,7 +251,7 @@ const requiredViews = {
   'reader-associations': ['PASS private association registration portable repair removal and defaults preservation on x86/x64'],
   'duplicate-unified': ['PASS one duplicate family combines cards and physical copies, manual preference and reversible marking'],
   'duplicate-metadata-priority': ['PASS optional metadata priority marks local and attached copies and removes them after confirmation'],
-  'duplicate-copy-actions': ['PASS same-source FB2/USR, exact open, scoped ZIP removal and retained linked-card primary'],
+  'duplicate-copy-actions': ['PASS extension list and saved rule, multi-copy confirmation and deletion, scoped ZIP removal and linked-card promotion'],
   'duplicate-linked-mass': ['PASS mass linked deletion removes 5002 copies across two ZIPs and a loose file while retaining primary cards and unselected bytes'],
   'reader-session-process': ['PASS independent reader process returns progress across restart rejects foreign and missing replies survives catalogue close and removes only session files'],
   "reader-small-fb2": ["PASS actual Main small unchanged FB2 opens and pages through explicit builtin and default reader actions without repeated preparation", "PASS reader return updates the selected catalogue book progress badge"],
@@ -568,7 +586,8 @@ function runPackingMenu(folder, executable) {
   const readerName=fs.existsSync(path.join(packageFolder,'HomeLibreReader.exe'))?'HomeLibreReader.exe':'HomeLibReader.exe';
   if (machine(path.join(packageFolder,readerName))!==architecture)
     throw Error('Packing Reader architecture differs from fixture');
-  for (const name of [readerName,'HomeLibReader-LICENSE.txt','HomeLibRuUpdater.exe','NOTICE'])
+  for (const name of [readerName,installedName(packageFolder,'HomeLibreReader-LICENSE.txt','HomeLibReader-LICENSE.txt'),
+    installedName(packageFolder,'HomeLibreUpdater.exe','HomeLibRuUpdater.exe'),'NOTICE'])
     fs.copyFileSync(path.join(packageFolder,name),path.join(folder,name));
   function runFixture(mode, marker) {
     const result=cp.spawnSync(executable,[mode],options);
@@ -765,8 +784,8 @@ function run(executable, mode, subcase = "") {
     if (['builtin-reader','reader-small-fb2','reader-main-filter','reader-catalogue-recent','reader-catalogue-volume','explorer-file-drop','group-book-identity'].includes(mode)) {
       fs.copyFileSync(executable,path.join(folder,'HomeLibreReader.exe'));
       for (const [source,name] of [
-        [path.resolve(__dirname,'../../../LICENSE'),'HomeLibReader-LICENSE.txt'],
-        [path.join(runtime,'HomeLibRuUpdater.exe'),'HomeLibRuUpdater.exe'],
+        [path.resolve(__dirname,'../../../LICENSE'),readerLicense],
+        [path.join(runtime,updaterName),updaterName],
         [path.join(runtime,'NOTICE'),'NOTICE']]) fs.copyFileSync(source,path.join(folder,name));
     }
     if(mode==='catalogue-performance' && !process.argv.includes('--catalogue-ui')) {
@@ -856,7 +875,7 @@ function run(executable, mode, subcase = "") {
       const python=process.env.HLRU_PYTHON; if(!python) throw Error('HLRU_PYTHON is required to prepare the private candidate');
       const prep=cp.spawnSync(python,['-B','-X','utf8',path.join(__dirname,'prepare_save_module_fixture.py'),runtime,folder,pdfZip?'pdf-zip':sql?'sql':packing?'packing':kindle?'kindle':path.resolve(old.slice('--save-old-converter='.length))],{encoding:'utf8',windowsHide:true,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:120000});
       if(prep.status!==0) throw Error('Save module fixture preparation failed: '+prep.stdout+prep.stderr);
-      fs.copyFileSync(path.join(runtime,'HomeLibRuUpdater.exe'),path.join(folder,'HomeLibRuUpdater.exe'));
+      fs.copyFileSync(path.join(runtime,updaterName),path.join(folder,updaterName));
       if (packing) {
         fs.mkdirSync(path.join(folder,'tools/7zip'),{recursive:true});
         fs.copyFileSync(path.join(runtime,'tools/7zip/7za.exe'),path.join(folder,'tools/7zip/7za.exe'));
@@ -924,7 +943,7 @@ function run(executable, mode, subcase = "") {
         const src=path.join(runtime,'Readers',name),dst=path.join(folder,'Readers',name);fs.mkdirSync(dst,{recursive:true});
         for(const entry of fs.readdirSync(src,{withFileTypes:true})) if(entry.isFile() && /\.(exe|dll|txt)$/i.test(entry.name)) fs.copyFileSync(path.join(src,entry.name),path.join(dst,entry.name));
       }
-      fs.copyFileSync(path.join(runtime,'HomeLibRuUpdater.exe'),path.join(folder,'HomeLibRuUpdater.exe'));
+      fs.copyFileSync(path.join(runtime,updaterName),path.join(folder,updaterName));
     }
     if (['program-update-ui','update-form-notifier','post530'].includes(mode)) {
       // These scenarios explicitly exercise the full installed classic inventory.
@@ -1053,7 +1072,11 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
       if(fixtures.status!==0) throw new Error('Cannot prepare converter menu fixtures: '+fixtures.stdout+fixtures.stderr);
     }
     if (mode === 'reader-conversion-audit') {
-      fs.cpSync(path.join(runtime,'tools/kindle/python'),path.join(folder,'tools/kindle/python'),{recursive:true});
+      fs.cpSync(path.join(runtime,pythonDir),path.join(folder,pythonDir),{recursive:true});
+      for (const name of ['bookconvert','fb2-export','images']) {
+        const installed = path.join(runtime,'tools',name);
+        if (fs.existsSync(installed)) fs.cpSync(installed,path.join(folder,'tools',name),{recursive:true});
+      }
       const source = path.resolve(__dirname, '../../bookconvert');
       const target = path.join(folder,'tools/bookconvert');
       fs.mkdirSync(target,{recursive:true});
@@ -1065,8 +1088,7 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
       });
     }
     if (mode === 'group-book-identity' || mode === 'ordinary-book-export-identity') {
-      const python = fs.existsSync(path.join(runtime,'tools/python/python.exe')) ? 'tools/python' : 'tools/kindle/python';
-      fs.cpSync(path.join(runtime,python),path.join(folder,python),{recursive:true});
+      fs.cpSync(path.join(runtime,pythonDir),path.join(folder,pythonDir),{recursive:true});
       fs.cpSync(path.join(runtime,'tools/bookconvert'),path.join(folder,'tools/bookconvert'),{recursive:true});
       for (const name of ['pdfium','djvu','7zip']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true});
     }
@@ -1463,6 +1485,22 @@ try {
   if (process.argv.includes('--download-scenarios-only')) { await runOnline(tests[2],'download-scenarios'); return; }
   if (['review-preview-http','review-http','review-deadline'].includes(viewsMode)) { await runOnline(tests[2], viewsMode); return; }
   if (viewsMode !== null) {
+    if (viewsMode === 'stability') {
+      const failures = [];
+      for (const mode of stabilityModes) {
+        const started = Date.now();
+        try {
+          runView(mode);
+          console.log(`PASS stability ${mode} ${Date.now()-started} ms`);
+        } catch (error) {
+          console.error(`FAIL stability ${mode}: ${error.message}`);
+          failures.push(mode);
+        }
+      }
+      if (failures.length) throw Error(`Failed ${failures.length}/${stabilityModes.length}: ${failures.join(', ')}`);
+      console.log(`PASS stability ${stabilityModes.length}/${stabilityModes.length} (${architecture===0x8664?'Win64':'Win32'})`);
+      return;
+    }
     if (viewsMode==='post530') {
       post530Fixtures=fs.mkdtempSync(path.join(os.tmpdir(),'hlru-531-fixtures-'));
       require('../../test_temp_root.js')(post530Fixtures,'hlru-531-fixtures-');

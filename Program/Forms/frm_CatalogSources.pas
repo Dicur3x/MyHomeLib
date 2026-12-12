@@ -4,14 +4,16 @@ interface
 
 uses System.Classes, System.Types, Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls,
   unit_Interfaces, unit_CatalogSources, unit_CollectionMerge, unit_WorkerThread, unit_SeriesAliases,
-  unit_FirstUseGuide;
+  unit_FirstUseGuide, unit_ControlNotifications;
 
 type
   TCatalogWorkflowState = (cwsNeedsPreview, cwsChecking, cwsReady, cwsApplying, cwsDone, cwsFailed, cwsNeedsAttention);
 
-  TSourceDialogForm = class(TForm)
+  TSourceDialogForm = class(TNotificationForm)
   private
     FLayoutPPI: Integer;
+  protected
+    procedure DoAfterMonitorDpiChanged(OldDPI, NewDPI: Integer); override;
   public
     procedure ScaleForPPI(NewPPI: Integer); override;
   end;
@@ -144,6 +146,14 @@ begin
   Result:=inherited;
 end;
 
+procedure TSourceDialogForm.DoAfterMonitorDpiChanged(OldDPI, NewDPI: Integer);
+begin
+  // The native monitor transition scales the form through ScaleForPPIRect,
+  // bypassing our explicit ScaleForPPI. Do not apply that ratio a second time.
+  FLayoutPPI:=NewDPI;
+  inherited;
+end;
+
 procedure TSourceDialogForm.ScaleForPPI(NewPPI: Integer);
 var OldPPI, NewWidth, NewHeight, MinWidth, MinHeight: Integer;
 begin
@@ -165,7 +175,12 @@ begin
   try
     inherited;
     Constraints.MinWidth:=MinWidth; Constraints.MinHeight:=MinHeight;
-    ClientWidth:=NewWidth; ClientHeight:=NewHeight;
+    // Resize both axes together. A move onto a differently scaled monitor
+    // can change the non-client frame during SetBounds. Reconcile once using
+    // the new frame instead of carrying that error into the next scale.
+    SetBounds(Left,Top,Width-ClientWidth+NewWidth,Height-ClientHeight+NewHeight);
+    if (ClientWidth<>NewWidth) or (ClientHeight<>NewHeight) then
+      SetBounds(Left,Top,Width-ClientWidth+NewWidth,Height-ClientHeight+NewHeight);
   finally EnableAlign; end;
 end;
 

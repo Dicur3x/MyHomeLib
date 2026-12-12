@@ -84,7 +84,7 @@ uses Winapi.Windows, System.SysUtils, System.IOUtils, System.Variants, System.St
   Vcl.ExtCtrls, Vcl.Dialogs, unit_Settings, unit_Consts, unit_CollectionWorkerThread,
   frm_ImportProgressFormEx, frm_BuiltinReader, dm_user, unit_AtomicIniFile, unit_MHLTheme,
   System.Generics.Collections, System.Generics.Defaults, SQLiteWrap, unit_BookCompressionPlanStore, unit_Errors,
-  unit_BookDeletionDialog;
+  unit_BookDeletionDialog, unit_ControlNotifications;
 
 const
   DuplicateMinWidth = 900;
@@ -508,7 +508,7 @@ begin
   FPlan:=FRegularPlan;
   FUnified:=TUnifiedDuplicateView.Create(FRegularPlan,FLinkedPlan);
   ReadSourcePriority;
-  Top:=TPanel.Create(Self); Top.Parent:=Self; Top.Align:=alTop; Top.Height:=135; Top.BevelOuter:=bvNone;
+  Top:=TNotificationPanel.Create(Self); Top.Parent:=Self; Top.Align:=alTop; Top.Height:=135; Top.BevelOuter:=bvNone;
   LabelText:=TLabel.Create(Self); LabelText.Parent:=Top; LabelText.AutoSize:=False;
   LabelText.Name:='DuplicateIntro';
   LabelText.SetBounds(12,10,1016,24); LabelText.Anchors:=[akLeft,akTop,akRight]; LabelText.WordWrap:=True;
@@ -542,7 +542,7 @@ begin
   FClearSelection.Anchors:=[akTop,akRight]; FClearSelection.OnClick:=ClearSelection;
   FModeHelp:=TLabel.Create(Self); FModeHelp.Parent:=Top; FModeHelp.AutoSize:=False; FModeHelp.WordWrap:=True;
   FModeHelp.SetBounds(12,108,1016,26); FModeHelp.Anchors:=[akLeft,akTop,akRight];
-  Bottom:=TPanel.Create(Self); Bottom.Parent:=Self; Bottom.Align:=alBottom; Bottom.Height:=52; Bottom.BevelOuter:=bvNone;
+  Bottom:=TNotificationPanel.Create(Self); Bottom.Parent:=Self; Bottom.Align:=alBottom; Bottom.Height:=52; Bottom.BevelOuter:=bvNone;
   FPrevious:=TButton.Create(Self); FPrevious.Parent:=Bottom; FPrevious.Name:='btnPreviousDuplicatePage';
   FPrevious.SetBounds(12,10,140,30); FPrevious.Caption:='Предыдущие 50'; FPrevious.OnClick:=ChangePage;
   FNext:=TButton.Create(Self); FNext.Parent:=Bottom; FNext.Name:='btnNextDuplicatePage';
@@ -554,7 +554,7 @@ begin
   CloseButton:=TButton.Create(Self); CloseButton.Parent:=Bottom;
   CloseButton.SetBounds(908,10,120,30); CloseButton.Anchors:=[akTop,akRight];
   CloseButton.Caption:='Закрыть'; CloseButton.Cancel:=True; CloseButton.ModalResult:=mrCancel;
-  LeftPanel:=TPanel.Create(Self); LeftPanel.Parent:=Self; LeftPanel.Width:=370; LeftPanel.Align:=alLeft; LeftPanel.BevelOuter:=bvNone;
+  LeftPanel:=TNotificationPanel.Create(Self); LeftPanel.Parent:=Self; LeftPanel.Width:=370; LeftPanel.Align:=alLeft; LeftPanel.BevelOuter:=bvNone;
   FGroups:=TListView.Create(Self); FGroups.Parent:=LeftPanel; FGroups.Align:=alClient;
   FGroups.Name:='lvDuplicateGroups'; FGroups.ViewStyle:=vsReport; FGroups.ReadOnly:=True;
   FGroups.RowSelect:=True; FGroups.HideSelection:=False; FGroups.OnSelectItem:=SelectGroup;
@@ -562,8 +562,8 @@ begin
   with FGroups.Columns.Add do begin Caption:='Копий'; Width:=52; end;
   with FGroups.Columns.Add do begin Caption:='К удалению'; Width:=86; end;
   Splitter:=TSplitter.Create(Self); Splitter.Parent:=Self; Splitter.Left:=370; Splitter.Align:=alLeft;
-  RightPanel:=TPanel.Create(Self); RightPanel.Parent:=Self; RightPanel.Align:=alClient; RightPanel.BevelOuter:=bvNone;
-  CopyActions:=TPanel.Create(Self); CopyActions.Parent:=RightPanel; CopyActions.Align:=alBottom;
+  RightPanel:=TNotificationPanel.Create(Self); RightPanel.Parent:=Self; RightPanel.Align:=alClient; RightPanel.BevelOuter:=bvNone;
+  CopyActions:=TNotificationPanel.Create(Self); CopyActions.Parent:=RightPanel; CopyActions.Align:=alBottom;
   CopyActions.Height:=66; CopyActions.BevelOuter:=bvNone;
   FKeep:=TButton.Create(Self); FKeep.Parent:=CopyActions; FKeep.Name:='btnPreferDuplicateCopy';
   FKeep.SetBounds(12,4,235,28); FKeep.Caption:='Оставить выбранную копию'; FKeep.OnClick:=KeepCopy;

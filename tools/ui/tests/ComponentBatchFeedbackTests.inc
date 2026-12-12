@@ -37,6 +37,7 @@ begin
 end;
 
 procedure TestComponentBatchFeedback;
+const PinnedImageBytes = {$IFDEF WIN64}14739{$ELSE}14829{$ENDIF}; // Approved 3.0.0.17 package.
 var Server:TRepairServer; Dialog:TBatchFeedbackForm; Prompt:TForm; Primary:TButton;
   Expected:TComponentReleases; Started:UInt64; Total:Int64; Base,Archive,Job,Target,Ready:string; Root:TJSONObject;
   procedure WaitForCaption(const Caption:string);
@@ -47,7 +48,9 @@ var Server:TRepairServer; Dialog:TBatchFeedbackForm; Prompt:TForm; Primary:TButt
       Prompt:=TForm(Dialog.FindComponent('OptionalComponentPrompt')); Primary:=nil;
       if Assigned(Prompt) then Primary:=TButton(Prompt.FindComponent('ComponentPromptDownload'));
     until (Assigned(Primary) and Primary.Enabled and (Primary.Caption=Caption)) or (GetTickCount64-Started>30000);
-    Require(Assigned(Primary) and Primary.Enabled and (Primary.Caption=Caption),'Batch prompt did not reach '+Caption+'; actual='+IfThen(Assigned(Primary),Primary.Caption,'absent')+'; reason='+IfThen(Assigned(Prompt),TMemo(Prompt.FindComponent('ComponentPromptReason')).Text,'absent'));
+    Require(Assigned(Prompt) and Assigned(Primary),'Missing batch prompt or download action for '+Caption);
+    Require(Primary.Enabled and (Primary.Caption=Caption),'Batch prompt did not reach '+Caption+
+      '; actual='+Primary.Caption+'; reason='+TMemo(Prompt.FindComponent('ComponentPromptReason')).Text);
   end;
 begin
   RequireIsolatedRegression;
@@ -57,9 +60,13 @@ begin
     for var ID in TArray<string>.Create('BookProcessing','ImageProcessing') do
       for var I:=Low(UPDATE_COMPONENTS) to High(UPDATE_COMPONENTS) do if UPDATE_COMPONENTS[I].ID=ID then
       begin
-        Archive:=TPath.Combine(Base,ComponentVersionedArchiveName(ID,'2.7.0.1105',ProgramUpdatePlatform));
+        var Version:=GetEnvironmentVariable('HLRU_BATCH_'+UpperCase(ID)+'_VERSION');
+        if Version='' then Version:='2.7.0.1105';
+        var Comparison: Integer;
+        Require(CompareComponentVersions(Version,Version,Comparison),'Invalid fixture version for '+ID);
+        Archive:=TPath.Combine(Base,ComponentVersionedArchiveName(ID,Version,ProgramUpdatePlatform));
         Require(FileExists(Archive),'Missing actual independent package '+ID);
-        Expected[I].ComponentID:=ID; Expected[I].ComponentVersion:='2.7.0.1105'; Expected[I].Tag:=ALREADER_FIXED_TAG;
+        Expected[I].ComponentID:=ID; Expected[I].ComponentVersion:=Version; Expected[I].Tag:=ALREADER_FIXED_TAG;
         Expected[I].SHA256:=UpdateSHA256(Archive); Expected[I].Size:=TFile.GetSize(Archive); Inc(Total,Expected[I].Size);
         Expected[I].DownloadURL:='https://github.com/Dicur3x/MyHomeLib/releases/download/'+ALREADER_FIXED_TAG+'/'+ExtractFileName(Archive);
         Server.URLs.Add(Expected[I].DownloadURL); Server.Files.Add(Archive);
@@ -106,10 +113,19 @@ begin
       Require(not DirectoryExists(Target+'\tools\'+Name),'Combined install added unrelated '+Name);
     Dialog.Free; Dialog:=nil;
     Dialog:=TBatchFeedbackForm.CreateForBatch(Server); Dialog.Expected:=Expected; Dialog.FailID:='ImageProcessing';
+    Dialog.RequestComponents(TArray<string>.Create('BookProcessing','ImageProcessing'),'Owned image mirror failure',True);
+    WaitForCaption('Скачать компоненты');
+    Require((Server.Requests=2) and (Dialog.Asked.IndexOf('ImageProcessing')>=0) and
+      (TLabel(Prompt.FindComponent('ComponentPromptBytes')).Caption=
+       'Нужно скачать: '+Format('%.1f МБ',[(TFile.GetSize(Server.Files[0])+PinnedImageBytes)/1024/1024])),
+      'A missing ImageProcessing mirror did not offer the pinned fallback with explicit consent');
+    TButton(Prompt.FindComponent('ComponentPromptCancel')).Click;
+    Dialog.Free; Dialog:=nil;
+    Dialog:=TBatchFeedbackForm.CreateForBatch(Server); Dialog.Expected:=Expected; Dialog.FailID:='BookProcessing';
     Dialog.RequestComponents(TArray<string>.Create('BookProcessing','ImageProcessing'),'Owned metadata failure',True);
     WaitForCaption('Повторить проверку');
     Require(Server.Requests=2,'A partial metadata result began downloading the available component');
-    Require(string(TMemo(Prompt.FindComponent('ComponentPromptReason')).Text).Contains('Не удалось проверить ImageProcessing'),
+    Require(string(TMemo(Prompt.FindComponent('ComponentPromptReason')).Text).Contains('Не удалось проверить доступность модуля «Подготовка и преобразование книг · HomeLibre Books»'),
       'Batch hides the unavailable requested module: '+TMemo(Prompt.FindComponent('ComponentPromptReason')).Text);
     for var I:=0 to Server.Files.Count-1 do
       for var Info in Expected do if (Info.DownloadURL=Server.URLs[I]) then

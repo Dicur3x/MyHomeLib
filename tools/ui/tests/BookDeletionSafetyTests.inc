@@ -99,9 +99,11 @@ begin
     try
       Require(SetKeyboardState(Shifted),'Unable to set Shift for native range selection');
       SendMessage(Records.Handle,WM_KEYDOWN,VK_END,1);
-      SendMessage(Records.Handle,WM_KEYUP,VK_END,$C0000001);
+      SendMessage(Records.Handle,WM_KEYUP,VK_END,LPARAM(Integer($C0000001)));
     finally SetKeyboardState(Saved); end;
-    Require((Records.SelCount=4) and Remove.Enabled,'The native Shift range did not enable deletion');
+    Require((Records.SelCount=4) and Remove.Enabled,
+      Format('Native Shift range: selected=%d remove enabled=%s',
+        [Records.SelCount,BoolToStr(Remove.Enabled,True)]));
     ListView_SetItemState(Records.Handle,-1,0,LVIS_SELECTED);
     Require((Records.SelCount=0) and not Remove.Enabled,'Clearing the range did not disable deletion');
   except on E:Exception do Failure:=E.Message; end;

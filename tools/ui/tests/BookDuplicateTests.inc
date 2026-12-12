@@ -191,7 +191,10 @@ begin
       Dialog.Plan.Preview; Dialog.Show; Dialog.RenderPage; Application.ProcessMessages;
       GroupsList:=Dialog.FindComponent('lvDuplicateGroups') as TListView;
       CopiesList:=Dialog.FindComponent('lvDuplicateCopies') as TListView;
-      Require((GroupsList.Items.Count=1) and (CopiesList.Items.Count=2),'Duplicate window did not render the chosen page and copies');
+      Require((GroupsList.Items.Count=1) and (CopiesList.Items.Count=2),
+        Format('Duplicate window: groups=%d selected=%d copies=%d details=%s',
+          [GroupsList.Items.Count,GroupsList.SelCount,CopiesList.Items.Count,
+           TMemo(Dialog.FindComponent('mmDuplicateCopyDetails')).Text]));
       Require((CopiesList.Columns.Count=7) and (CopiesList.Columns[1].Caption='Источник') and
         (CopiesList.Columns[5].Caption='Файл / архив') and (CopiesList.Columns[6].Caption='Автор') and
         CopiesList.Items[0].SubItems[2].Contains('КБ'),
@@ -209,15 +212,17 @@ begin
       Require(Dialog.Plan.SelectedCount=1,'Duplicate window lost preferred copy or explicit selection');
       Require((CopiesList.Items[1].Caption='Основная') and (CopiesList.Items[0].Caption='К удалению'),
         'Review rows did not show which file would be removed');
-      for var PPI in [96,144,192,96] do
+      for var PPI in TArray<Integer>.Create(96,144,192,96) do
       begin
-        Dialog.ScaleForPPI(PPI); Application.ProcessMessages;
+        ScaleAuditForm(Dialog,PPI); Application.ProcessMessages;
+        Writeln('TRACE duplicate PPI ',PPI,' size ',Dialog.ClientWidth,'x',Dialog.ClientHeight);
         Require((GroupsList.Width>100) and (CopiesList.Height>50) and
           (SelectGroup.Top+SelectGroup.Height<=SelectGroup.Parent.ClientHeight),
           'Duplicate layout clips copy controls at '+IntToStr(PPI));
       end;
       CheckSourceDialogLayout(Dialog);
-      Require((Dialog.ClientWidth=1040) and (Dialog.ClientHeight=640),'Duplicate dialog scale did not return to its original dimensions');
+      Require((Dialog.ClientWidth=1040) and (Dialog.ClientHeight=640),
+        Format('Duplicate dialog returned to %dx%d instead of 1040x640',[Dialog.ClientWidth,Dialog.ClientHeight]));
       if GetEnvironmentVariable('HLRU_FEEDBACK529_VISUAL')='duplicates' then begin Dialog.Hide; Dialog.ShowModal; end;
     finally Dialog.Free; end;
     TFile.WriteAllText(TPath.Combine(ExtractFilePath(ReaderFile),'reader-notes.json'),'{broken',TEncoding.UTF8);
@@ -1375,7 +1380,8 @@ var Root: string;
       else
       begin
         if Kind='shared' then Require(State.Error.Contains('Файл используется другой записью'),'Unselected alias was not protected: '+State.Error);
-        if Kind='missing-primary' then Require(State.Error.Contains('точный путь книги'),'Missing primary was not protected: '+State.Error);
+        if Kind='missing-primary' then Require(State.Error.Contains('не найден однозначный путь книги: keep.fb2'),
+          'Missing primary was not protected: '+State.Error);
         if Kind='cancel' then Require(State.Stopping and (State.Error=''),'Cancellation did not stop linked deletion');
         Require((State.CompletedCopies=0) and not State.CatalogueChanged and (State.PendingJournal='') and
           (THashSHA2.GetHashStringFromFile(Archive)=ArchiveHash) and (THashSHA2.GetHashStringFromFile(LoosePath)=LooseHash),

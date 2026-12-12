@@ -55,7 +55,7 @@ implementation
 
 uses Winapi.Windows, System.SysUtils, System.Math, Vcl.ExtCtrls, unit_MHLTheme,
   frm_ImportProgressForm, unit_BookEstimateReport, unit_ZipMemberDeletion, unit_Errors, Vcl.Clipbrd, System.Types, Vcl.Dialogs, Winapi.CommCtrl,
-  frm_ImportProgressFormEx, unit_MissingBookRecords, unit_ContextToolGuide, unit_HelpTopics;
+  frm_ImportProgressFormEx, unit_MissingBookRecords, unit_ContextToolGuide, unit_HelpTopics, unit_ControlNotifications;
 
 type
   TBookDeletionReport = class(TForm)
@@ -78,7 +78,7 @@ type
     procedure StopOnClose(Sender:TObject; var CanClose:Boolean);
   end;
 
-  TMissingBookPreview = class(TForm)
+  TMissingBookPreview = class(TNotificationForm)
   private
     FEntries: TArray<TMissingBookEntry>;
     FSkipped: TArray<TMissingBookCheckIssue>;
@@ -120,7 +120,7 @@ begin
   Header.Caption := Format('Записей без файлов: %d. Не удалось проверить: %d.' + sLineBreak +
     'Выберите записи вручную. Ctrl позволяет выбрать отдельные строки, Shift — диапазон.',
     [Length(Entries), Unavailable]);
-  Footer := TPanel.Create(Self); Footer.Parent := Self; Footer.Align := alBottom;
+  Footer := TNotificationPanel.Create(Self); Footer.Parent := Self; Footer.Align := alBottom;
   Footer.Height := 54; Footer.BevelOuter := bvNone;
   SkippedButton := TButton.Create(Self); SkippedButton.Parent := Footer;
   SkippedButton.Name := 'ShowSkippedBookRecords'; SkippedButton.Caption := 'Показать пропущенные…';

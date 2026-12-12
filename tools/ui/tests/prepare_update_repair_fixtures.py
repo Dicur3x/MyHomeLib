@@ -39,7 +39,8 @@ def main():
     with zipfile.ZipFile(args.archive) as source:
         if source.testzip() is not None:
             parser.error('Release ZIP has invalid member data')
-        manifest = json.loads(source.read('HomeLibRu.update.json').decode('utf-8-sig'))
+        name = 'HomeLibre.update.json' if 'HomeLibre.update.json' in source.namelist() else 'HomeLibRu.update.json'
+        manifest = json.loads(source.read(name).decode('utf-8-sig'))
     platform = manifest['platform']
     if platform not in ['Win32', 'Win64']:
         parser.error('Unsupported release platform')

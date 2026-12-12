@@ -271,7 +271,7 @@ begin RecreateWnd; end;
 
 procedure TestUpdateFormNotifier;
 var Dialog: TUFNForm; Server: TUFNServer; Probe: TUFNProbe;
-  CheckButton, Primary, Later: TButton; View: TListView; Status: TLabel; Progress: TProgressBar;
+  CheckButton, Primary, Later: TButton; View: TListView; Status: TLabel; Progress: Vcl.ComCtrls.TProgressBar;
   OriginalTheme: Boolean; CatalogBefore, SourceHash: string; Notifier: HWND; Started: UInt64;
   ReleaseInfo: TProgramRelease; ReleaseThread: TThread; OriginalForms: Integer;
   Prestart: TUFNPrestartProbe; CaughtPrestart, InventoryContinued: Boolean; CardsBefore: string;
@@ -316,16 +316,17 @@ var Dialog: TUFNForm; Server: TUFNServer; Probe: TUFNProbe;
     begin
       if Component is TButton then
       begin
-        if TButton(Component).Caption='Проверить всё' then CheckButton:=TButton(Component);
+        if Component.Name='UpdateCheckComponents' then CheckButton:=TButton(Component);
         if Component.Name='UpdatePrimary' then Primary:=TButton(Component);
         if TButton(Component).Caption='Позже' then Later:=TButton(Component);
       end;
       if Component is TListView then View:=TListView(Component);
       if (Component is TLabel) and (Component.Name='UpdateStatus') then Status:=TLabel(Component);
-      if Component is TProgressBar then Progress:=TProgressBar(Component);
+      if Component is Vcl.ComCtrls.TProgressBar then Progress:=Vcl.ComCtrls.TProgressBar(Component);
     end;
     Require(Assigned(CheckButton) and Assigned(Primary) and Assigned(Later) and Assigned(View) and
-      Assigned(Status) and Assigned(Progress),'Actual updater form controls are incomplete');
+      Assigned(Status) and Assigned(Progress),Format('Actual updater form controls: check=%d primary=%d later=%d list=%d label=%d progress=%d',
+        [Ord(Assigned(CheckButton)),Ord(Assigned(Primary)),Ord(Assigned(Later)),Ord(Assigned(View)),Ord(Assigned(Status)),Ord(Assigned(Progress))]));
   end;
 
   procedure Attach;
@@ -450,9 +451,10 @@ begin
     Dialog.CheckComponents(False); Require(not CheckButton.Enabled,'Actual component worker did not start');
     PumpUntilRequested; Attach; Dialog.RecreateActualWindow;
     Server.Released.SetEvent; PumpCheck(True); TraceComponentResult;
-    Require((View.Items.Count=10) and (ComponentRow('DocSharp').SubItems[1]='0.99.0') and
-      (ComponentRow('DocSharp').SubItems[2]<>'Не удалось проверить'),
-      'Actual successful DocSharp metadata check did not reach its form');
+    Require((View.Items.Count=10) and (ComponentRow('DocSharp').SubItems[1]='—') and
+      (ComponentRow('DocSharp').SubItems[2]='Нет проверенного комплекта') and
+      string(Status.Caption).Contains('0.99.0'),
+      'DocSharp must show the upstream version in details only until a verified bundle exists');
     Writeln('PASS updater component check actual success survives form HWND recreation with owned loopback transport'); Flush(Output);
     CloseForm;
 
@@ -481,7 +483,11 @@ begin
       if FailedCheck then
         Require(ComponentRow('DocSharp').SubItems[2]='Не удалось проверить','Reopened window lost the check failure')
       else
-        Require(ComponentRow('DocSharp').SubItems[1]='0.99.0','Reopened window lost the available version');
+      begin
+        View.Selected:=ComponentRow('DocSharp');
+        Require((ComponentRow('DocSharp').SubItems[1]='—') and string(Status.Caption).Contains('0.99.0'),
+          'Reopened window lost the upstream version or offered an unverified bundle');
+      end;
       CloseForm;
     end;
     Writeln('PASS reader component check stays closed on success and failure and keeps results on manual reopen'); Flush(Output);
