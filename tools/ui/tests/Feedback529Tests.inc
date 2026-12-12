@@ -1,15 +1,18 @@
 ﻿procedure TestSyncFolderExportSettings;
-var Saved, Device, Destination: string; Reloaded: TMHLSettings; Count: Integer;
+var Saved, GroupFolder, Destination: string; Reloaded: TMHLSettings; Count: Integer;
 begin
-  Saved:=Settings.SyncExportDir; Device:=Settings.DeviceDir;
+  Saved:=Settings.SyncExportDir; GroupFolder:=Settings.GroupExportDir;
   Destination:=TPath.Combine(Settings.AppPath,'Mock sync folder ё'); ForceDirectories(Destination);
   try
     Settings.SyncExportDir:=Destination; Settings.SaveSettings;
     Reloaded:=TMHLSettings.Create;
     try
       Reloaded.LoadSettings;
-      Require((Reloaded.SyncExportDir=Destination) and (Reloaded.DeviceDir=Device),
-        'Sync export folder did not survive settings reload independently of the device folder');
+      // Save As unified these two legacy destination names. Group export
+      // still has a separate folder and must not follow the device path.
+      Require((Reloaded.SyncExportDir=Destination) and (Reloaded.DeviceDir=Destination) and
+        (Reloaded.GroupExportDir=GroupFolder),
+        'Remembered Save As folder was lost or changed the separate group export path');
     finally Reloaded.Free; end;
     // Save As now owns conversion and destinations. The two custom-script
     // submenus intentionally contain only user scripts; the toolbar popup
@@ -31,7 +34,7 @@ begin
       (Pos('Сохранить как',frmMain.pmiSendToDevice.Caption)>0),
       'Public Save As destination command is not available');
   finally Settings.SyncExportDir:=Saved; Settings.SaveSettings; end;
-  Writeln('PASS sync export destination persists independently of device settings and is available in all book export menus');
+  Writeln('PASS sync export destination persists across both legacy names and keeps the separate group path');
 end;
 
 procedure WaitCollectionStatistics(Form: TfrmStat);
@@ -102,7 +105,14 @@ begin
     Detail:=Form.FindComponent('mmStatisticDetails') as TMemo;
     Require(Assigned(Detail) and Detail.ReadOnly and Detail.WordWrap,'Full statistics detail panel missing');
     Form.lvInfo.Selected:=Form.lvInfo.Items[3]; Application.ProcessMessages;
-    Require(Pos(StringOfChar('Я',1800),Detail.Text)>0,'Full long statistics value was truncated');
+    Require(Pos(StringOfChar('Я',1800),Detail.Text)>0,
+      Format('Statistics description incomplete (selection %d, list value %d chars, details %d chars)',
+        [Form.lvInfo.ItemIndex,Length(Form.lvInfo.Items[3].SubItems[0]),Length(Detail.Text)]));
+    Form.lvInfo.Selected:=Form.lvInfo.Items[5]; Application.ProcessMessages;
+    Require(Detail.Text=Form.lvInfo.Items[5].Caption+' '+IntToStr(B),
+      'Statistics still shows the previous description after selecting the book count');
+    Form.lvInfo.Selected:=Form.lvInfo.Items[3]; Application.ProcessMessages;
+    Require(Pos(StringOfChar('Я',1800),Detail.Text)>0,'Statistics lost the description on re-selection');
     for var PPI in [96,144,192] do
     begin
       Form.ScaleForPPI(PPI); Application.ProcessMessages;

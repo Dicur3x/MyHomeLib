@@ -20,7 +20,7 @@ unit frm_statistic;
 interface
 
 uses System.Classes, System.Types, Vcl.Controls, Vcl.Forms, Vcl.ComCtrls, Vcl.StdCtrls,
-  Vcl.ExtCtrls, unit_Interfaces, unit_CatalogSources;
+  Vcl.ExtCtrls, Winapi.Messages, unit_Interfaces, unit_CatalogSources;
 
 type
   TCollectionStatisticsWorker = class(TThread)
@@ -49,7 +49,8 @@ type
     FStarted: Boolean;
     procedure StopWorker;
     procedure PollWorker(Sender: TObject);
-    procedure InfoChanged(Sender: TObject; Item: TListItem; Change: TItemChange);
+    procedure WMNotify(var Message: TWMNotify); message WM_NOTIFY;
+    procedure ShowDetails(Item: TListItem);
     procedure InfoTip(Sender: TObject; Item: TListItem; var InfoTip: string);
     function GetLoading: Boolean;
     procedure DrawGroups(Sender:TCustomListView; const ARect:TRect; Stage:TCustomDrawStage; var DefaultDraw:Boolean);
@@ -120,7 +121,7 @@ begin
   ClientWidth:=720; ClientHeight:=470;
   lvInfo.DoubleBuffered:=True; lvInfo.ShowHint:=True;
   lvInfo.OnAdvancedCustomDraw:=DrawGroups;
-  lvInfo.OnChange:=InfoChanged; lvInfo.OnInfoTip:=InfoTip;
+  lvInfo.OnInfoTip:=InfoTip;
   FDetails:=TMemo.Create(Self); FDetails.Parent:=Self;
   FDetails.Name:='mmStatisticDetails'; FDetails.ReadOnly:=True;
   FDetails.WordWrap:=True; FDetails.ScrollBars:=ssVertical;
@@ -209,9 +210,23 @@ begin
   if Item.SubItems.Count>0 then InfoTip:=InfoTip+' '+Item.SubItems[0];
 end;
 
-procedure TfrmStat.InfoChanged(Sender: TObject; Item: TListItem; Change: TItemChange);
+procedure TfrmStat.WMNotify(var Message: TWMNotify);
 begin
-  if Assigned(FDetails) and Assigned(Item) and Item.Selected and (Item.SubItems.Count>0) then
+  inherited;
+  // The list can already have a new selection even if the VCL did not
+  // reflect the notification back to the control. Handle it at the parent.
+  if (csDestroying in ComponentState) or not Assigned(lvInfo) or not lvInfo.HandleAllocated or
+    not Assigned(Message.NMHdr) or (Message.NMHdr.hwndFrom<>lvInfo.Handle) or
+    (Message.NMHdr.code<>LVN_ITEMCHANGED) then Exit;
+  with PNMListView(Message.NMHdr)^ do
+    if ((uChanged and LVIF_STATE)<>0) and ((uNewState and LVIS_SELECTED)<>0) and
+      ((uOldState and LVIS_SELECTED)=0) and (iItem>=0) and (iItem<lvInfo.Items.Count) then
+      ShowDetails(lvInfo.Items[iItem]);
+end;
+
+procedure TfrmStat.ShowDetails(Item: TListItem);
+begin
+  if Assigned(FDetails) and Assigned(Item) and (Item.SubItems.Count>0) then
     FDetails.Text:=Item.Caption+' '+Item.SubItems[0];
 end;
 
@@ -236,7 +251,7 @@ begin
     for I:=0 to High(FWorker.FSources) do
       lvInfo.Items[8+I].SubItems[0]:=IntToStr(FWorker.LinkedCounts[I])+
         ' связанных записей; '+FWorker.FSources[I].Root;
-    if Assigned(lvInfo.Selected) then InfoChanged(lvInfo,lvInfo.Selected,ctText);
+    ShowDetails(lvInfo.Selected);
   end;
   FreeAndNil(FWorker); FStarted:=False;
 end;
@@ -278,7 +293,7 @@ begin
     end;
     lvInfo.AutosizeColumn(0); Resize;
     lvInfo.Selected:=lvInfo.Items[lvInfo.Items.Count-1];
-    InfoChanged(lvInfo,lvInfo.Selected,ctText);
+    ShowDetails(lvInfo.Selected);
   finally lvInfo.Items.EndUpdate; end;
   FWorker:=TCollectionStatisticsWorker.Create(Settings.ExpandCollectionFileName(
     VarToStr(Collection.GetProperty(PROP_DATAFILE))),Sources);
