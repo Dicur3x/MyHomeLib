@@ -370,11 +370,26 @@ begin
 end;
 
 procedure TSQLiteDatabase.RestoreFrom(const FileName: string; const Progress: TSQLiteBackupProgress);
-var Source: TSQLiteDatabase;
+var Source: TSQLiteDatabase; RestoreWAL: Boolean;
 begin
   if InTransaction then raise ESQLiteException.Create('Перед восстановлением завершите транзакцию.');
   Source := TSQLiteDatabase.CreateReadOnly(FileName);
-  try CopyDatabase(Source, Self, Progress); finally Source.Free; end;
+  try
+    // On Windows 3.55.0 can spend minutes growing the WAL one frame at a
+    // time. Use SQLite's rollback journal for this bulk write only. Switching
+    // requires an exclusive lock; fail before overwriting a busy catalogue.
+    RestoreWAL := (UTF8String(SQLite3_Version)='3.55.0') and
+      (Source.QuerySingleInt('PRAGMA page_count') * Int64(Source.QuerySingleInt('PRAGMA page_size')) >= 32*1024*1024) and
+      SameText(QuerySingleString('PRAGMA main.journal_mode'),'wal');
+    if RestoreWAL and not SameText(QuerySingleString('PRAGMA main.journal_mode=DELETE'),'delete') then
+      raise ESQLiteException.Create('Не удалось подготовить каталог к восстановлению. Закройте другие подключения к нему.');
+    try
+      CopyDatabase(Source, Self, Progress);
+    finally
+      if RestoreWAL and not SameText(QuerySingleString('PRAGMA main.journal_mode=WAL'),'wal') then
+        raise ESQLiteException.Create('Не удалось вернуть режим WAL. Откройте каталог заново.');
+    end;
+  finally Source.Free; end;
 end;
 
 constructor TSQLiteDatabase.Create(const FileName: string; EnableWAL: Boolean; EnableURI:Boolean; const TempDirectory:string);

@@ -50,10 +50,22 @@ begin
     DB.BackupTo(BackupFile);
     Writeln('PROFILE SQLite backup ms=',GetTickCount64-Started); Flush(Output);
     DB.ExecSQL('DELETE FROM MappingProbe WHERE ID>1');
+    var Cancelled:=False;
+    try
+      DB.RestoreFrom(BackupFile,procedure(Done,Total:Integer)
+        begin if (Done>0) and (Done<Total) then Abort; end);
+    except on E:EAbort do Cancelled:=True; end;
+    Require(Cancelled and not DB.InTransaction and
+      (DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=1) and
+      SameText(DB.QuerySingleString('PRAGMA journal_mode'),'wal'),
+      'Interrupted restore changed rows, locked the database or lost WAL');
+    Writeln('PASS interrupted large restore preserves the original rows and WAL'); Flush(Output);
     Started:=GetTickCount64;
     Writeln('TRACE restoring the large SQLite fixture'); Flush(Output);
     DB.RestoreFrom(BackupFile);
     Writeln('PROFILE SQLite restore ms=',GetTickCount64-Started); Flush(Output);
+    Require(SameText(DB.QuerySingleString('PRAGMA journal_mode'),'wal'),
+      'Successful restore did not preserve WAL');
     Require((DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=Count) and
       (DB.QuerySingleString('SELECT Label FROM MappingProbe WHERE ID=260')='Обновлённая книга'),
       'Backup/restore changed mapped catalogue records');

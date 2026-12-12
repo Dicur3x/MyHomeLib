@@ -258,7 +258,8 @@ const requiredViews = {
   "paged-export-progress": ["PASS paged export actual progress caption, bar, cancel enabled and source preservation cancel=0", "PASS paged export actual progress caption, bar, cancel enabled and source preservation cancel=1", "PASS paged export actual cancellation without a second prompt action=1", "PASS paged export actual cancellation without a second prompt action=2"],
   "minimal-first-install": ["PASS minimal first install verifies actual archive, excludes optional binaries and installs 7-Zip DocSharp DjVuLibre with preserved private files"],
   "reader-session-context": ["PASS exact archive paths distinguish case variants with native ZIP and 7-Zip", "PASS unique trimmed ZIP paths outrank stale indexes and ambiguous names are rejected", "PASS legacy 7z locators recover exact trimmed-stem bytes", "PASS reader session preserves selected archive member history settings progress notes and source leases while rejecting invalid replies", "PASS HTML local links preserve UTF-8 legacy code page named anchors and literal plus targets", "PASS reader keeps image descriptions in HTML XHTML and MHTML without duplicating available images"],
-  "sqlite-mapping": ["PASS SQLite mapped reads beyond 256 MB preserve concurrent snapshots Unicode rollback backup restore and compaction"],
+  "sqlite-mapping": ["PASS interrupted large restore preserves the original rows and WAL",
+    "PASS SQLite mapped reads beyond 256 MB preserve concurrent snapshots Unicode rollback backup restore and compaction"],
   "reader-open-choice": ["PASS EPUB line break repair preserves contents and leaves valid markup unchanged", "PASS catalogue open-book choice keeps catalogue colours while reading theme stays independent; accept cancel and remembered choice work", "PASS clean catalogue external EPUB command explains the SumatraPDF assignment and alternatives"],
   "diagnostics-view": ["PASS catalogue and Reader show readable Unicode logs and export the unchanged technical ZIP"],
   "reader-host-session": ["PASS catalogue recent menu requests the exact selected row while saving current progress", "PASS reader closes responsively during document loading and page prefetch", "PASS catalogue reader host opens the selected archive member with existing history notes bookmarks progress and source protection", "PASS Reader help diagnostic menu current log copyable folder ZIP owner palette resize and 96/144/192 DPI", "PASS catalogue and standalone reader close during archive extraction and remove incomplete files", "PASS long catalogue reader session opens the book, returns progress and removes its files", "PASS standalone recent books and cross-book notes and bookmarks reopen the exact archive member", "PASS standalone history preserves two members of one archive and the saved position after reopening"],
@@ -375,7 +376,8 @@ const requiredViews = {
   "review-formatting": ["PASS review formatting separates reviewers paragraphs", "PASS review formatting handles missing div separators", "PASS long review lists preserve all reviewer", "PASS native review memo wraps scrolls preserves cached text", "PASS book page without reviews remains empty"],
 };
 for (const mode of ['archive-member-engines','zip-member-deletion']) {
-  requiredViews[mode].push('PASS large solid 7z streams its journal, rejects corruption and recovers interrupted deletion',
+  requiredViews[mode].push('PASS 7-Zip solid planner retries a generic failure before the first write',
+    'PASS large solid 7z streams its journal, rejects corruption and recovers interrupted deletion',
     'PASS grouped 7z recovers a half-written borrowed group with staged solid data',
     'PASS insufficient journal space leaves ZIP and staged solid 7z unchanged');
 }
@@ -437,6 +439,8 @@ function requiredPasses(executable, mode) {
     'PASS personal author native full INPX reimport preserves rating hiding and matches new local IDs',
     'PASS personal author context scores hidden coauthors search favorites widening manager absent authors durable edits and DPI'
   ];
+  if (mode==='catalogue-performance' && process.argv.includes('--catalogue-soak')) return [
+    'PASS sustained native catalogue queries and resource bounds', 'TRACE catalogue orderly cleanup complete'];
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-ui')) return [
     'ACTUAL startup ui_fixture=1',
     'PASS startup diagnostics distinguish the visible window from collection readiness',
@@ -1181,7 +1185,7 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
     // The full archive suite writes and recovers large ZIP64 and solid 7z
     // fixtures. Owner receipts still have their separate 15-second deadline.
     const archiveRegressionTimeout = ['zip-member-deletion','archive-member-engines'].includes(mode);
-    const result = cp.spawnSync(exe, mode ? [mode,...(subcase ? [subcase] : []),...(mode === "audit-new" ? [auditCaseArg ? auditCaseArg.slice(13) : "filters", ...(amberArchiveArg ? [fs.realpathSync(amberArchiveArg.slice(16))] : [])] : []),...(toolProbe ? ["probe"] : []),...((visualCache || visualUI || visualUpdate || visualRecords) ? ["visual"] : []),...(mode === "feedback14" && amberArchiveArg ? [fs.realpathSync(amberArchiveArg.slice("--amber-archive=".length))] : [])] : [], { cwd: folder, env: {...process.env, LOCALAPPDATA: path.join(folder, "LocalAppData")}, encoding: "utf8", timeout: ['duplicate-linked-audit','duplicate-linked-mass'].includes(mode) ? 420000 : mode==='book-preview-adaptive' && process.env.HOMELIB_TEST_PREVIEW_VISUAL!=='1' ? 300000 : mode==='builtin-reader' ? 360000 : mode==='packing-fbd' && (packingJpegXL || packingFlibraryArg) ? 420000 : mode==='duplicate-file-removal' ? 240000 : archiveRegressionTimeout ? 300000 : ['book-deletion','flibrary-real-deletion'].includes(mode) ? 180000 : mode==='script-export-paths' ? 900000 : visualEstimates || ((mode==='book-preview-adaptive' && process.env.HOMELIB_TEST_PREVIEW_VISUAL==='1') || (mode==='compact-search-filters' && process.env.HOMELIB_TEST_SEARCH_VISUAL==='1')) ? 900000 : mode==='save-module-restart' || mode==='unified-send' || mode==='save-planning' || mode==='kindle-save' || mode==='advanced-save' ? 900000 : mode==='catalogue-performance' || mode==='first-book-list-large' || mode==='image-quality-dialog' ? 900000 : mode==='catalogue-formats' ? 3600000 : mode==='conversion-menu' ? 300000 : mode==='library-update-apply' ? 600000 : mode==='update-source-failures' ? 240000 : !!process.env.HLRU_FEEDBACK529_VISUAL && mode === "feedback529" ? 300000 : mode === "post525-update" ? (visualUI ? 900000 : 180000) : mode === "filter-captions" && ["annotation-light", "annotation-dark"].includes(subcase) ? 240000 : mode === "large-inpx" ? 900000 : ["component-monthly-lifecycle", "reader-spread", "view-sessions", "builtin-reader", "reader-resource-idle", "update-repair", "compact-book-views", "book-preview-layout", "book-preview-adaptive", "metadata-book-columns", "reader-notes-proposals", "update-keyboard-accessibility", "main-toolbar-states", "favorite-ui"].includes(mode) ? 180000 : mode === 'native-folder-picker' || mode === 'cancel-interactive' || mode === 'export-cancel-interactive' || mode === 'legacy-import-interactive' || proposalVisualModes.includes(mode) || visualUI || visualUpdate || visualRecords ? 900000 : visualCache ? 180000 : 90000, windowsHide: mode !== 'script-export-paths' && !process.env.HLRU_FEEDBACK529_VISUAL && mode !== 'update-keyboard-accessibility' && !mode.startsWith("first-run") && mode !== 'cancel-interactive' && mode !== 'export-cancel-interactive' && mode !== 'legacy-import-interactive' && !proposalVisualModes.includes(mode) && !visualCache && !visualUI && !visualRecords && !visualEstimates, maxBuffer: 2 * 1024 * 1024 });
+    const result = cp.spawnSync(exe, mode ? [mode,...(subcase ? [subcase] : []),...(mode === "audit-new" ? [auditCaseArg ? auditCaseArg.slice(13) : "filters", ...(amberArchiveArg ? [fs.realpathSync(amberArchiveArg.slice(16))] : [])] : []),...(toolProbe ? ["probe"] : []),...((visualCache || visualUI || visualUpdate || visualRecords) ? ["visual"] : []),...(mode === "feedback14" && amberArchiveArg ? [fs.realpathSync(amberArchiveArg.slice("--amber-archive=".length))] : [])] : [], { cwd: folder, env: {...process.env, LOCALAPPDATA: path.join(folder, "LocalAppData")}, encoding: "utf8", timeout: mode==='catalogue-performance' && subcase==='soak' ? 2100000 : ['duplicate-linked-audit','duplicate-linked-mass'].includes(mode) ? 420000 : mode==='book-preview-adaptive' && process.env.HOMELIB_TEST_PREVIEW_VISUAL!=='1' ? 300000 : mode==='builtin-reader' ? 360000 : mode==='packing-fbd' && (packingJpegXL || packingFlibraryArg) ? 420000 : mode==='duplicate-file-removal' ? 240000 : archiveRegressionTimeout ? 300000 : ['book-deletion','flibrary-real-deletion'].includes(mode) ? 180000 : mode==='script-export-paths' ? 900000 : visualEstimates || ((mode==='book-preview-adaptive' && process.env.HOMELIB_TEST_PREVIEW_VISUAL==='1') || (mode==='compact-search-filters' && process.env.HOMELIB_TEST_SEARCH_VISUAL==='1')) ? 900000 : mode==='save-module-restart' || mode==='unified-send' || mode==='save-planning' || mode==='kindle-save' || mode==='advanced-save' ? 900000 : mode==='catalogue-performance' || mode==='first-book-list-large' || mode==='image-quality-dialog' ? 900000 : mode==='catalogue-formats' ? 3600000 : mode==='conversion-menu' ? 300000 : mode==='library-update-apply' ? 600000 : mode==='update-source-failures' ? 240000 : !!process.env.HLRU_FEEDBACK529_VISUAL && mode === "feedback529" ? 300000 : mode === "post525-update" ? (visualUI ? 900000 : 180000) : mode === "filter-captions" && ["annotation-light", "annotation-dark"].includes(subcase) ? 240000 : mode === "large-inpx" ? 900000 : ["component-monthly-lifecycle", "reader-spread", "view-sessions", "builtin-reader", "reader-resource-idle", "update-repair", "compact-book-views", "book-preview-layout", "book-preview-adaptive", "metadata-book-columns", "reader-notes-proposals", "update-keyboard-accessibility", "main-toolbar-states", "favorite-ui"].includes(mode) ? 180000 : mode === 'native-folder-picker' || mode === 'cancel-interactive' || mode === 'export-cancel-interactive' || mode === 'legacy-import-interactive' || proposalVisualModes.includes(mode) || visualUI || visualUpdate || visualRecords ? 900000 : visualCache ? 180000 : 90000, windowsHide: mode !== 'script-export-paths' && !process.env.HLRU_FEEDBACK529_VISUAL && mode !== 'update-keyboard-accessibility' && !mode.startsWith("first-run") && mode !== 'cancel-interactive' && mode !== 'export-cancel-interactive' && mode !== 'legacy-import-interactive' && !proposalVisualModes.includes(mode) && !visualCache && !visualUI && !visualRecords && !visualEstimates, maxBuffer: 2 * 1024 * 1024 });
     const output = (result.stdout || "") + (result.stderr || "");
     if (mode === "favorite-ui") {
       const screenshot = path.join(folder, "all-favorite-authors.png");
@@ -1360,6 +1364,7 @@ function runView(mode) {
     for (const application of ['HomeLibreReader.exe','HOMELIBREREADER.EXE','HomeLibReader.exe','HOMELIBREADER.EXE','homelibru.exe','legacy-request']) run(tests[2],mode,application);
     return;
   }
+  if (mode==='catalogue-performance' && process.argv.includes('--catalogue-soak')) return run(tests[2],mode,'soak');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-ui-legacy')) return run(tests[2],mode,'ui-legacy');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-ui')) return run(tests[2],mode,'ui');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-startup-late')) return run(tests[2],mode,'startup-late');
@@ -1486,6 +1491,19 @@ try {
   if (['review-preview-http','review-http','review-deadline'].includes(viewsMode)) { await runOnline(tests[2], viewsMode); return; }
   if (viewsMode !== null) {
     if (viewsMode === 'stability') {
+      // The data tests can still run when Windows has no free global atoms,
+      // but blank tabs and dead buttons make a GUI pass inconclusive.
+      const checkWindows = () => {
+        const probe = cp.spawnSync(process.env.HLRU_PYTHON || 'python',
+          ['-B', '-X', 'utf8', path.join(__dirname, 'check_windows_ui_resources.py')],
+          {windowsHide:true, encoding:'utf8', timeout:15000});
+        if (probe.error || probe.status !== 0) {
+          console.error('FAIL Windows UI:', probe.error || probe.stderr.trim());
+          return false;
+        }
+        return true;
+      };
+      const sessionReady = checkWindows();
       const failures = [];
       for (const mode of stabilityModes) {
         const started = Date.now();
@@ -1497,7 +1515,9 @@ try {
           failures.push(mode);
         }
       }
+      const sessionStillReady = checkWindows();
       if (failures.length) throw Error(`Failed ${failures.length}/${stabilityModes.length}: ${failures.join(', ')}`);
+      if (!sessionReady || !sessionStillReady) throw Error('Repeat the UI checks in a fresh Windows session');
       console.log(`PASS stability ${stabilityModes.length}/${stabilityModes.length} (${architecture===0x8664?'Win64':'Win32'})`);
       return;
     }

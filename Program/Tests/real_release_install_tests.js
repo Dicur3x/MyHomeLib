@@ -3,8 +3,12 @@
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const cp = require('node:child_process'), crypto = require('node:crypto');
 const assert = require('node:assert/strict');
+const args = process.argv.slice(2).filter(arg => arg !== '--keep');
+const option = name => args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
+const client = option('--legacy-client'), feed = option('--release-feed');
+assert.equal(Boolean(client), Boolean(feed), 'Supply both --legacy-client= and --release-feed=');
 const [testerArg, previousArg, candidateArg, python = 'python', expectedRelease = '2.7.0_pre5.18', readerArg] =
-  process.argv.slice(2).filter(arg => arg !== '--keep');
+  args.filter(arg => !arg.startsWith('--legacy-client=') && !arg.startsWith('--release-feed='));
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'HomeLibRu-update-test-real-release-'));
 require('../../tools/test_temp_root')(root, 'HomeLibRu-update-test-real-release-');
 const installation = path.join(root, 'installation'), job = path.join(root, 'job');
@@ -82,11 +86,41 @@ for (const [name, contents] of Object.entries(profiles)) {
   fs.mkdirSync(path.dirname(filename), {recursive: true});
   fs.writeFileSync(filename, contents);
 }
-const installedName = name => name === 'tools/updates/catalogue/HomeLibre.exe' ? 'HomeLibre.exe' : name;
+// The helper consumes the backup SQLite payload in the job directory.
+// Both manifest entries must match the single installed runtime.
+const installedName = name => name === 'tools/updates/catalogue/HomeLibre.exe' ? 'HomeLibre.exe'
+  : name === 'tools/updates/catalogue-sqlite.dll' ? 'sqlite3.dll' : name;
 const installedPayload = new Set([...payload].map(installedName));
 const protectedFiles = files(installation).filter(name => !installedPayload.has(name) && !manifestNames.includes(name));
 const before = protectedFiles.map(name => sha(read(path.join(installation, name))));
-execute(tester, ['--prepare', archive, sha(read(archive)), manifest.release, job]);
+if (client) {
+  // Use the previous client's feed parser, download thread and validation.
+  // Installation itself belongs to the helper shipped with the new release.
+  const previous = JSON.parse(read(path.join(installation, rootFile(installation, manifestNames))));
+  assert.equal(previous.platform, manifest.platform);
+  const releases = JSON.parse(read(feed));
+  const asset = releases.find(r => r.tag_name === previous.release)?.assets
+    .find(a => a.name === path.basename(previousArg));
+  assert.equal(asset?.digest, 'sha256:' + sha(read(previousArg)), 'Unexpected previous archive');
+  // The Delphi test client links sqlite3 at startup. Run it beside the
+  // matching previous release's DLL, never a conflicting DLL from PATH.
+  const legacy = path.join(root, 'legacy');
+  fs.mkdirSync(legacy);
+  const oldTester = path.join(legacy, 'ProgramUpdateInstallerTest.exe');
+  fs.copyFileSync(client, oldTester);
+  fs.copyFileSync(path.join(installation, 'sqlite3.dll'), path.join(legacy, 'sqlite3.dll'));
+  const [tag, url, hash, size] = JSON.parse(execute(oldTester, ['--parse', feed]).split(/\r?\n/)[0]);
+  assert.equal(tag, manifest.release);
+  assert.equal(new URL(url).pathname.split('/').pop(), path.basename(candidateArg));
+  assert.equal(hash.toLowerCase(), sha(read(archive)));
+  assert.equal(Number(size), fs.statSync(archive).size);
+  execute(oldTester, ['--download', url, String(size), hash, tag, job]);
+  execute(oldTester, ['--prepared-helper', job, tag, hash]);
+  assert.equal(sha(read(path.join(job, 'release.zip'))), hash.toLowerCase());
+  console.log(`PASS ${manifest.platform}: ${previous.release} -> ${tag} via ${new URL(url).host}, download and helper verification`);
+} else {
+  execute(tester, ['--prepare', archive, sha(read(archive)), manifest.release, job]);
+}
 execute(tester, ['--install', job, installation]);
 assert.deepEqual(protectedFiles.map(name => sha(read(path.join(installation, name)))), before);
 for (const entry of manifest.files) {

@@ -41,11 +41,17 @@ begin
   ForceDirectories(Journal);
   TFile.Copy(Seed,ArchivePath,True); BeforeHash:=THashSHA2.GetHashStringFromFile(ArchivePath);
   ProgressSeen:=False;
+{$IFDEF MHL_COMPRESSION_TEST}
+  FailNextSolidPlanForTest:=True;
+{$ENDIF}
   Deletion:=TZipMemberDeletion.Prepare(ArchivePath,['selected/one.fb2'],
     procedure(const Stage:string; Done,Total:Int64)
     begin ProgressSeen:=ProgressSeen or ((Stage=ArchiveDeletionRepackStage) and (Total>0)); end,
     nil,'',True,Journal);
   try
+{$IFDEF MHL_COMPRESSION_TEST}
+    Require(not FailNextSolidPlanForTest,'Large solid test never exercised the staged 7-Zip retry');
+{$ENDIF}
     Require(ProgressSeen and (Deletion.JournalBytes>16*1024*1024) and (Deletion.JobDirectory='') and
       not DiscardUnpublishedDeletionStages(Journal),'Large staged journal is not protected while awaiting confirmation');
   finally Deletion.Free; end;
@@ -151,9 +157,16 @@ begin
   var Journal:=Root+'solid-journal';
   TFile.Copy(ArchivePath,ResultPath,True);
   var Interrupted:=False;
+{$IFDEF MHL_COMPRESSION_TEST}
+  FailNextSolidPlanForTest:=True;
+{$ENDIF}
   var Deletion:=TZipMemberDeletion.Prepare(ResultPath,['selected/one.fb2'],nil,nil,'',True);
   var Job:string;
   try
+{$IFDEF MHL_COMPRESSION_TEST}
+    Require(not FailNextSolidPlanForTest,'Solid test never exercised the inline 7-Zip retry');
+    Writeln('PASS 7-Zip solid planner retries a generic failure before the first write');
+{$ENDIF}
     Require(THashSHA2.GetHashStringFromFile(ArchivePath)=BeforeHash,'Solid planning touched the seed');
     try
       Deletion.Execute(Journal,nil,procedure(const Stage:string; Chunk:Integer)

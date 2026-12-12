@@ -6,6 +6,10 @@ uses System.SysUtils, System.Classes;
 
 const MaxSevenZipInlineReplacementBytes = 16 * 1024 * 1024;
 
+{$IFDEF MHL_COMPRESSION_TEST}
+threadvar FailNextSolidPlanForTest: Boolean;
+{$ENDIF}
+
 type
   ESevenZipDeletionUnsupported = class(ENotSupportedException);
 
@@ -43,6 +47,15 @@ uses Winapi.Windows, System.IOUtils, System.Variants, System.Math, System.Hash,
 const MaxRangeBytes = 4 * 1024 * 1024; // Same bound as the recovery journal's data block.
 
 type
+  ESolidPlannerFailure = class(EReadError);
+  ISzProperties = interface(IUnknown)
+    ['{23170F69-40C1-278A-0000-000600030000}']
+    function SetProperties(Names,Values:Pointer; Count:Cardinal):HRESULT; stdcall;
+  end;
+  ISzExtractMessage = interface(IUnknown)
+    ['{23170F69-40C1-278A-0000-000600220000}']
+    function ReportExtractResult(IndexType,Index:Cardinal; Value:Integer):HRESULT; stdcall;
+  end;
   ISzSeqIn = interface(IUnknown)
     ['{23170F69-40C1-278A-0000-000300010000}']
     function Read(Data:Pointer; Size:Cardinal; Processed:PCardinal):HRESULT; stdcall;
@@ -130,7 +143,7 @@ type
     function Seek(Offset:Int64; Origin:Cardinal; NewPosition:PUInt64):HRESULT; stdcall;
     function SetSize(NewSize:UInt64):HRESULT; stdcall;
   end;
-  TSzKeepCallback = class(TInterfacedObject,ISzProgress,ISzUpdate,ISzUpdateFile)
+  TSzKeepCallback = class(TInterfacedObject,ISzProgress,ISzUpdate,ISzUpdateFile,ISzExtractMessage)
   private
     FTotal:Int64;
     FLastReport:UInt64;
@@ -138,8 +151,10 @@ type
     Keep:TArray<Cardinal>;
     Cancel:TFunc<Boolean>;
     Progress:TProc<Int64,Int64>;
-    RepackRequested:Boolean;
+    RepackRequested, StartedRepack:Boolean;
+    MemberError:string;
     Output:TSzPlannedOutput;
+    function ReportExtractResult(IndexType,Index:Cardinal; Value:Integer):HRESULT; stdcall;
     function SetTotal(Total:UInt64):HRESULT; stdcall;
     function SetCompleted(Value:PUInt64):HRESULT; stdcall;
     function GetUpdateItemInfo(Index:Cardinal; NewData,NewProps:PInteger; OldIndex:PCardinal):HRESULT; stdcall;
@@ -377,7 +392,18 @@ begin Value:=Unassigned; Result:=E_NOTIMPL; end;
 function TSzKeepCallback.GetStream(Index:Cardinal; out Stream:ISzSeqIn):HRESULT;
 begin Stream:=nil; Result:=E_NOTIMPL; end;
 function TSzKeepCallback.SetOperationResult(Value:Integer):HRESULT;
-begin if Value=0 then Result:=S_OK else Result:=E_FAIL; end;
+begin
+  if Value=0 then Exit(S_OK);
+  MemberError:='7-Zip не смог записать элемент архива. Код '+IntToStr(Value)+'.';
+  Result:=E_FAIL;
+end;
+function TSzKeepCallback.ReportExtractResult(IndexType,Index:Cardinal; Value:Integer):HRESULT;
+begin
+  if Value=0 then Exit(S_OK);
+  MemberError:=Format('7-Zip не смог прочитать данные архива (тип %d, номер %d, код %d).',
+    [IndexType,Index,Value]);
+  Result:=E_FAIL;
+end;
 function TSzKeepCallback.GetStream2(Index:Cardinal; out Stream:ISzSeqIn; Operation:Cardinal):HRESULT;
 begin Stream:=nil; Result:=E_NOTIMPL; end;
 function TSzKeepCallback.ReportOperation(IndexType,Index,Operation:Cardinal):HRESULT;
@@ -389,6 +415,7 @@ begin
     Exit(E_NOTIMPL);
   end;
   if (IndexType=2) and (Operation in [3,4]) then Output.Repacking:=Operation=4;
+  if Output.Repacking then StartedRepack:=True;
   if Operation=7 then Output.Repacking:=False;
   Result:=SetTotal(0);
 end;
@@ -444,9 +471,23 @@ begin
   end;
 end;
 
-function PlanSevenZipDeletion(Source:TStream; const Remove:TArray<string>;
+procedure ConfigureSolidRetry(const Archive:ISzArchive);
+var Options:ISzProperties; Names:array[0..1] of PWideChar; Values:array[0..1] of OleVariant;
+begin
+  // Use 7-Zip's inline property syntax with VT_EMPTY. Delphi can coerce
+  // small unsigned literals to VT_I4, which the SDK rejects. Keep the
+  // retry within a Win32 address space by using one encoder thread and
+  // a small compression dictionary.
+  if not Supports(Archive,ISzProperties,Options) then
+    raise EReadError.Create('7-Zip не поддерживает повторную упаковку в экономном режиме.');
+  Names[0]:='mt1'; Names[1]:='x1';
+  Values[0]:=Unassigned; Values[1]:=Unassigned;
+  Check(Options.SetProperties(@Names[0],@Values[0],Length(Names)),'выбор режима пересжатия');
+end;
+
+function BuildSevenZipPlan(Source:TStream; const Remove:TArray<string>;
   const Cancel:TFunc<Boolean>; AllowRepack:Boolean; ReplacementStream:TStream;
-  const Progress:TProc<Int64,Int64>):TSevenZipDeletionLayout;
+  const Progress:TProc<Int64,Int64>; LowMemory:Boolean):TSevenZipDeletionLayout;
 var Module:HMODULE; Input:ISzIn; Archive:ISzArchive; Writer:ISzWriter;
   InputObject:TSzBorrowedInput; OutputObject:TSzPlannedOutput;
   Output:ISzOut; CallbackObject:TSzKeepCallback; Callback:ISzUpdate;
@@ -481,6 +522,7 @@ begin
     end;
     for var I:=0 to High(Names) do if not Deleted[I] then begin Keep.Add(I); Remaining.Add(Names[I]); end;
     if not Supports(Archive,ISzWriter,Writer) then raise ENotSupportedException.Create('Модуль 7-Zip не поддерживает изменение архива.');
+    if LowMemory then ConfigureSolidRetry(Archive);
     CallbackObject:=TSzKeepCallback.Create; Callback:=CallbackObject;
     CallbackObject.Keep:=Keep.ToArray; CallbackObject.Cancel:=Cancel;
     CallbackObject.Progress:=Progress;
@@ -494,6 +536,13 @@ begin
     if OutputObject.UnsupportedLayout then raise ESevenZipDeletionUnsupported.Create(OutputObject.Error);
     if OutputObject.Error<>'' then raise EWriteError.Create(OutputObject.Error);
     if InputObject.Error<>'' then raise EReadError.Create(InputObject.Error);
+    if CallbackObject.MemberError<>'' then raise EReadError.Create(CallbackObject.MemberError);
+{$IFDEF MHL_COMPRESSION_TEST}
+    if FailNextSolidPlanForTest and CallbackObject.StartedRepack and (Code=S_OK) then
+    begin FailNextSolidPlanForTest:=False; Code:=E_FAIL; end;
+{$ENDIF}
+    if (Code=E_FAIL) and CallbackObject.StartedRepack and AllowRepack then
+      raise ESolidPlannerFailure.Create('7-Zip не смог пересжать общий блок (0x80004005).');
     Check(Code,'подготовка удаления из 7z');
     OutputObject.FinishRange;
     if (OutputObject.FReplacementChunks>0) and (OutputObject.Size>=Source.Size) then
@@ -524,6 +573,25 @@ begin
     if Assigned(Archive) then Archive.Close;
     Archive:=nil; Input:=nil;
     if Module<>0 then FreeLibrary(Module);
+  end;
+end;
+
+function PlanSevenZipDeletion(Source:TStream; const Remove:TArray<string>;
+  const Cancel:TFunc<Boolean>; AllowRepack:Boolean; ReplacementStream:TStream;
+  const Progress:TProc<Int64,Int64>):TSevenZipDeletionLayout;
+begin
+  try
+    Result:=BuildSevenZipPlan(Source,Remove,Cancel,AllowRepack,ReplacementStream,Progress,False);
+  except
+    on E:ESolidPlannerFailure do
+    begin
+      // Planning has no write access to the original archive. Discard only
+      // this attempt's staging bytes, then reopen the SDK on the same handle.
+      if Assigned(Cancel) and Cancel() then Abort;
+      if Assigned(ReplacementStream) then
+      begin ReplacementStream.Size:=0; ReplacementStream.Position:=0; end;
+      Result:=BuildSevenZipPlan(Source,Remove,Cancel,AllowRepack,ReplacementStream,Progress,True);
+    end;
   end;
 end;
 

@@ -11,6 +11,10 @@ var
   Factory: TFunc<IBookIterator>;
   Node: PVirtualNode;
   ProfileOnly, StartupOnly, InterfaceOnly, SampleOnly, RecordTransfer: Boolean;
+  Soak: Boolean;
+  RoundIndex, BaseGDI, BaseUser: Integer;
+  SoakStart: UInt64;
+  BaseBytes: Int64;
   function ProcessCPUMilliseconds: UInt64;
   var Created, Exited, Kernel, User: TFileTime;
   begin
@@ -117,7 +121,9 @@ var
   end;
 begin
   RecordTransfer:=ParamStr(2)='record-transfer';
+  Soak:=ParamStr(2)='soak';
   Trials:=3;
+  if Soak then Trials:=1;
   if RecordTransfer then
   begin
     {$IFNDEF MHL_SQL_PROFILE}
@@ -276,6 +282,10 @@ begin
           4: Result := Collection.GetBookIterator(bmByPublisherSeries,False,@Filter);
         else raise Exception.Create('Unknown actual catalogue query'); end;
       end;
+    RoundIndex:=0; SoakStart:=GetTickCount64;
+    BaseBytes:=0; BaseGDI:=0; BaseUser:=0;
+    repeat
+    Inc(RoundIndex);
     for Kind := 0 to 4 do
     begin
       Filter := Default(TFilterValue); Expected := -1;
@@ -342,6 +352,30 @@ begin
         if ProfileOnly then Break;
       end;
       if ProfileOnly or RecordTransfer then Break;
+    end;
+    if not Soak then Break;
+    // Sample at the same small publisher-series list, after releasing the
+    // million-row tree and draining posted work. Allow a cold and a warm pass.
+    Application.ProcessMessages;
+    var PrivateNow:=DuplicatePrivateBytes;
+    var GDINow:=Integer(GetGuiResources(GetCurrentProcess, GR_GDIOBJECTS));
+    var UserNow:=Integer(ReaderApplicationUSERCount);
+    Writeln('SOAK round=',RoundIndex,' elapsed_ms=',GetTickCount64-SoakStart,
+      ' private_bytes=',PrivateNow,' gdi=',GDINow,' user=',UserNow);
+    Flush(Output);
+    Require((PrivateNow>0) and (GDINow>0) and (UserNow>0),'Resource counters unavailable');
+    if RoundIndex=2 then
+    begin BaseBytes:=PrivateNow; BaseGDI:=GDINow; BaseUser:=UserNow; end;
+    if RoundIndex>2 then
+    begin
+      Require(PrivateNow-BaseBytes<128*Int64(1024)*1024,'Private memory grew by 128 MiB after warm-up');
+      Require((GDINow-BaseGDI<32) and (UserNow-BaseUser<32),'GUI resource growth in the catalogue loop');
+    end;
+    until (RoundIndex>=4) and (GetTickCount64-SoakStart>=900000);
+    if Soak then
+    begin
+      Require(DB.QuerySingleString('PRAGMA quick_check')='ok','Invalid catalogue after sustained reads');
+      Writeln('PASS sustained native catalogue queries and resource bounds');
     end;
   finally
     {$IFDEF MHL_SQL_PROFILE}TfrmMain.CopyBookRecordsForProfile:=False;{$ENDIF}
