@@ -6727,7 +6727,7 @@ begin
   Writeln('PASS adding a book before first group visit preserves its language filter');
 end;
 
-procedure TestCoverGridAndGroupMarks;
+procedure TestCoverGridAndGroupMarks(const Catalog: IBookCollection);
 var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
   SizePicker, SortPicker: TComboBox; Direction, GroupButton: TButton;
   ModeButton: TRadioButton; OriginalPPI: Integer;
@@ -6898,6 +6898,89 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
     TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
   end;
 
+  procedure CheckRecentFB2Imports;
+  const
+    Titles: array[0..2] of string = ('RecentGrid A', 'RecentGrid B', 'RecentGrid C');
+    Source = '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">' +
+      '<description><title-info><genre>prose_contemporary</genre><author><last-name>Петров</last-name></author>' +
+      '<book-title>%s</book-title><date value="2001-01-01">2001</date><lang>ru</lang>' +
+      '<sequence name="RecentGrid" number="%d"/></title-info></description>' +
+      '<body><section><p>Тестовая книга %d</p>%s</section></body>%s</FictionBook>';
+  var
+    Paths: array[0..2] of string;
+    Criteria: TBookSearchCriteria;
+    Started: TDateTime;
+    Item: PVirtualNode;
+
+    procedure Import(const Files: TArray<string>);
+    var Worker: TImportLocalBookThread;
+    begin
+      Worker := TImportLocalBookThread.Create(Catalog.CollectionID, Files, True);
+      try
+        Worker.Start;
+        Worker.WaitFor;
+        Require(Worker.Success and Worker.CommittedChanges, 'Test FB2 import did not commit');
+      finally
+        Worker.Free;
+      end;
+    end;
+
+    procedure CheckBook(N: PVirtualNode; Expected: Integer);
+    var Book: PBookRecord;
+    begin
+      Require(Assigned(N), 'Missing recent import '+Titles[Expected]);
+      Book := Tree.GetNodeData(N);
+      Require((Book^.NodeType=ntBookInfo) and (Book^.Title=Titles[Expected]) and
+        SameFileName(Book^.GetBookFileName, Paths[Expected]),
+        'Expected '+Titles[Expected]+' in import order, got '+Book^.Title);
+      Require((Book^.Date>=Started-1/86400) and (Book^.Date<=Now+1/86400),
+        'The catalogue used a file or publication date instead of the time added');
+    end;
+
+  begin
+    RequireIsolatedRegression;
+    for var I := 0 to 2 do
+    begin
+      Paths[I] := TPath.Combine(Settings.AppPath, Titles[I]+'.fb2');
+      var XML := Format(Source, [Titles[I], I+1, I, '', '']);
+      if I=1 then XML := Format(Source, [Titles[I], I+1, I, '<image l:href="#bad.png"/>',
+        '<binary id="bad.png" content-type="image/png">AB'+#0#0+'CD</binary>']);
+      if I=2 then XML := XML+#0#0#0;
+      TFile.WriteAllText(Paths[I], XML, TEncoding.UTF8);
+      // File modification times deliberately run opposite to the import order.
+      TFile.SetLastWriteTime(Paths[I], EncodeDate(2010-I,1,1));
+    end;
+    Started := Now;
+    Import([Paths[0]]);
+    Import([Paths[1],Paths[2]]);
+    Criteria := Default(TBookSearchCriteria);
+    Criteria.DateIdx := -1;
+    Criteria.Title := 'RecentGrid';
+    Settings.TreeModes[PAGE_SEARCH] := tmFlat;
+    Tree := frmMain.tvBooksSR;
+    frmMain.FillBooksTree(Tree,nil,Catalog.Search(Criteria,False),True,True,nil);
+    ModeButton.Checked := True;
+    WaitGrid;
+    ChooseOrder(COL_TITLE);
+    CheckBook(ClickFirst,0);
+    ChooseOrder(COL_DATE);
+    CheckBook(ClickFirst,2);
+    Grid.Perform(WM_KEYDOWN,VK_RIGHT,0);
+    CheckBook(Tree.FocusedNode,1);
+    TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
+    Item := Tree.GetFirstVisible;
+    for var I := 2 downto 0 do
+    begin
+      CheckBook(Item,I);
+      Require(Tree.Text[Item,Tree.Header.SortColumn]=BookAddedText(PBookRecord(Tree.GetNodeData(Item))^.Date),
+        'The table is missing the time of a recovered FB2 import');
+      Item := Tree.GetNextVisible(Item);
+    end;
+    Require(Item=nil,'Unexpected duplicate after importing two recovered FB2 files');
+    Writeln('PASS recovered FB2 pair leads covers and table by catalogue time after SQLite readback');
+  end;
+
   procedure CheckCoverResampling;
   var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
 
@@ -7015,6 +7098,7 @@ begin
   CheckLatestInLongList(True);
   CheckLatestInLongList(False);
   Writeln('PASS newest-first opens at the latest import in 50000 grouped and flat search results');
+  CheckRecentFB2Imports;
 end;
 
 procedure TestScanCoverChoices;
@@ -8315,7 +8399,7 @@ begin
       else if ParamStr(1) = 'fb2-encoding' then TestFB2Encoding
       else if ParamStr(1) = 'local-book-import' then TestLocalBookImport
       else if ParamStr(1) = 'unified-book-import' then TestUnifiedBookImport(One)
-      else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks
+      else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks(One)
       else if ParamStr(1) = 'fbd-copies' then TestFbdCopies
       else if ParamStr(1) = 'scan-cover-choices' then TestScanCoverChoices
       else if ParamStr(1) = 'explorer-file-drop' then TestExplorerFileDrop(One, Two)
