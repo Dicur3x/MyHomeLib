@@ -631,6 +631,9 @@ function run(executable, mode, subcase = "") {
   const mixed = process.argv.includes('--soak-mixed');
   if (soak && (!/^[1-9]\d{0,3}$/.test(soakMinutes) || Number(soakMinutes) > 1440))
     throw Error('Expected --soak-minutes=1..1440');
+  const listLimit = process.argv.find(arg => arg.startsWith('--soak-max-list-ms='))?.slice('--soak-max-list-ms='.length);
+  if (soak && listLimit !== undefined && (!/^[1-9]\d*$/.test(listLimit) || !Number.isSafeInteger(Number(listLimit))))
+    throw Error('Expected a positive integer for --soak-max-list-ms');
   const scenarioArgs = soak ? ['soak', soakMinutes, ...(mixed ? ['mixed'] : [])] : (subcase ? [subcase] : []);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "HomeLibRu-native-"));
   const absolute = path.resolve(folder);
@@ -1204,15 +1207,7 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
     process.stdout.write(`${path.basename(exe)}${mode ? ` (${mode})` : ""}:\n${output}`);
     if (result.error) throw result.error;
     if (result.status !== 0 || !/^PASS\b/m.test(output) || /^FAIL\b/m.test(output)) throw new Error(`Native test failed: ${path.basename(exe)} ${mode || "default"}, exit ${result.status}`);
-    if (soak) {
-      const samples = [...output.matchAll(/^SOAK round=(\d+) elapsed_ms=(\d+)/gm)];
-      const writes = [...output.matchAll(/^MIXED verified round=(\d+)/gm)];
-      if (!output.includes(`SOAK start minutes=${soakMinutes} mixed=${Number(mixed)}`) ||
-          samples.length < 4 || Number(samples[samples.length - 1][2]) < Number(soakMinutes) * 60000 ||
-          writes.length !== (mixed ? samples.length : 0) ||
-          writes.some((write, index) => write[1] !== samples[index][1]))
-        throw Error('Incomplete catalogue soak. Check the duration, write checks and native test build.');
-    }
+    if (soak) require('./catalogue_soak')(output, Number(soakMinutes), mixed, Number(listLimit));
     if (mode === 'packing-fbd' && process.env.HOMELIB_PACKED_RESULT_COMPONENTS) {
       const argument = fs.readFileSync(path.join(folder, 'packing-inpx-result.argument'), 'utf8').trim();
       const child = cp.spawnSync(exe, ['packing-inpx-result-child', argument],
