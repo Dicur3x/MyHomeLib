@@ -125,6 +125,7 @@ begin
   FS := TStringList.Create;
   try
     FS.LoadFromFile(GenresFileName, TEncoding.UTF8);
+    Genre.Clear;
 
     for i := 0 to FS.Count - 1 do
     begin

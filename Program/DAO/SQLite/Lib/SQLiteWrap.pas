@@ -211,6 +211,7 @@ type
     function FieldAsSharedString(I: Integer; var Cache: TSQLiteTextCache): string;
     function FieldAsInt(I: Integer): Int64; inline;
     function FieldAsBoolean(I: Integer): Boolean;
+    class function ParseDateTime(const StringVal: string): TDateTime; static;
     function FieldAsDateTime(I: Integer): TDateTime;
     function FieldAsDouble(I: Integer): Double; inline;
     function FieldAsBlob(I: Integer): TStream;
@@ -1041,9 +1042,10 @@ function TSQLiteQuery.FieldAsSharedString(I: Integer; var Cache: TSQLiteTextCach
 var Buffer: PAnsiChar; Count: Integer;
 begin
   Buffer := SQLite3_ColumnText(FStmt, I);
+  // NULL and empty values need no length lookup. Keep the last nonempty
+  // value for sparse columns. UTF8ToString also stops at the first NUL.
+  if (Buffer = nil) or (Buffer^ = #0) then Exit('');
   Count := SQLite3_ColumnBytes(FStmt, I);
-  if Count = 0 then
-  begin Cache.Bytes := ''; Cache.Value := ''; Exit(''); end;
   // A previous-value cache is useful for folders, language, publisher and
   // series repeated over adjacent books. Keep exceptional large values uncached.
   if Count > 65536 then Exit(GetFields(I));
@@ -1070,12 +1072,15 @@ begin
 end;
 
 function TSQLiteQuery.FieldAsDateTime(I: Integer): TDateTime;
+begin
+  Result := ParseDateTime(FieldAsString(I));
+end;
+
+class function TSQLiteQuery.ParseDateTime(const StringVal: string): TDateTime;
 var
-  StringVal: string;
   Position, Year, Month, Day: Integer;
   Digits: Boolean;
 begin
-  StringVal := FieldAsString(I);
   // INPX normally stores an ISO date without time. Decode its fixed digits
   // directly instead of invoking the general locale/time parser for each row.
   // Keep that parser for all other forms and for its original error handling.

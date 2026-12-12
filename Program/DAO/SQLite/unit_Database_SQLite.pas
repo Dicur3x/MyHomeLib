@@ -35,6 +35,7 @@ type
       Data: TAuthorData;
       NullNames: Byte;
     end;
+    PStreamAuthor = ^TStreamAuthor;
     TBookIteratorImpl = class(TInterfacedObject, IBookIterator)
     public
       constructor Create(
@@ -77,10 +78,14 @@ type
       FLastDateValue: TDateTime;
       FStreamAuthors: TDictionary<Integer, TStreamAuthor>;
       FAllStreamAuthors: Boolean;
+      FIndexedAuthors: TArray<TStreamAuthor>;
+      FAuthorBookID, FGenreBookID, FPublisherBookID: Int64;
+      FRootGenres: TDictionary<string, TGenreData>;
       FStreamAuthorNullNames: TArray<Byte>;
       FRepeatedBookFields: array[0..26] of TSQLiteTextCache;
       FRepeatedGenre, FRepeatedPublisherSeries: TSQLiteTextCache;
 
+      class function LinkBookID(Query: TSQLiteQuery): Int64; static; inline;
       function TryLoadAllAuthors: Boolean;
       procedure PrepareData(const Mode: TBookIteratorMode; const FilterValue: PFilterValue; const SearchCriteria: TBookSearchCriteria);
       procedure PrepareSearchData(const SearchCriteria: TBookSearchCriteria);
@@ -777,6 +782,14 @@ begin
 end;
 
 
+// Each ordered link cursor has one lookahead key. A missing or distant
+// publisher-series link must not cost two SQLite calls for every book.
+class function TBookCollection_SQLite.TBookIteratorImpl.LinkBookID(Query: TSQLiteQuery): Int64;
+begin
+  if Query.Eof then Exit(High(Int64));
+  Result := Query.FieldAsInt(0);
+end;
+
 constructor TBookCollection_SQLite.TBookIteratorImpl.Create(
   Collection: TBookCollection_SQLite;
   SystemData: ISystemData;
@@ -832,6 +845,11 @@ begin
       IfThen(FMatchedViewID <> '', 'WHERE sl.BookID IN (SELECT BookID FROM temp.MHLGenreMatches WHERE ViewID=' + QuotedStr(FMatchedViewID) + ') ', '') +
       'ORDER BY sl.BookID,sl.OrdNum,s.SeriesID');
     FPublisherSeries.Open;
+    FAuthorBookID := LinkBookID(FAuthors);
+    FGenreBookID := LinkBookID(FGenres);
+    FPublisherBookID := LinkBookID(FPublisherSeries);
+    if FDirectSearch or (Mode = bmAll) then
+      FRootGenres := TDictionary<string, TGenreData>.Create;
   end;
 end;
 
@@ -850,11 +868,20 @@ begin
   Query := FCollection.FDatabase.NewQuery(
     'SELECT COUNT(*),SUM(COALESCE(length(CAST(LastName AS BLOB)),0)+' +
     'COALESCE(length(CAST(FirstName AS BLOB)),0)+' +
-    'COALESCE(length(CAST(MiddleName AS BLOB)),0)) FROM Authors');
+    'COALESCE(length(CAST(MiddleName AS BLOB)),0)),MIN(AuthorID),MAX(AuthorID) FROM Authors');
   try
     Query.Open;
     if (Query.FieldAsInt(0) > MaxAuthors) or
       (Query.FieldAsInt(1) > MaxNameBytes) then Exit;
+    // Dense positive IDs are common in INPX. Use the already bounded
+    // names directly without rehashing or copying a record for each link.
+    // Zero is reserved for an empty slot. Sparse IDs retain the dictionary.
+    var MaxID := Query.FieldAsInt(3);
+    if (Query.FieldAsInt(2) > 0) and (MaxID <= MaxAuthors) and
+      (MaxID <= 2 * Query.FieldAsInt(0)) then
+      SetLength(FIndexedAuthors, MaxID + 1)
+    else
+      FStreamAuthors.Capacity := Query.FieldAsInt(0);
   finally Query.Free; end;
   Query := FCollection.FDatabase.NewQuery(
     'SELECT AuthorID,LastName,FirstName,MiddleName FROM Authors');
@@ -863,11 +890,13 @@ begin
     while not Query.Eof do
     begin
       AuthorKey := Query.FieldAsInt(0);
-      if (AuthorKey < Low(Integer)) or (AuthorKey > High(Integer)) then
+      if (AuthorKey < Low(Integer)) or (AuthorKey > High(Integer)) or
+        ((FIndexedAuthors <> nil) and ((AuthorKey <= 0) or (AuthorKey >= Length(FIndexedAuthors)))) then
       begin
         // An unrelated out-of-range ID must not break a previously readable
         // list merely because this optimization also examined unused authors.
         FStreamAuthors.Clear;
+        FIndexedAuthors := nil;
         Exit;
       end;
       Author := Default(TStreamAuthor);
@@ -877,7 +906,8 @@ begin
       Author.Data.MiddleName := Query.FieldAsString(3);
       Author.NullNames := Ord(Query.FieldIsNull(1)) or
         (Ord(Query.FieldIsNull(2)) shl 1) or (Ord(Query.FieldIsNull(3)) shl 2);
-      FStreamAuthors.Add(Author.Data.AuthorID, Author);
+      if FIndexedAuthors <> nil then FIndexedAuthors[Author.Data.AuthorID] := Author
+      else FStreamAuthors.Add(Author.Data.AuthorID, Author);
       Query.Next;
     end;
     Result := True;
@@ -895,6 +925,7 @@ begin
   FreeAndNil(FGenres);
   FreeAndNil(FPublisherSeries);
   FreeAndNil(FCount);
+  FreeAndNil(FRootGenres);
   FreeAndNil(FStreamAuthors);
   if FMatchedViewID <> '' then FCollection.FDatabase.ExecSQL(
     'DELETE FROM temp.MHLGenreMatches WHERE ViewID=' + QuotedStr(FMatchedViewID));
@@ -936,11 +967,11 @@ end;
 function TBookCollection_SQLite.TBookIteratorImpl.Next(out BookRecord: TBookRecord): Boolean;
 var
   BookID: Integer;
-  Genre: TGenreData;
   GenreCount: Integer;
   DateText: string;
   Author: TStreamAuthor;
   AuthorID, AuthorCount, AuthorPosition: Integer;
+  CurrentAuthor: PStreamAuthor;
   {$IFDEF MHL_SQL_PROFILE}
   SampleStarted: Int64;
   procedure SampleMark(const Name: string);
@@ -1010,7 +1041,7 @@ begin
       DateText := FBooks.FieldAsSharedString(12, FRepeatedBookFields[12]);
       if not FHasLastDate or (DateText <> FLastDateText) then
       begin
-        FLastDateValue := FBooks.FieldAsDateTime(12);
+        FLastDateValue := TSQLiteQuery.ParseDateTime(DateText);
         FLastDateText := DateText;
         FHasLastDate := True;
       end;
@@ -1055,16 +1086,36 @@ begin
       {$IFDEF MHL_SQL_PROFILE}SampleMark('source name');{$ENDIF}
       // Ordered metadata may also contain deleted books omitted by FBooks.
       // Advance each stream to the current visible ID without another Books join.
-      while not FAuthors.Eof and (FAuthors.FieldAsInt(0) < BookID) do
+      while FAuthorBookID < BookID do
+      begin
         FAuthors.Next;
-      while not FAuthors.Eof and (FAuthors.FieldAsInt(0) = BookID) do
+        FAuthorBookID := LinkBookID(FAuthors);
+      end;
+      while FAuthorBookID = BookID do
       begin
         AuthorID := FAuthors.FieldAsInt(1);
-        if not FStreamAuthors.TryGetValue(AuthorID, Author) then
+        CurrentAuthor := @Author;
+        if FIndexedAuthors <> nil then
+        begin
+          if (AuthorID <= 0) or (AuthorID >= Length(FIndexedAuthors)) or
+            (FIndexedAuthors[AuthorID].Data.AuthorID <> AuthorID) then
+          begin
+            FAuthors.Next;
+            FAuthorBookID := LinkBookID(FAuthors);
+            Continue;
+          end;
+          CurrentAuthor := @FIndexedAuthors[AuthorID];
+        end
+        else if not FStreamAuthors.TryGetValue(AuthorID, Author) then
         begin
           // Match the former INNER JOIN when a damaged catalogue contains a
           // dangling link. Never manufacture an empty author from that ID.
-          if FAllStreamAuthors then begin FAuthors.Next; Continue; end;
+          if FAllStreamAuthors then
+          begin
+            FAuthors.Next;
+            FAuthorBookID := LinkBookID(FAuthors);
+            Continue;
+          end;
           Author := Default(TStreamAuthor);
           Author.Data.AuthorID := AuthorID;
           Author.Data.LastName := FAuthors.FieldAsString(2);
@@ -1085,43 +1136,58 @@ begin
         // same Windows collation and NULL-first rules as the former SQL sort.
         AuthorPosition := AuthorCount;
         while (AuthorPosition > 0) and
-          (CompareAuthors(Author.Data, BookRecord.Authors[AuthorPosition - 1],
-            Author.NullNames, FStreamAuthorNullNames[AuthorPosition - 1]) < 0) do
+          (CompareAuthors(CurrentAuthor^.Data, BookRecord.Authors[AuthorPosition - 1],
+            CurrentAuthor^.NullNames, FStreamAuthorNullNames[AuthorPosition - 1]) < 0) do
         begin
           BookRecord.Authors[AuthorPosition] := BookRecord.Authors[AuthorPosition - 1];
           FStreamAuthorNullNames[AuthorPosition] := FStreamAuthorNullNames[AuthorPosition - 1];
           Dec(AuthorPosition);
         end;
-        BookRecord.Authors[AuthorPosition] := Author.Data;
-        FStreamAuthorNullNames[AuthorPosition] := Author.NullNames;
+        BookRecord.Authors[AuthorPosition] := CurrentAuthor^.Data;
+        FStreamAuthorNullNames[AuthorPosition] := CurrentAuthor^.NullNames;
         FAuthors.Next;
+        FAuthorBookID := LinkBookID(FAuthors);
       end;
-
       {$IFDEF MHL_SQL_PROFILE}SampleMark('authors');{$ENDIF}
-      while not FGenres.Eof and (FGenres.FieldAsInt(0) < BookID) do
-        FGenres.Next;
-      while not FGenres.Eof and (FGenres.FieldAsInt(0) = BookID) do
+      while FGenreBookID < BookID do
       begin
-        FCollection.GetGenre(FGenres.FieldAsSharedString(1, FRepeatedGenre), Genre);
+        FGenres.Next;
+        FGenreBookID := LinkBookID(FGenres);
+      end;
+      while FGenreBookID = BookID do
+      begin
         GenreCount := Length(BookRecord.Genres);
         SetLength(BookRecord.Genres, GenreCount + 1);
-        BookRecord.Genres[GenreCount] := Genre;
+        FCollection.GetGenre(FGenres.FieldAsSharedString(1, FRepeatedGenre), BookRecord.Genres[GenreCount]);
         FGenres.Next;
+        FGenreBookID := LinkBookID(FGenres);
       end;
       {$IFDEF MHL_SQL_PROFILE}SampleMark('genres');{$ENDIF}
-      while not FPublisherSeries.Eof and (FPublisherSeries.FieldAsInt(0) < BookID) do
+      while FPublisherBookID < BookID do
+      begin
         FPublisherSeries.Next;
-      while not FPublisherSeries.Eof and (FPublisherSeries.FieldAsInt(0) = BookID) do
+        FPublisherBookID := LinkBookID(FPublisherSeries);
+      end;
+      while FPublisherBookID = BookID do
       begin
         TSeriesHelper.Add(BookRecord.PublisherSeries, FPublisherSeries.FieldAsInt(1),
           FPublisherSeries.FieldAsSharedString(2, FRepeatedPublisherSeries), FPublisherSeries.FieldAsInt(3), False);
         FPublisherSeries.Next;
+        FPublisherBookID := LinkBookID(FPublisherSeries);
       end;
       BookRecord.PublisherSeriesKnown := True;
       if Length(BookRecord.Genres) > 0 then
-        BookRecord.RootGenre := FCollection.GetRootGenre(
-          BookRecord.Genres[0].GenreCode
-        );
+      begin
+        // Scope ancestry to this iterator. Unknown or invalid genres use
+        // the collection's existing fallback, including broken parent links.
+        var Code := BookRecord.Genres[0].GenreCode;
+        if (FRootGenres = nil) or not FRootGenres.TryGetValue(Code, BookRecord.RootGenre) then
+        begin
+          BookRecord.RootGenre := FCollection.GetRootGenre(Code);
+          if (FRootGenres <> nil) and (FRootGenres.Count < 4096) then
+            FRootGenres.Add(Code, BookRecord.RootGenre);
+        end;
+      end;
       if FExpandSearchSeries then FLastStreamBook := BookRecord;
       {$IFDEF MHL_SQL_PROFILE}SampleMark('publisher and root genre');{$ENDIF}
       end;
@@ -2724,6 +2790,9 @@ var
   Genre: TGenreData;
 begin
   FGenreCache.Clear;
+  // SQL only supplies the four text fields. Do not copy stack data into
+  // the origin, subgenre flag or count when loading an existing collection.
+  Genre.Clear;
 
   query := FDatabase.NewQuery(SQL);
   try

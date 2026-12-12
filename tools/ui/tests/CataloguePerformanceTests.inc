@@ -1,5 +1,9 @@
 ﻿// The wrapper stages an owned copy. Never register the user's original here.
 procedure BenchmarkActualCatalogue;
+type
+  TLoadSample = record
+    Idle, Total, MainCPU, ReadBytes, Reads: UInt64;
+  end;
 var
   FileName: string;
   CID, Expected, Seen, Kind, Trial, Trials: Integer;
@@ -11,17 +15,95 @@ var
   Factory: TFunc<IBookIterator>;
   Node: PVirtualNode;
   ProfileOnly, StartupOnly, InterfaceOnly, SampleOnly, RecordTransfer: Boolean;
-  Soak, Mixed: Boolean;
+  Soak, Mixed, Fingerprint: Boolean;
+  Digest: THashSHA2;
+  LoadStart, LoadEnd: TLoadSample;
   SoakMinutes: Integer;
   RoundIndex, BaseGDI, BaseUser: Integer;
   SoakStart: UInt64;
   BaseBytes: Int64;
+
+  // Hash values in display order, never managed-record pointers or padding.
+  // Leave this work outside the list timer and out of ordinary soak tests.
+  procedure HashBook(const B: TBookRecord);
+    procedure TextValue(const S: string);
+    begin
+      var Bytes := Length(S) * SizeOf(Char);
+      Digest.Update(Bytes, SizeOf(Bytes));
+      if Bytes > 0 then Digest.Update(S[1], Bytes);
+    end;
+    procedure Number(Value: Int64);
+    begin Digest.Update(Value, SizeOf(Value)); end;
+    procedure Genre(const G: TGenreData);
+    begin
+      Require((G.Origin = goCatalog) and (G.BookCount = 0) and not G.HasSubgenres,
+        'A cached genre contains uninitialized fields');
+      TextValue(G.GenreCode); TextValue(G.ParentCode); TextValue(G.FB2GenreCode);
+      TextValue(G.GenreAlias); Number(Ord(G.HasSubgenres)); Number(Ord(G.Origin)); Number(G.BookCount);
+    end;
+  begin
+    Number(B.BookKey.BookID); Number(B.ListOrder);
+    TextValue(B.Title); TextValue(B.Series); Number(B.SeriesID); Number(B.SeqNumber);
+    TextValue(B.FileName); TextValue(B.FileExt); TextValue(B.Folder); TextValue(B.LibID);
+    TextValue(B.CollectionName); TextValue(B.Lang); Number(B.Size); Number(B.InsideNo);
+    Number(B.Rate); Number(B.Progress); Number(B.LibRate);
+    Digest.Update(B.BookProps, SizeOf(B.BookProps)); Digest.Update(B.Date, SizeOf(B.Date));
+    TextValue(B.KeyWords); TextValue(B.Publisher); TextValue(B.City); TextValue(B.ISBN);
+    TextValue(B.Translators); Number(B.PubYear); Number(B.PublisherSeqNumber);
+    Number(Length(B.Authors));
+    for var A in B.Authors do
+    begin
+      Number(A.AuthorID); TextValue(A.LastName); TextValue(A.FirstName); TextValue(A.MiddleName);
+    end;
+    Genre(B.RootGenre); Number(Length(B.Genres));
+    for var G in B.Genres do Genre(G);
+    Number(Ord(B.PublisherSeriesKnown)); Number(Length(B.PublisherSeries));
+    for var P in B.PublisherSeries do
+    begin
+      Number(P.SeriesID); TextValue(P.SeriesTitle); Number(P.SeqNumber); Number(Ord(P.IsPrimary));
+    end;
+  end;
+  function Ticks(const Value: TFileTime): UInt64;
+  begin
+    Result := (UInt64(Value.dwHighDateTime) shl 32) + Value.dwLowDateTime;
+  end;
+  // Sample outside the timer. Process I/O is logical, including cached reads.
+  // Main-thread time excludes work done concurrently by other threads.
+  procedure SampleLoad(out Sample: TLoadSample);
+  var Idle, Kernel, User, Created, Exited: TFileTime;
+      IO: TIOCounters;
+  begin
+    Win32Check(GetSystemTimes(Idle,Kernel,User));
+    Sample.Idle:=Ticks(Idle);
+    Sample.Total:=Ticks(Kernel)+Ticks(User);
+    Win32Check(GetThreadTimes(GetCurrentThread,Created,Exited,Kernel,User));
+    Sample.MainCPU:=Ticks(Kernel)+Ticks(User);
+    Win32Check(GetProcessIoCounters(GetCurrentProcess,IO));
+    Sample.ReadBytes:=IO.ReadTransferCount;
+    Sample.Reads:=IO.ReadOperationCount;
+  end;
+  procedure ReportLoad;
+  var Busy: Integer; Total, Idle: UInt64;
+  begin
+    // Very short queries can fit between two Windows sampling ticks.
+    Busy:=-1;
+    if (LoadEnd.Total>LoadStart.Total) and (LoadEnd.Idle>=LoadStart.Idle) then
+    begin
+      Total:=LoadEnd.Total-LoadStart.Total;
+      Idle:=LoadEnd.Idle-LoadStart.Idle;
+      if Idle<=Total then Busy:=Round(100.0*(Total-Idle)/Total);
+    end;
+    Writeln('LOAD round=',RoundIndex,' query=',Kind,' trial=',Trial,
+      ' main_cpu_ms=',(LoadEnd.MainCPU-LoadStart.MainCPU) div 10000,
+      ' system_busy_pct=',Busy,' reads=',LoadEnd.Reads-LoadStart.Reads,
+      ' read_bytes=',LoadEnd.ReadBytes-LoadStart.ReadBytes,
+      ' priority_class=',GetPriorityClass(GetCurrentProcess));
+  end;
   function ProcessCPUMilliseconds: UInt64;
   var Created, Exited, Kernel, User: TFileTime;
   begin
     Win32Check(GetProcessTimes(GetCurrentProcess,Created,Exited,Kernel,User));
-    Result := ((UInt64(Kernel.dwHighDateTime) shl 32) + Kernel.dwLowDateTime +
-      (UInt64(User.dwHighDateTime) shl 32) + User.dwLowDateTime) div 10000;
+    Result := (Ticks(Kernel)+Ticks(User)) div 10000;
   end;
   procedure CheckAlphabet(Bar: TToolBar; const Alphabet: string);
   var Index: Integer; PreviousRight: Integer; Button: TToolButton;
@@ -132,7 +214,8 @@ begin
     Require((ParamCount<=3) or ((ParamCount=4) and Mixed),'Unknown soak mode');
   end;
   Trials:=3;
-  if Soak then Trials:=1;
+  Fingerprint:=ParamStr(2)='fingerprint';
+  if Soak or Fingerprint then Trials:=1;
   if RecordTransfer then
   begin
     {$IFNDEF MHL_SQL_PROFILE}
@@ -328,9 +411,10 @@ begin
         TfrmMain.CopyBookRecordsForProfile:=RecordTransfer and (Trial in [1,4,6,7]);
         {$ENDIF}
         if ProfileOnly then StartSQLiteProfile(not SampleOnly,SampleOnly);
+        if Kind=1 then PrepareSearch('привет') else if Kind=0 then PrepareSearch('');
+        SampleLoad(LoadStart);
         if Kind in [0,1] then
         begin
-          if Kind=1 then PrepareSearch('привет') else PrepareSearch('');
           CPUStarted := ProcessCPUMilliseconds;
           Started := GetTickCount64; frmMain.DoApplyFilter(nil);
         end
@@ -342,17 +426,22 @@ begin
         end;
         Elapsed := GetTickCount64-Started;
         CPUElapsed := ProcessCPUMilliseconds-CPUStarted;
+        SampleLoad(LoadEnd);
+        if (Kind=0) or (Elapsed>=1000) then ReportLoad;
         if ProfileOnly then
         begin SaveSQLiteProfile(Settings.AppPath+'actual-book-list-profile.tsv'); StopSQLiteProfile; end;
         Require(not frmMain.BookListCancelled,'Actual catalogue query was cancelled');
+        if Fingerprint then Digest:=THashSHA2.Create;
         Seen := 0; Node := frmMain.tvBooksSR.GetFirst;
         while Assigned(Node) do
         begin
           var Book := PBookRecord(frmMain.tvBooksSR.GetNodeData(Node));
           Require((Book.NodeType=ntBookInfo) and not (bpIsDeleted in Book.BookProps),
             'Actual catalogue produced a blank, grouped or deleted book row');
+          if Fingerprint then HashBook(Book^);
           Inc(Seen); Node := frmMain.tvBooksSR.GetNext(Node);
         end;
+        if Fingerprint then Writeln('FINGERPRINT query=',Kind,' sha256=',Digest.HashAsString);
         if Expected>=0 then Require(Seen=Expected,'Actual catalogue row count differs from independent SQL');
         Require((Kind=0) or (Seen>0),'Actual catalogue selective query returned no books');
         Writeln('ACTUAL query=',Kind,' trial=',Trial,' ms=',Elapsed,' rows=',Seen,

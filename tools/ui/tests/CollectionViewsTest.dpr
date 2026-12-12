@@ -2052,9 +2052,12 @@ begin
           Require((EditCount = 2) and (ChoiceCount = 1 + Ord(PopupTag = COL_SIZE)) and (DateCount = 0), 'Numeric icon lacks comparison or size units')
         else Require((EditCount = 1) and (ChoiceCount = 0) and (DateCount = 0), 'Text icon opens more than its column');
         Require(Popup.BorderStyle=bsSizeable,'Column filter cannot resize');
+        Require(Screen.MonitorFromWindow(Popup.Handle) = Screen.MonitorFromWindow(frmMain.tvBooksA.Handle),
+          'Column filter opened on a different monitor from the book list');
         var MinimumClientWidth:=Popup.Constraints.MinWidth-(Popup.Width-Popup.ClientWidth);
         Require(Popup.ClientWidth<=Max(MulDiv(420,Popup.CurrentPPI,96),MinimumClientWidth),
-          'Individual filter is wider than its initial layout and its measured minimum');
+          Format('Individual filter is wider than its initial layout and its measured minimum (column %d, %s, client %d, minimum %d, PPI %d)',
+            [PopupTag,Popup.ClassName,Popup.ClientWidth,MinimumClientWidth,Popup.CurrentPPI]));
         if Assigned(Values) then
         begin
           var Help:=Popup.FindComponent('ColumnValuesContextGuide') as TContextToolGuide;
@@ -5509,6 +5512,8 @@ begin
     Inc(Count); if FirstID = 0 then FirstID := Book.BookKey.BookID;
     Require((Length(Book.Authors) = 1) and (Length(Book.Genres) = 1), 'Bulk search lost metadata');
     Require(Book.PublisherSeriesKnown, 'Bulk search left publisher series unloaded');
+    Require((Book.Genres[0].Origin = goCatalog) and (Book.Genres[0].BookCount = 0) and
+      not Book.Genres[0].HasSubgenres, 'Cached genre has uninitialized catalogue fields');
   end;
   Require(Count = 14, 'Compact hide-deleted search lost books'); First := nil;
   Collection.AddBookSeries(FirstID, 'First cycle', 1);
@@ -7849,6 +7854,9 @@ begin
         Trace('catalogue orderly cleanup user'); FreeAndNil(DMUser);
         Trace('catalogue orderly cleanup splash'); FreeAndNil(frmSplash);
         Application.OnException:=nil;
+        // This early Halt bypasses the common test teardown. Detach the
+        // style engine before VCL finalization, just as HomeLibre.dpr does.
+        FinalizeMHLTheme;
         ExceptionHandler.Free;
         Trace('catalogue orderly cleanup complete');
         Halt(0);

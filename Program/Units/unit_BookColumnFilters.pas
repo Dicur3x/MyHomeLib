@@ -886,6 +886,25 @@ begin
     FloatToStr(Upper, TFormatSettings.Invariant) + ';' + IntToStr(UnitIndex);
 end;
 
+procedure PlaceColumnFilter(Dialog: TForm; Tree: TBookTree);
+var
+  P: TPoint;
+  Monitor: TMonitor;
+  Area: TRect;
+begin
+  // The dialog was scaled for this tree. A keyboard invocation can leave
+  // the pointer on another display. Moving there and back during ShowModal
+  // applies two DPI changes and can leave stale minimum sizes.
+  Monitor := Screen.MonitorFromWindow(Tree.Handle);
+  if not GetCursorPos(P) or (Screen.MonitorFromPoint(P) <> Monitor) then
+    P := Tree.ClientToScreen(Point(Tree.ClientWidth div 2, 0));
+  Area := Monitor.WorkareaRect;
+  Dialog.SetBounds(
+    EnsureRange(P.X - Dialog.Width div 2, Area.Left, Max(Area.Left, Area.Right - Dialog.Width)),
+    EnsureRange(P.Y + MulDiv(12, Tree.CurrentPPI, 96), Area.Top, Max(Area.Top, Area.Bottom - Dialog.Height)),
+    Dialog.Width, Dialog.Height);
+end;
+
 function EditFilters(Tree: TBookTree; OnlyTag: Integer; OverrideFilters: TBookColumnFilters = nil): Boolean;
 var Dialog: TFilterEditor; Scroll: TScrollBox; Description: TLabel; Footer: TPanel;
   ApplyButton, CancelButton, ResetButton: TButton; Editors: TDictionary<Integer, TWinControl>;
@@ -894,7 +913,7 @@ var Dialog: TFilterEditor; Scroll: TScrollBox; Description: TLabel; Footer: TPan
   Filters: TBookColumnFilters; Options: TObjectDictionary<Integer, TStringList>;
   Names: TStringList; Node: PVirtualNode; Book: PBookRecord; Genre: TGenreData;
   Current: string; NumericEditors: TObjectDictionary<Integer, TNumericFilterEditor>;
-  NumericValues: TDictionary<Integer, string>; Numeric: TNumericFilterEditor; Valid: Boolean; Parts: TArray<string>; Day: TDateTime; P: TPoint; WorkArea: TRect;
+  NumericValues: TDictionary<Integer, string>; Numeric: TNumericFilterEditor; Valid: Boolean; Parts: TArray<string>; Day: TDateTime;
 begin
   Filters := OverrideFilters;
   if not Assigned(Filters) then Filters := TBookColumnFilters.ForTree(Tree);
@@ -1034,12 +1053,7 @@ begin
       Dialog.ClientHeight := Y + Description.Height + Footer.Height + 8; Dialog.Position := poDesigned;
     end;
     Dialog.ScaleForPPI(Tree.CurrentPPI);
-    if OnlyTag >= 0 then
-    begin
-      GetCursorPos(P); WorkArea := Screen.MonitorFromPoint(P).WorkareaRect;
-      Dialog.Left := EnsureRange(P.X - Dialog.Width div 2, WorkArea.Left, Max(WorkArea.Left, WorkArea.Right - Dialog.Width));
-      Dialog.Top := EnsureRange(P.Y + 12, WorkArea.Top, Max(WorkArea.Top, WorkArea.Bottom - Dialog.Height));
-    end;
+    if OnlyTag >= 0 then PlaceColumnFilter(Dialog, Tree);
     repeat
       Dialog.ShowModal;
       Result := Dialog.ModalResult in [mrOk, mrYes];
@@ -1141,7 +1155,6 @@ end;
 
 constructor TListFilterEditor.CreateList(Tree: TBookTree; Filters: TBookColumnFilters; Tag: Integer);
 var SearchPanel, Footer: TPanel; Button: TButton; Legend: TLabel; I: Integer; Selected: TStringList; HelpText: string;
-  P: TPoint; Area: TRect;
 begin
   inherited CreateNew(nil);
   FNames := TStringList.Create; FFolded := TStringList.Create;
@@ -1243,9 +1256,7 @@ begin
   ScaleForPPI(Tree.CurrentPPI);
   ApplyMHLControlTheme(Self);
   LayoutControls;
-  GetCursorPos(P); Area := Screen.MonitorFromPoint(P).WorkareaRect;
-  Left := EnsureRange(P.X-Width div 2,Area.Left,Max(Area.Left,Area.Right-Width));
-  Top := EnsureRange(P.Y+12,Area.Top,Max(Area.Top,Area.Bottom-Height));
+  PlaceColumnFilter(Self, Tree);
 end;
 
 procedure TListFilterEditor.LayoutControls(TargetPPI: Integer);

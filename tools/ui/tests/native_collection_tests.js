@@ -463,6 +463,11 @@ function requiredPasses(executable, mode) {
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-surname')) return [
     'PASS catalogue surname applies button and Enter', 'PASS catalogue surname Clear restores all matches after a saved filter',
     'TRACE catalogue orderly cleanup complete'];
+  if (mode==='catalogue-performance' && process.argv.includes('--catalogue-fingerprint')) {
+    const hashes = [0,1,2,3,4].map(i => 'FINGERPRINT query='+i+' sha256=');
+    return [...hashes, 'PASS actual catalogue startup empty hide-deleted title author series publisher queries completed',
+      'TRACE catalogue orderly cleanup complete'];
+  }
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-sample')) return ['PASS actual catalogue sampled iterator profile completed','TRACE cache-clear symbol RVA','TRACE catalogue orderly cleanup complete'];
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-record-transfer')) return ['TRANSFER copy=1 trial=1','TRANSFER copy=0 trial=8','PASS same-binary full catalogue record ownership transfer comparison preserves all row counts','TRACE cache-clear symbol RVA','TRACE catalogue orderly cleanup complete'];
   if (mode==='catalogue-performance') return [process.argv.includes('--catalogue-profile')
@@ -1384,6 +1389,7 @@ function runView(mode) {
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-startup-series')) return run(tests[2],mode,'startup-series');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-startup')) return run(tests[2],mode,'startup');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-surname')) return run(tests[2],mode,'surname');
+  if (mode==='catalogue-performance' && process.argv.includes('--catalogue-fingerprint')) return run(tests[2],mode,'fingerprint');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-sample')) return run(tests[2],mode,'sample');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-record-transfer')) return run(tests[2],mode,'record-transfer');
   if (mode==='catalogue-performance' && process.argv.includes('--catalogue-profile')) return run(tests[2],mode,'profile');
