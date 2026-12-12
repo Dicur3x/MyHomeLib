@@ -59,7 +59,7 @@ begin
   Options.Dataset:='native-packing-fixture';
   Options.SourceRoot:=Root; Options.OutputRoot:=Destination; Options.DisplayName:='Сжатая копия Ё';
   Options.Python:=Settings.AppPath+'tools\kindle\python\python.exe';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Options.Script:=Settings.AppPath+'tools\collectionpack\pack_collection.py';
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try

@@ -163,7 +163,7 @@ begin
     Options.PersonalFile:=Settings.SystemFileName[sfSystemDB]; Options.ImageProfile:=pipJpegXL;
     Options.Python:=Settings.AppPath+'tools\python\python.exe';
     Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
-    Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+    Options.SevenZip:=FixtureSevenZip;
     InstallPackingCodecs(Options);
     PackedCopy:=Pack(Source,0); Verify(PackedCopy,True); Writeln('TRACE native formats published');
     TFile.Move(SourceArchive,SourceArchive+'.held');

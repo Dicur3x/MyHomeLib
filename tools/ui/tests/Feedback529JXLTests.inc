@@ -14,7 +14,7 @@ begin
     '<image l:href="#1"/></section></body></FictionBook>';
   TFile.WriteAllText(Source,XML,TEncoding.UTF8);
   Sink:=TMemoryStream.Create;
-  try RunExternalToolToStream(Settings.AppPath+'tools\7zip\7za.exe',['a','-t7z',Container,Source],Sink);
+  try RunExternalToolToStream(FixtureSevenZip,['a','-t7z',Container,Source],Sink);
   finally Sink.Free; end;
   Zip:=TZipFile.Create;
   try
@@ -84,7 +84,7 @@ begin
     Zip.Add(Settings.AppPath+'transparent-ink.jxl','2/1');
   finally Zip.Free; end;
   Sink:=TMemoryStream.Create;
-  try RunExternalToolToStream(Settings.AppPath+'tools\7zip\7za.exe',
+  try RunExternalToolToStream(FixtureSevenZip,
     ['a','-t7z','-ms=off',Container,Root+'\1.fb2',Root+'\2.epub'],Sink);
   finally Sink.Free; end;
   OriginalBytes:=TFile.ReadAllBytes(Original);

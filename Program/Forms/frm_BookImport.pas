@@ -20,7 +20,7 @@ type
     FScan: TBookImportScan;
     FFiles: TArray<TBookImportFile>;
     FWarnings: TStringList;
-    FDuplicateCount, FExaminedCount: Integer;
+    FDuplicateCount, FExaminedCount, FWarningCount: Integer;
     FCanceled, FScanned: Boolean;
     procedure ChooseSources(Sender: TObject);
     procedure RemoveSource(Sender: TObject);
@@ -46,7 +46,9 @@ type
 implementation
 
 uses System.SysUtils, System.Generics.Collections, Vcl.Controls, Vcl.Dialogs,
-  unit_MHLTheme, unit_Errors;
+  unit_MHLTheme, unit_BookDeletionDialog;
+
+const ImportScanReport = 'BookImportScanReport';
 
 constructor TfrmBookImport.CreateForCollection(Owner: TComponent;
   const Collection: TCollectionInfo; const Sources: TArray<string>);
@@ -154,7 +156,7 @@ begin
   Actions.Parent := Self;
   Actions.Align := alBottom;
   Actions.BevelOuter := bvNone;
-  Actions.Height := 90;
+  Actions.Height := 100;
   FStatus := TLabel.Create(Self);
   FStatus.Name := 'BookImportStatus';
   FStatus.Parent := Actions;
@@ -166,7 +168,8 @@ begin
   FKeepSource.Name := 'ImportKeepSource';
   FKeepSource.ShowHint := True;
   FKeepSource.Hint := 'Если снять галочку, HomeLibre скопирует файлы в папку коллекции.';
-  FProblemButton := AddButton(Actions,'Пропущенные файлы…',0,65,182,ShowProblems);
+  FProblemButton := AddButton(Actions,'Пропущенные файлы…',0,66,210,ShowProblems);
+  FProblemButton.Name := 'ImportScanProblems';
   FImportButton := AddButton(Actions,'Добавить книги',Actions.ClientWidth-250,52,148,ConfirmImport);
   FImportButton.Name := 'ApplyImport';
   FImportButton.Anchors := [akTop,akRight];
@@ -262,6 +265,9 @@ begin
   FScanned := False;
   FPreview.Items.Count := 0;
   FWarnings.Clear;
+  FWarningCount := 0;
+  var Report := FindComponent(ImportScanReport) as TForm;
+  if Assigned(Report) then Report.Hide;
   FFiles := nil;
   FExaminedCount := 0;
   FStatus.Caption := 'Выберите файлы или папки и нажмите «Сканировать».';
@@ -278,7 +284,9 @@ begin
   FFilter.Enabled := not Scanning;
   FExtensions.Enabled := not Scanning and (FFilter.ItemIndex<>Ord(iffAll));
   FFileNameMask.Enabled := not Scanning;
-  FProblemButton.Visible := not Scanning and (FWarnings.Count>0);
+  FProblemButton.Visible := not Scanning and (FWarningCount>0);
+  if FProblemButton.Visible then
+    FProblemButton.Caption := Format('Пропущено (%d)…',[FWarningCount]);
   FScanButton.Enabled := (FSources.Count>0) and not FCanceled;
   FImportButton.Enabled := False;
   if not FScanned then Exit;
@@ -296,8 +304,10 @@ end;
 
 procedure TfrmBookImport.ShowProblems(Sender: TObject);
 begin
-  MHLShowInfo('Не удалось просканировать эти папки или принять эти файлы. '+
-    'Показано до 30 путей.'+sLineBreak+sLineBreak+FWarnings.Text);
+  var Summary := Format('Пропущено файлов и папок: %d.',[FWarningCount]);
+  if FWarningCount>FWarnings.Count then
+    Summary := Summary+Format(' Показаны первые %d.',[FWarnings.Count]);
+  ShowOperationReport(Self,'Пропуски при сканировании',ImportScanReport,Summary,FWarnings.Text);
 end;
 
 procedure TfrmBookImport.ConfirmImport(Sender: TObject);
@@ -375,6 +385,7 @@ begin
     FFiles := FScan.Files;
     FDuplicateCount := FScan.Duplicates;
     FExaminedCount := FScan.Examined;
+    FWarningCount := FScan.WarningCount;
     FWarnings.Assign(FScan.Warnings);
     FPreview.Items.Count := Length(FFiles);
   end

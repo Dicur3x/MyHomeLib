@@ -488,6 +488,7 @@ uses
   unit_MHLExternalTools,
   unit_FLibraryCompat,
   unit_WebPCompat,
+  unit_BookCache,
   unit_BookMetadataCache,
   unit_LibrarySourceID,
   unit_Errors,
@@ -1417,10 +1418,11 @@ begin
   if Assigned(IsCanceled) and IsCanceled() then Abort;
   Result := nil;
   archiver := nil;
-  BookFileName := GetBookFileName;
+  var ResolvedContainer := GetBookContainer;
+  BookFileName := GetBookFileName(ResolvedContainer);
   if IsLinkedSource and (Length(BookFileName)>=MAX_PATH) then BookFileName:=DeletionNativePath(BookFileName);
 
-  BookFormat := GetBookFormat;
+  BookFormat := GetBookFormat(ResolvedContainer);
   if BookFormat in [bfFb2Archive, bfFbd, bfRawArchive] then
   begin
     try
@@ -1480,19 +1482,7 @@ begin
     end;
   end
   else
-  begin
-    try
-      Result := TFileStream.Create(BookFileName,
-        fmOpenRead or fmShareDenyWrite);
-    except
-      on e: EFOpenError do
-      begin
-        // TODO: на самом деле, файл может существовать, но буть заблокирован другим приложением
-        //
-        raise EBookNotFound.CreateFmt(rstrFileNotFound, [BookFileName]);
-      end;
-    end;
-  end;
+    Result := OpenLocalBookFile(BookFileName);
 
   if Assigned(Result) and (Result.Size=0) then
   begin

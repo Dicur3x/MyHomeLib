@@ -141,7 +141,7 @@ begin
   Options.DisplayName:='Published size copy'; Options.ImageProfile:=pipMaximum;
   Options.Python:=Settings.AppPath+'tools\python\python.exe';
   Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try
     Snapshot.Prepare; Snapshot.Pack; VerifyInvalidSizes(Snapshot); Snapshot.ApplyPrepared;

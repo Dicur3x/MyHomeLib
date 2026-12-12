@@ -566,7 +566,7 @@ begin
     TFile.WriteAllBytes(TextFile,TEncoding.UTF8.GetBytes('Untouched legacy body'));
     var Sink:=TMemoryStream.Create;
     try
-      RunExternalToolToStream(Settings.AppPath+'tools\7zip\7za.exe',
+      RunExternalToolToStream(FixtureSevenZip,
         TArray<string>.Create('a','-t7z','-mx=0','-y',TPath.Combine(OriginalRoot,'untouched.7z'),TextFile),Sink);
     finally Sink.Free; end;
   end
@@ -633,7 +633,7 @@ begin
   Options.SourceRoot:=OriginalRoot; Options.OutputRoot:=PackedRoot; Options.SourceID:=SourceID;
   Options.PersonalFile:=Settings.SystemFileName[sfSystemDB]; Options.DisplayName:='Packed source profile baseline '+IntToStr(Ord(WithHistory));
   Options.Python:=Settings.AppPath+'tools\python\python.exe'; Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try Snapshot.Prepare; Snapshot.Pack; Snapshot.ApplyPrepared; PackedID:=Snapshot.RegisterNew(SystemDB);
   finally Snapshot.Free; end;
@@ -801,7 +801,7 @@ var
         EncodeDate(2026,11,18),Length(Archives),Archives);
       finally Dataset.Free; end;
       if MetabibFormat='jsonl.gz' then
-        RunExternalToolToStream(Settings.AppPath+'tools\7zip\7za.exe',
+        RunExternalToolToStream(FixtureSevenZip,
           TArray<string>.Create('a','-tgzip','-y',FileName,JSONL),Records);
     finally Records.Free; end;
     if MetabibFormat='zip' then
@@ -1002,7 +1002,7 @@ begin
   Options.OutputRoot:=PackedRoot; Options.DisplayName:='Packed bound collection';
   Options.Python:=Settings.AppPath+'tools\python\python.exe';
   Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try Snapshot.Prepare; Snapshot.Pack; Snapshot.ApplyPrepared; PackedID:=Snapshot.RegisterNew(SystemDB);
   finally Snapshot.Free; end;

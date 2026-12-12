@@ -9,7 +9,9 @@ p.add_argument('books', type=pathlib.Path)
 a = p.parse_args()
 runtime, exe, books = a.runtime.resolve(), a.exe.resolve(), a.books.resolve()
 assert books.is_dir(), 'Provide the directory containing the selected LightLib archives'
-extractor = runtime/'tools/7zip/7za.exe'
+extractor = runtime/'tools/7zip/7z.exe'
+if not (extractor.is_file() and extractor.with_suffix('.dll').is_file()):
+    extractor = runtime/'tools/7zip/7za.exe'
 selected = {
     'd.fb2-009373-367300.zip': ['110535.fb2', '110119.fb2'],
     'f.fb2-173909-177717.zip': ['173914.fb2', '173916.fb2', '173953.fb2', '177455.fb2'],

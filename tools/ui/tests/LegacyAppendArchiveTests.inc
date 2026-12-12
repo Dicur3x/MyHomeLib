@@ -77,7 +77,7 @@ var
       else TFile.WriteAllText(MainMember,BookTitle(Index),TEncoding.UTF8);
       Files:=Files+[MainMember];
       Sink:=TMemoryStream.Create;
-      try RunExternalToolToStream(Settings.AppPath+'tools\7zip\7za.exe',Files,Sink);
+      try RunExternalToolToStream(FixtureSevenZip,Files,Sink);
       finally Sink.Free; end;
     end;
   end;

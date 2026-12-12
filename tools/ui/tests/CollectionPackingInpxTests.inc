@@ -235,7 +235,7 @@ begin
   Options.SourceRoot:=Root; Options.OutputRoot:=Settings.AppPath+'packing-inpx-copy';
   Options.DisplayName:='Packed before INPX';
   Options.Python:=Settings.AppPath+'tools\python\python.exe';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
   UseJpegXL:=FileExists(Settings.AppPath+'official-jxl.zip');
   if UseJpegXL then

@@ -40,6 +40,7 @@ type
     FDuplicates: Integer;
     FFiles: TArray<TBookImportFile>;
     FWarnings: TStringList;
+    FWarningCount: Integer;
     FError: string;
     function GetExamined: Integer;
     function GetFound: Integer;
@@ -47,7 +48,7 @@ type
     function GetCatalogRows: Integer;
     function GetChecking: Boolean;
     procedure CheckCanceled;
-    procedure Warn(const Path: string);
+    procedure Warn(const Path, Reason: string);
     procedure FindFiles;
     procedure FindDuplicates;
     function Sample(const Path: string; Size: Int64): string;
@@ -65,6 +66,7 @@ type
     property Files: TArray<TBookImportFile> read FFiles;
     property Duplicates: Integer read FDuplicates;
     property Warnings: TStringList read FWarnings;
+    property WarningCount: Integer read FWarningCount;
     property ErrorMessage: string read FError;
   end;
 
@@ -77,7 +79,7 @@ implementation
 
 uses Winapi.Windows, System.IOUtils, System.Hash, System.SyncObjs, SQLiteWrap,
   unit_CalibreLibrary, unit_LiveFolderScan, unit_ReaderFormats, unit_ReaderOffice,
-  unit_ReaderCache, unit_MHLArchiveHelpers, unit_ZipMemberDeletion;
+  unit_ReaderCache, unit_MHLArchiveHelpers, unit_ZipMemberDeletion, unit_BookCache;
 
 class function TImportFileNamePattern.Parse(const Text: string): TImportFileNamePattern;
 const AuthorField = '{author}'; TitleField = '{title}';
@@ -211,28 +213,43 @@ begin
   if Terminated then Abort;
 end;
 
-procedure TBookImportScan.Warn(const Path: string);
+procedure TBookImportScan.Warn(const Path, Reason: string);
 begin
-  if FWarnings.Count<30 then FWarnings.Add(Path);
+  Inc(FWarningCount);
+  if FWarnings.Count<30 then FWarnings.Add(Path+' — '+Reason);
+end;
+
+function ImportAccessProblem(Code: DWORD): string;
+begin
+  case Code of
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND: Result := 'файл или папка не найдены';
+    ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION:
+      Result := 'файл занят. Закройте его в другой программе и повторите сканирование';
+    ERROR_ACCESS_DENIED: Result := 'нет доступа. Проверьте права на чтение';
+    ERROR_NOT_READY, ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME:
+      Result := 'диск или сетевая папка недоступны. Проверьте подключение';
+    ERROR_FILENAME_EXCED_RANGE: Result := 'слишком длинный путь к файлу или папке';
+    ERROR_SUCCESS: Result := 'не удалось прочитать файл. Повторите сканирование';
+  else
+    Result := SysErrorMessage(Code);
+  end;
 end;
 
 procedure TBookImportScan.FindFiles;
 var
   Files: TList<TBookImportFile>;
   Visited: TDictionary<string,Boolean>;
-  Folder, CalibreRoot: string;
+  Folder: string;
+  Calibre: TCalibreScanScope;
   Data: WIN32_FILE_ATTRIBUTE_DATA;
   IncludeDirectory: TFunc<string,Boolean>;
   AddFile: TProc<string,Int64,Boolean>;
 begin
   IncludeDirectory := function(Path: string): Boolean
   begin
-    var Name := ExtractFileName(ExcludeTrailingPathDelimiter(Path));
-    if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(False);
-    if (CalibreRoot<>'') and SameText(Name,CalibreDataName) and
-      IsCalibreBookFolder(CalibreRoot,ExtractFileDir(ExcludeTrailingPathDelimiter(Path))) then Exit(False);
     Result := (FOptions.Recursive or SameText(ExcludeTrailingPathDelimiter(Path),
       ExcludeTrailingPathDelimiter(Folder))) and
+      not Calibre.SkipDirectory(Path) and
       Visited.TryAdd(ImportFileKey(ExcludeTrailingPathDelimiter(Path)),True);
   end;
 
@@ -244,13 +261,29 @@ begin
     if not IsLocalImportFormat(Extension) then
     begin
       if not ExplicitFile or (FOptions.Filter<>iffAll) then Exit;
-      if not IsLocalImportFormat(DetectReaderExtension(DeletionNativePath(Path))) then
-      begin
-        Warn(Path);
-        Exit;
+      // Only a manually selected file with an unfamiliar suffix needs a
+      // signature probe. It can disappear or be locked after enumeration.
+      try
+        if not IsLocalImportFormat(DetectReaderExtension(DeletionNativePath(Path))) then
+        begin
+          Warn(Path,'не удалось распознать формат книги');
+          Exit;
+        end;
+      except
+        on E: EFOpenError do
+        begin
+          Warn(Path,ImportAccessProblem(ProbeBookReadError(Path,FILE_SHARE_READ or FILE_SHARE_WRITE)));
+          Exit;
+        end;
+        on E: Exception do
+        begin
+          if not ((E is EStreamError) or (E is EInOutError) or (E is EOSError)) then raise;
+          Warn(Path,'не удалось прочитать файл. Проверьте доступ и повторите сканирование');
+          Exit;
+        end;
       end;
     end;
-    if (CalibreRoot<>'') and SameText(ExtractFileName(Path),CalibreCoverName) then Exit;
+    if Calibre.IsCompanionCover(Path) then Exit;
     if Path.EndsWith('.fb2.zip',True) then Extension := '.fb2.zip';
     if FOptions.Filter<>iffAll then
     begin
@@ -266,7 +299,7 @@ begin
     if not Visited.TryAdd(ImportFileKey(Path),True) then Exit;
     if Size<=0 then
     begin
-      Warn(Path);
+      Warn(Path,'файл пуст');
       Exit;
     end;
     var Item := Default(TBookImportFile);
@@ -283,38 +316,29 @@ begin
     begin
       CheckCanceled;
       var Path := TPath.GetFullPath(Source);
-      if not GetFileAttributesEx(PChar(DeletionNativePath(Path)),GetFileExInfoStandard,@Data) or
-        ((Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT)<>0) then
+      if not GetFileAttributesEx(PChar(DeletionNativePath(Path)),GetFileExInfoStandard,@Data) then
       begin
-        Warn(Path);
+        Warn(Path,ImportAccessProblem(GetLastError));
+        Continue;
+      end;
+      if (Data.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT)<>0 then
+      begin
+        Warn(Path,'ссылка или перенаправленная папка. Выберите исходный путь');
         Continue;
       end;
       if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY)<>0 then
         Folder := Path
       else
         Folder := ExtractFileDir(Path);
-      CalibreRoot := Folder;
-      while (CalibreRoot<>'') and not FileExists(DeletionNativePath(TPath.Combine(CalibreRoot,CalibreDatabaseName))) do
-      begin
-        var Parent := ExtractFileDir(CalibreRoot);
-        if Parent=CalibreRoot then
-          CalibreRoot := ''
-        else
-          CalibreRoot := Parent;
-      end;
-      if (CalibreRoot<>'') and
-        (IncludeTrailingPathDelimiter(Path).StartsWith(
-          IncludeTrailingPathDelimiter(TPath.Combine(CalibreRoot,CalibreTrashName)),True) or
-         IncludeTrailingPathDelimiter(Path).StartsWith(
-          IncludeTrailingPathDelimiter(TPath.Combine(CalibreRoot,CalibreNotesName)),True)) then Continue;
+      if Calibre.SkipDirectory(Folder,True) then Continue;
       if (Data.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY)=0 then
         AddFile(Path,(Int64(Data.nFileSizeHigh) shl 32) or Data.nFileSizeLow,True)
       else if not ScanLiveFolder(Path,nil,
         function: Boolean begin Result := Terminated; end,'',
         IncludeDirectory,
         procedure(FileName: string; Size: Int64) begin AddFile(FileName,Size,False); end,
-        procedure(Directory: string) begin Warn(Directory); end).Complete then
-        Warn(Path);
+        procedure(Directory: string) begin Warn(Directory,'не удалось просмотреть папку'); end).Complete then
+        Warn(Path,'папка недоступна или изменилась во время сканирования');
     end;
     FFiles := Files.ToArray;
   finally

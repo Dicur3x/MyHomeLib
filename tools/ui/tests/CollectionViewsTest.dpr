@@ -86,6 +86,15 @@ begin
     raise Exception.Create(Message);
 end;
 
+function FixtureSevenZip: string;
+begin
+  // Only test the staged distribution, never a developer's PATH or Program Files.
+  Result:=TPath.Combine(Settings.AppPath,'tools\7zip\7z.exe');
+  if not FileExists(Result) or not FileExists(ExtractFilePath(Result)+'7z.dll') then
+    Result:=TPath.Combine(Settings.AppPath,'tools\7zip\7za.exe');
+  Require(FileExists(Result),'Test runtime needs 7z.exe with 7z.dll or standalone 7za.exe');
+end;
+
 procedure QueueTestAction(const Callback: TThreadProcedure; Delay: Integer = 0);
 begin
   TThread.ForceQueue(nil,Callback,Delay);

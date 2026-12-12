@@ -85,7 +85,7 @@ begin
   FToolGuide := TContextToolGuide.CreateForTool(Self,Actions,'live-folders','Как работают живые папки',
     'Нажмите «Добавить папку…» и укажите, где лежат книги. Пока HomeLibre открыт, он проверяет папку и её подпапки.',
     'Книги добавляются в каталог, а сами файлы остаются в исходной папке. Если отключить диск, HomeLibre продолжит проверку, когда диск снова появится.'+
-    sLineBreak+sLineBreak+'Чтобы подключить библиотеку calibre, выберите папку с metadata.db. HomeLibre возьмёт сведения из metadata.opf или, если его нет, из базы calibre. Изменения в metadata.opf попадут в каталог при следующей проверке.'+
+    sLineBreak+sLineBreak+'В Calibre можно выбрать всю библиотеку, одного автора или папку книги. HomeLibre проверяет metadata.opf и базу metadata.db. Обложки, вложения и содержимое корзины не добавляются как книги.'+
     sLineBreak+sLineBreak+'«Прекратить наблюдение» отключает проверку выбранной папки. Уже добавленные книги остаются в каталоге.',
     HELP_ADD_BOOKS,'live-folders');
   FToolGuide.HelpButton.Anchors := [akLeft,akTop];

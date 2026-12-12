@@ -193,7 +193,7 @@ begin
     Options.OutputRoot:=Settings.AppPath+'packing-no-local-files';
     Options.DisplayName:='Empty packing must fail';
     Options.Python:=Settings.AppPath+'tools\python\python.exe';
-    Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+    Options.SevenZip:=FixtureSevenZip;
     Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
     RejectPlan('не найдено локальных файлов');
 

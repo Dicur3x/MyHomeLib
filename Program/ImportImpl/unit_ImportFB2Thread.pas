@@ -75,6 +75,8 @@ type
       const KeepSource: Boolean = False; const FileNameMask: string = '');
   end;
 
+function ImportBookOpf(const Source: string): string;
+
 implementation
 
 uses
@@ -739,7 +741,7 @@ begin
   BaseName := BookBaseName(ExtractFileName(Source));
   Candidate := Folder+BaseName+'.opf';
   if FileExists(DeletionNativePath(Candidate)) then Exit(Candidate);
-  Candidate := Folder+'metadata.opf';
+  Candidate := Folder+CalibreMetadataName;
   if not FileExists(DeletionNativePath(Candidate)) then Exit;
 
   // A generic OPF can describe several formats of the same book, as in calibre.

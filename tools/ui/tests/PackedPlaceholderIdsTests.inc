@@ -278,7 +278,7 @@ begin
   Options.SourceRoot:=Original; Options.OutputRoot:=TPath.Combine(Root,'packed'); Options.DisplayName:='Packed placeholders';
   Options.Python:=Settings.AppPath+'tools\python\python.exe';
   Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try Snapshot.Prepare; Snapshot.Pack; Snapshot.ApplyPrepared; PackedID:=Snapshot.RegisterNew(SystemDB);
   finally Snapshot.Free; end;

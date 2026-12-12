@@ -320,7 +320,7 @@ begin
   Options.PersonalFile:=Settings.SystemFileName[sfSystemDB]; Options.SourceRoot:=Root;
   Options.OutputRoot:=Settings.AppPath+'packed-pdf-output'; Options.DisplayName:='Packed PDF before INPX';
   Options.Python:=Settings.AppPath+'tools\kindle\python\python.exe';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Options.Script:=Settings.AppPath+'tools\collectionpack\pack_collection.py';
   Options.ImageProfile:=pipJpegXL;
   Options.JpegXLEncoder:=Settings.AppPath+'tools\jpeg-xl\cjxl.exe';

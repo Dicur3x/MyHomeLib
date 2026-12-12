@@ -155,7 +155,12 @@ modes.push('catalog-metadata-editor','selector-counts','export-progress-colors')
 const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-update-sources', 'tool-context-guides', 'inpx-local-source', 'save-catalogue-metadata'];
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
-  "unified-book-import": ["PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash"],
+  "unified-book-import": [
+    "PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash",
+    "PASS locked and absent books have distinct diagnostics and a released book reopens",
+    "PASS manual and live scans respect Calibre boundaries above, inside and below a library",
+    "PASS import preview isolates a locked unknown input, lists causes and retries after release"
+  ],
   "cover-grid": ["PASS cover mode keeps the tree selection and visible group marks across views"],
   "fbd-copies": ["PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions",
     "PASS adjacent FBD uses the source name, is discovered by the catalogue, and preserves old files"],
@@ -195,7 +200,10 @@ const requiredViews = {
   'book-deletion-batch': ['PASS one background deletion batch validates every collection first and preserves namespace files neighbours and cancellation'],
   'book-deletion-preparation': ['PASS background deletion preparation groups hard-link aliases exact members and FBD pairs without source writes or partial tasks', 'PASS prepared archive tasks complete filesystem and exact catalogue phases while preserving neighbours notes and unrelated FBD members'],
   'fb2-encoding': ['PASS FB2 encoding across metadata import and reader'],
-  'local-book-import': ['PASS local batch, mixed folder import, member readback and local identity across INPX updates'],
+  'local-book-import': [
+    'PASS local batch, mixed folder import, member readback and local identity across INPX updates',
+    'PASS nested author watch imports only registered Calibre metadata and repeat scanning is idempotent'
+  ],
   'explorer-file-drop': ['PASS linked book relocation preserves progress and group data and validates all archive members', 'PASS Explorer links loose and archived books without copying and reports the unavailable original', 'PASS a missing linked file offers relinking in the last source folder and cancellation keeps its path', 'PASS choosing a replacement in the missing-file dialog opens that book in the independent reader', 'PASS Windows file-drop message and book list confirm the destination, support cancellation and import multiple books'],
   'book-deletion-filtered': ['PASS filtered Main deletion excludes both columns and reviews all archives once',
     'PASS partial deletion report reopens with fresh counts without blocking the catalogue'],
@@ -513,6 +521,17 @@ function copyDllTree(source, target) {
     else if (entry.isFile() && /\.dll$/i.test(entry.name)) fs.copyFileSync(src, dst);
   }
 }
+function stageSevenZip(folder) {
+  const source = path.join(runtime, 'tools/7zip');
+  const destination = path.join(folder, 'tools/7zip');
+  const compatible = name => fs.existsSync(path.join(source, name)) && machine(path.join(source, name)) === architecture;
+  const full = ['7z.exe', '7z.dll'];
+  const hasFull = full.every(compatible);
+  if (!hasFull && !compatible('7za.exe'))
+    throw Error('Test runtime requires matching 7z.exe and 7z.dll or standalone 7za.exe.');
+  fs.mkdirSync(destination, {recursive:true});
+  for (const name of hasFull ? full : ['7za.exe']) fs.copyFileSync(path.join(source, name), path.join(destination, name));
+}
 function stage(folder, executable, mode = '') {
   fs.copyFileSync(executable, path.join(folder, path.basename(executable)));
   for (const name of ["sqlite3.dll", "libzstd.dll", "libeay32.dll", "ssleay32.dll", "homelib_webp.dll"]) {
@@ -632,13 +651,10 @@ function run(executable, mode, subcase = "") {
       }
       fs.copyFileSync(path.resolve(__dirname, '../../bookconvert/SAVE_OPTIONS_API.txt'), path.join(target, 'SAVE_OPTIONS_API.txt'));
     }
-    if (mode === 'reader-session-context') {
-      const seven = path.join(runtime, 'tools/7zip/7za.exe');
-      if (machine(seven) !== architecture) throw Error('Reader archive test requires matching 7-Zip.');
-      const destination = path.join(folder, 'tools/7zip');
-      fs.mkdirSync(destination, {recursive:true});
-      fs.copyFileSync(seven, path.join(destination, '7za.exe'));
-    }
+    if (['reader-session-context','packing-fbd','packed-usr-zip','packed-pdf-preparation',
+         'feedback529','flibrary-quality','flibrary-source-preparation'].includes(mode) ||
+        (mode === 'local-book-import' && process.env.HOMELIB_TEST_MANGA_7Z))
+      stageSevenZip(folder);
     if (mode === 'sql-catalogue-download') {
       if (!sqlFixturesArg) throw Error('Explicit SQL fixtures are required');
       const source = fs.realpathSync(sqlFixturesArg.slice('--sql-fixtures='.length));
@@ -676,13 +692,10 @@ function run(executable, mode, subcase = "") {
           throw Error('Packed result component fixture failed: ' + prepared.stdout + prepared.stderr);
         process.stdout.write(prepared.stdout);
       }
-      const sevenZip = path.join(runtime, 'tools/7zip/7za.exe');
       const python = path.join(runtime, 'tools/kindle/python');
-      if (machine(sevenZip) !== architecture || machine(path.join(python, 'python.exe')) !== architecture)
-        throw Error('Packing test requires matching 7-Zip and Python executables.');
+      if (machine(path.join(python, 'python.exe')) !== architecture)
+        throw Error('Packing test requires a matching Python executable.');
       fs.mkdirSync(path.join(folder, 'tools/collectionpack'), {recursive:true});
-      fs.mkdirSync(path.join(folder, 'tools/7zip'), {recursive:true});
-      fs.copyFileSync(sevenZip, path.join(folder, 'tools/7zip/7za.exe'));
       fs.cpSync(python, path.join(folder, 'tools/kindle/python'), {recursive:true});
       fs.copyFileSync(path.resolve(__dirname, '../../collectionpack/pack_collection.py'),
         path.join(folder, 'tools/collectionpack/pack_collection.py'));
@@ -747,12 +760,6 @@ function run(executable, mode, subcase = "") {
       fs.cpSync(source,path.join(folder,'flibrary-source-fixtures'),{recursive:true});
       fs.cpSync(path.join(runtime,'tools/jpeg-xl'),path.join(folder,'tools/jpeg-xl'),{recursive:true});
     }
-    if (mode==='local-book-import' && process.env.HOMELIB_TEST_MANGA_7Z) {
-      const sevenZip=path.join(runtime,'tools/7zip/7za.exe');
-      if (machine(sevenZip)!==architecture) throw Error('Comic import test requires a matching 7-Zip executable');
-      fs.mkdirSync(path.join(folder,'tools/7zip'),{recursive:true});
-      fs.copyFileSync(sevenZip,path.join(folder,'tools/7zip/7za.exe'));
-    }
     if (mode==='packed-usr-zip') {
       const prefix='--packed-usr-fixtures=';
       const arg=process.argv.find(a=>a.startsWith(prefix));
@@ -762,9 +769,6 @@ function run(executable, mode, subcase = "") {
       fs.mkdirSync(fixture);
       for (const name of ['word.doc','slides.ppt','kindle.mobi','books.zip'])
         fs.copyFileSync(path.join(source,name),path.join(fixture,name));
-      const sevenZip=path.join(runtime,'tools/7zip/7za.exe');
-      if (machine(sevenZip)!==architecture) throw Error('Packed USR test requires a matching 7-Zip executable');
-      fs.copyFileSync(sevenZip,path.join(folder,'tools/7zip/7za.exe'));
     }
     if (mode==='packed-pdf-preparation') {
       const arg=process.argv.find(a=>a.startsWith('--packed-pdf-fixtures='));
@@ -780,11 +784,9 @@ function run(executable, mode, subcase = "") {
         if (machine(path.join(source,name))!==architecture) throw Error(`Wrong architecture for ${name}`);
         fs.copyFileSync(path.join(source,name),path.join(folder,'tools/jpeg-xl',name));
       }
-      const sevenZip=path.join(runtime,'tools/7zip/7za.exe');
       const python=path.join(runtime,'tools/kindle/python');
-      if (machine(sevenZip)!==architecture || machine(path.join(python,'python.exe'))!==architecture)
-        throw Error('Packed PDF test requires matching 7-Zip and Python executables');
-      fs.copyFileSync(sevenZip,path.join(folder,'tools/7zip/7za.exe'));
+      if (machine(path.join(python,'python.exe'))!==architecture)
+        throw Error('Packed PDF test requires a matching Python executable');
       fs.cpSync(python,path.join(folder,'tools/kindle/python'),{recursive:true});
       fs.mkdirSync(path.join(folder,'tools/collectionpack'),{recursive:true});
       fs.copyFileSync(path.resolve(__dirname,'../../collectionpack/pack_collection.py'),
@@ -886,10 +888,7 @@ function run(executable, mode, subcase = "") {
       const prep=cp.spawnSync(python,['-B','-X','utf8',path.join(__dirname,'prepare_save_module_fixture.py'),runtime,folder,pdfZip?'pdf-zip':sql?'sql':packing?'packing':kindle?'kindle':path.resolve(old.slice('--save-old-converter='.length))],{encoding:'utf8',windowsHide:true,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:120000});
       if(prep.status!==0) throw Error('Save module fixture preparation failed: '+prep.stdout+prep.stderr);
       fs.copyFileSync(path.join(runtime,updaterName),path.join(folder,updaterName));
-      if (packing) {
-        fs.mkdirSync(path.join(folder,'tools/7zip'),{recursive:true});
-        fs.copyFileSync(path.join(runtime,'tools/7zip/7za.exe'),path.join(folder,'tools/7zip/7za.exe'));
-      }
+      if (packing) stageSevenZip(folder);
     }
     if (mode === 'save-catalogue-metadata') {
       for (const name of ['python', 'bookconvert']) {
@@ -932,7 +931,6 @@ function run(executable, mode, subcase = "") {
     if (mode === 'feedback529' || mode === 'flibrary-quality') {
       fs.mkdirSync(path.join(folder,'tools/jpeg-xl'),{recursive:true});
       fs.copyFileSync(path.join(runtime,'tools/jpeg-xl/djxl.exe'),path.join(folder,'tools/jpeg-xl/djxl.exe'));
-      fs.copyFileSync(path.join(runtime,'tools/7zip/7za.exe'),path.join(folder,'tools/7zip/7za.exe'));
       fs.copyFileSync(path.join(__dirname,'fixtures/transparent-ink.jxl'),path.join(folder,'transparent-ink.jxl'));
       if (mode==='flibrary-quality')
         for (const file of ['reconstruct-original.jpg','reconstruct-encoded.jxl'])
@@ -941,7 +939,12 @@ function run(executable, mode, subcase = "") {
         if(!process.env.HOMELIB_FORMAT_COMPONENT_PACKAGES||!process.env.HLRU_PYTHON)throw Error('Image use check requires current processing/image packages');
         const staged=cp.spawnSync(process.env.HLRU_PYTHON,['-B',path.join(__dirname,'prepare_format_runtime_fixture.py'),process.env.HOMELIB_FORMAT_COMPONENT_PACKAGES,folder,architecture===0x8664?'Win64':'Win32','BookProcessing','ImageProcessing'],{windowsHide:true,encoding:'utf8',timeout:120000});
         if(staged.status!==0)throw Error('Image use fixture failed: '+staged.stdout+staged.stderr);
-      } else if(mode==='flibrary-quality') for(const name of ['kindle','bookconvert','xps']) fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),{recursive:true,filter:item=>!item.split(path.sep).includes('__pycache__')&&!/\.pyc$/i.test(item)});
+      } else if (mode === 'flibrary-quality') {
+        for (const name of ['python','images','bookconvert','xps']) {
+          fs.cpSync(path.join(runtime,'tools',name),path.join(folder,'tools',name),
+            {recursive:true,filter:item=>!item.split(path.sep).includes('__pycache__')&&!/\.pyc$/i.test(item)});
+        }
+      }
     }
     if (mode === 'library-update-apply') {
       fs.cpSync(path.join(runtime,'tools','7zip'),path.join(folder,'tools','7zip'),{recursive:true});

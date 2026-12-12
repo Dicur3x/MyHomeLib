@@ -37,6 +37,8 @@ procedure ScheduleBookCacheMaintenance;
 function BookCacheIndexReady: Boolean;
 function BookCacheUsage: Int64;
 function BookCacheSizeText(Bytes: Int64): string;
+function ProbeBookReadError(const FileName: string; ShareMode: Cardinal): Cardinal;
+function OpenLocalBookFile(const FileName: string): TFileStream;
 function OpenCachedBookFile(const FileName: string): TStream;
 function BookCacheSource(const FileName: string): string;
 // Input identity for chained preparation. LRU Touch is not a content change.
@@ -53,7 +55,7 @@ implementation
 
 uses Winapi.Windows, System.IOUtils, System.Generics.Collections,
   System.Generics.Defaults, System.SyncObjs, System.JSON, System.Hash,
-  unit_Settings, unit_Consts, unit_BookOutput, dm_user;
+  unit_Settings, unit_Consts, unit_BookOutput, unit_Errors, dm_user;
 
 const
   LEGACY_CACHE_PREFIX = 'homelib-';
@@ -593,6 +595,41 @@ begin
   try GetSystemTimeAsFileTime(Used); SetFileTime(Handle,nil,nil,@Used); finally CloseHandle(Handle); end;
 end;
 
+function ProbeBookReadError(const FileName: string; ShareMode: Cardinal): Cardinal;
+begin
+  // EFOpenError contains localized text but no Win32 code. Only probe
+  // after failure, with the original reader's access and sharing flags.
+  var Probe:=CreateFile(PChar(BookOutputPath(FileName)),GENERIC_READ,ShareMode,nil,
+    OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
+  if Probe=INVALID_HANDLE_VALUE then Exit(GetLastError);
+  CloseHandle(Probe);
+  Result:=ERROR_SUCCESS;
+end;
+
+function OpenLocalBookFile(const FileName: string): TFileStream;
+var Path: string;
+begin
+  Path:=BookOutputPath(FileName);
+  try
+    Result:=TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite);
+  except
+    on E: EFOpenError do
+    begin
+      case ProbeBookReadError(Path,FILE_SHARE_READ) of
+        ERROR_SUCCESS: Exit(TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite));
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND:
+          raise EBookNotFound.CreateFmt(rstrFileNotFound,[FileName]);
+        ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION:
+          raise EFOpenError.CreateFmt('Файл «%s» занят. Закройте его в другой программе и повторите попытку.',[FileName]);
+        ERROR_ACCESS_DENIED:
+          raise EFOpenError.CreateFmt('Нет доступа к файлу «%s». Проверьте права на чтение.',[FileName]);
+      else
+        raise;
+      end;
+    end;
+  end;
+end;
+
 function OpenCachedBookFile(const FileName: string): TStream;
 var Name, Key: string; Input: TCacheReadStream; Digest: TCacheInputDigest;
 begin
@@ -614,7 +651,7 @@ begin
         Result:=Input;
       except Input.Free; raise; end;
       Touch(Name); UpdateIndex(Name); TrimBookCache(Name);
-    end else Result:=TFileStream.Create(Name,fmOpenRead or fmShareDenyWrite);
+    end else Result:=OpenLocalBookFile(Name);
   finally TMonitor.Exit(CacheGuard); end;
 end;
 

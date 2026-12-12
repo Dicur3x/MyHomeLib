@@ -6,12 +6,24 @@ uses System.SysUtils, Vcl.Graphics, SQLiteWrap, unit_FB2PublisherMetadataReader;
 
 const
   CalibreDatabaseName = 'metadata.db';
+  CalibreMetadataName = 'metadata.opf';
   CalibreCoverName = 'cover.jpg';
   CalibreDataName = 'data';
   CalibreTrashName = '.caltrash';
   CalibreNotesName = '.calnotes';
 
 type
+  // Per scan, never shared between workers. A selected directory may be
+  // above a library, inside it, or contain several independent libraries.
+  TCalibreScanScope = record
+  private
+    FLastRoot: string;
+  public
+    function LibraryForFolder(const Directory: string): string;
+    function SkipDirectory(const Directory: string; CheckParents: Boolean = False): Boolean;
+    function IsCompanionCover(const Path: string): Boolean;
+  end;
+
   TCalibreLibrary = class
   private
     FRoot: string;
@@ -54,18 +66,55 @@ begin
     (CalibreBookID(IncludeTrailingPathDelimiter(BookFolder))>0);
 end;
 
-function CalibreLibraryForBook(const BookFile: string): string;
+function FindCalibreRoot(const Directory: string): string;
 var Folder, Parent: string;
 begin
   Result := '';
-  if CalibreBookID(BookFile)=0 then Exit;
-  Folder := ExtractFilePath(BookFile);
+  if Directory='' then Exit;
+  Folder := IncludeTrailingPathDelimiter(Directory);
   repeat
     if FileExists(DeletionNativePath(TPath.Combine(Folder,CalibreDatabaseName))) then Exit(Folder);
     Parent := ExtractFilePath(ExcludeTrailingPathDelimiter(Folder));
     if (Parent='') or SameText(Folder,Parent) then Exit;
     Folder := Parent;
   until False;
+end;
+
+function CalibreLibraryForBook(const BookFile: string): string;
+begin
+  if CalibreBookID(BookFile)=0 then Exit('');
+  Result := FindCalibreRoot(ExtractFilePath(BookFile));
+end;
+
+function TCalibreScanScope.LibraryForFolder(const Directory: string): string;
+begin
+  if (FLastRoot='') or not IncludeTrailingPathDelimiter(Directory).StartsWith(FLastRoot,True) then
+    FLastRoot := FindCalibreRoot(Directory);
+  Result := FLastRoot;
+end;
+
+function TCalibreScanScope.SkipDirectory(const Directory: string; CheckParents: Boolean): Boolean;
+var Folder, Parent, Name: string;
+begin
+  Result := False;
+  Folder := ExcludeTrailingPathDelimiter(Directory);
+  while Folder<>'' do
+  begin
+    Name := ExtractFileName(Folder);
+    if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(True);
+    Parent := ExtractFileDir(Folder);
+    if SameText(Name,CalibreDataName) and (CalibreBookID(Folder)>0) and
+      (LibraryForFolder(Parent)<>'') then Exit(True);
+    if not CheckParents or SameFileName(Folder,Parent) then Break;
+    Folder := Parent;
+  end;
+end;
+
+function TCalibreScanScope.IsCompanionCover(const Path: string): Boolean;
+begin
+  Result := SameText(ExtractFileName(Path),CalibreCoverName) and
+    ((CalibreBookID(Path)>0) or FileExists(DeletionNativePath(ExtractFilePath(Path)+CalibreMetadataName))) and
+    (LibraryForFolder(ExtractFilePath(Path))<>'');
 end;
 
 constructor TCalibreLibrary.Create(const Root: string);

@@ -97,7 +97,7 @@ begin
   Options.SourceRoot:=Stage(0); Options.OutputRoot:=PackedRoot;
   Options.DisplayName:='Real mixed packed copy';
   Options.Python:=Settings.AppPath+'tools\kindle\python\python.exe';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Options.Script:=Settings.AppPath+'tools\collectionpack\pack_collection.py';
   Snapshot:=TCollectionPackingSnapshot.Create(Options);
   try
@@ -295,7 +295,7 @@ begin
     Options:=Default(TCollectionPackingOptions); Options.Dataset:='real-flibrary-epub';
     Options.OutputRoot:=PackedRoot; Options.PersonalFile:=Settings.SystemFileName[sfSystemDB];
     Options.Python:=Settings.AppPath+'tools\python\python.exe';
-    Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+    Options.SevenZip:=FixtureSevenZip;
     Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
     if FileExists(Settings.AppPath+'official-jxl.zip') then InstallPackingCodecs(Options);
     Verify(Source);

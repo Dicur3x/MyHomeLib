@@ -443,6 +443,183 @@ begin
   Writeln('PASS Windows file-drop message and book list confirm the destination, support cancellation and import multiple books');
 end;
 
+procedure CheckCalibreScanScope(const Catalog: IBookCollection; const Parent: string);
+var LibraryDir, AuthorDir, BookDir, Attachments, Trash, Notes, Book, Image, Ordinary: string;
+
+  procedure CheckPaths(const Source: string; const Expected: TArray<string>);
+  var Options: TBookImportOptions; Manual: TBookImportScan; Live: TLiveFolderCheck;
+    FoundManual, FoundLive: Boolean;
+  begin
+    Options := Default(TBookImportOptions);
+    Options.Recursive := True;
+    Options.Sources := [Source];
+    Manual := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+    Live := nil;
+    try
+      Manual.Start;
+      Live := TLiveFolderCheck.Create(Source);
+      Manual.WaitFor;
+      Live.WaitFor;
+      Require((Manual.ErrorMessage='') and (Live.ErrorMessage='') and Live.Snapshot.Complete,
+        'Could not scan '+Source+' '+Manual.ErrorMessage+' '+Live.ErrorMessage);
+      Require((Manual.Found=Length(Expected)) and (Length(Live.Snapshot.Files)=Length(Expected)),
+        Format('Wrong Calibre scope %s: expected %d, manual %d, watched %d',
+          [Source,Length(Expected),Manual.Found,Length(Live.Snapshot.Files)]));
+      for var Path in Expected do
+      begin
+        FoundManual := False;
+        FoundLive := False;
+        for var FileItem in Manual.Files do
+          if SameFileName(FileItem.Path,Path) then FoundManual := True;
+        for var FileItem in Live.Snapshot.Files do
+          if SameFileName(FileItem.Path,Path) then
+          begin
+            FoundLive := True;
+            Require((FileItem.MetadataRevision<>'')=SameFileName(Path,Book),
+              'Calibre metadata attached to the wrong file '+Path);
+          end;
+        Require(FoundManual and FoundLive,'Missing manual or watched file '+Path);
+      end;
+    finally
+      Live.Free;
+      Manual.Free;
+    end;
+  end;
+begin
+  LibraryDir := Parent+'Библиотека\';
+  AuthorDir := LibraryDir+'Автор\';
+  BookDir := AuthorDir+'Книга (202)\';
+  Attachments := BookDir+'data\extra\';
+  Trash := LibraryDir+'.caltrash\books\202\';
+  Notes := LibraryDir+'.calnotes\resources\';
+  Book := BookDir+'Рассказ.txt';
+  Image := LibraryDir+'Иллюстрации\cover.jpg';
+  Ordinary := Parent+'data\Обычная книга.txt';
+  for var Dir in TArray<string>.Create(Attachments,Trash,Notes,ExtractFileDir(Image),ExtractFileDir(Ordinary)) do
+    ForceDirectories(Dir);
+  for var Path in TArray<string>.Create(Book,Image,Ordinary,LibraryDir+'metadata.db',
+    BookDir+'cover.jpg',BookDir+'metadata.opf',Attachments+'Map.txt',Trash+'Deleted.txt',Notes+'Note.txt') do
+    TFile.WriteAllText(Path,ExtractFileName(Path),TEncoding.UTF8);
+  CheckPaths(LibraryDir,[Book,Image]);
+  CheckPaths(Parent,[Book,Image,Ordinary]);
+  CheckPaths(AuthorDir,[Book]);
+  CheckPaths(BookDir,[Book]);
+  CheckPaths(Attachments,nil);
+  CheckPaths(Trash,nil);
+  CheckPaths(Notes,nil);
+  var Selected := Default(TBookImportOptions);
+  Selected.Sources := [BookDir+'cover.jpg',Image,Trash+'Deleted.txt',Notes+'Note.txt',Book];
+  var Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Selected);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require((Scan.ErrorMessage='') and (Scan.Found=2) and SameFileName(Scan.Files[0].Path,Image) and
+      SameFileName(Scan.Files[1].Path,Book),'Selection of individual files bypassed Calibre filters');
+  finally Scan.Free; end;
+  Writeln('PASS manual and live scans respect Calibre boundaries above, inside and below a library');
+end;
+
+procedure CheckLooseFileOpenErrors(const Path: string);
+var Book: TBookRecord; Locked: TFileStream; Source: TStream; Reason: string;
+begin
+  Book := Default(TBookRecord);
+  Book.Folder := ExtractFilePath(Path);
+  Book.FileName := ChangeFileExt(ExtractFileName(Path),'');
+  Book.FileExt := ExtractFileExt(Path);
+  Locked := TFileStream.Create(Path,fmOpenRead or fmShareExclusive);
+  try
+    for var Method := 0 to 1 do
+    begin
+      Reason := '';
+      try
+        if Method=0 then Source:=Book.GetBookStream(True)
+        else Source:=OpenRawBookSource(Book);
+        Source.Free;
+      except
+        on E: Exception do Reason:=E.Message;
+      end;
+      Require(Reason.Contains('занят') and Reason.Contains(ExtractFileName(Path)),
+        'Locked book incorrectly reported missing: '+Reason);
+    end;
+  finally Locked.Free; end;
+  Source:=Book.GetBookStream(True);
+  try Require(Source.Size>0,'Released book did not reopen'); finally Source.Free; end;
+  Book.FileName:='deliberately-absent';
+  Reason:='';
+  try
+    Source:=Book.GetBookStream(True);
+    Source.Free;
+  except
+    on E: Exception do Reason:=E.Message;
+  end;
+  Require(Reason.Contains('не найден') and Reason.Contains(Book.FileName),
+    'Missing book was not reported accurately: '+Reason);
+  Writeln('PASS locked and absent books have distinct diagnostics and a released book reopens');
+end;
+
+procedure CheckMixedImportFailures(const Catalog: IBookCollection; const GoodPath: string);
+var Options: TBookImportOptions; Scan: TBookImportScan; Locked: TFileStream;
+  Unknown, EmptyPath: string;
+begin
+  Options:=Default(TBookImportOptions);
+  Unknown:=GoodPath+'.unknown';
+  TFile.WriteAllText(Unknown,'Valid book with renamed extension',TEncoding.UTF8);
+  Options.Sources:=[Unknown,GoodPath,GoodPath+'.missing'];
+  for var I:=1 to 35 do
+  begin
+    EmptyPath:=GoodPath+'.'+IntToStr(I)+'.txt';
+    TFile.WriteAllBytes(EmptyPath,nil);
+    Options.Sources:=Options.Sources+[EmptyPath];
+  end;
+  Locked:=TFileStream.Create(Unknown,fmOpenRead or fmShareExclusive);
+  try
+    Scan:=TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+    try
+      Scan.Start;
+      Scan.WaitFor;
+      Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,GoodPath),
+        'One inaccessible file aborted the whole preview: '+Scan.ErrorMessage);
+      Require((Scan.WarningCount=37) and (Scan.Warnings.Count=30) and Scan.Warnings[0].Contains(Unknown) and
+        Scan.Warnings[0].Contains('занят') and Scan.Warnings[1].Contains(GoodPath+'.missing') and
+        Scan.Warnings[1].Contains('не найдены') and Scan.Warnings[2].Contains('пуст'),
+        'Preview did not report separate causes for unreadable, missing and empty files');
+    finally Scan.Free; end;
+    var Form:=TfrmBookImport.CreateForCollection(nil,SystemDB.GetCollectionInfo(Catalog.CollectionID),Options.Sources);
+    try
+      var Start:=Form.FindComponent('ScanImport') as TButton;
+      var Problems:=Form.FindComponent('ImportScanProblems') as TButton;
+      Start.OnClick(Start);
+      var Deadline:=GetTickCount64+10000;
+      while not Problems.Visible and (GetTickCount64<Deadline) do
+      begin Application.ProcessMessages; CheckSynchronize(0); Sleep(5); end;
+      Require(Problems.Visible and (Pos('37',Problems.Caption)>0) and
+        (Problems.Top+Problems.Height<=Problems.Parent.ClientHeight),
+        'The preview clipped the report button or displayed a truncated total');
+      var Selection:=Form.SelectedFiles;
+      Require((Length(Selection)=1) and SameFileName(Selection[0],GoodPath),
+        'A warning disabled selection of the good file');
+      Problems.OnClick(Problems);
+      var Report:=Form.FindComponent('BookImportScanReport') as TForm;
+      Require(Assigned(Report) and Report.Visible and Assigned(Report.FindComponent('CopyBookDeletionReport')),
+        'The preview report was not available for copying');
+      var Details:=(Report.FindComponent('BookDeletionReportText') as TMemo).Text;
+      Require((Pos('37',Details)>0) and (Pos('первые 30',Details)>0) and (Pos(Unknown,Details)>0),
+        'Truncation or reason missing from the preview report');
+      Start.OnClick(Start);
+      Require(not Report.Visible,'A new scan kept a stale report open');
+    finally Form.Free; end;
+  finally Locked.Free; end;
+  Options.Sources:=[Unknown,GoodPath];
+  Scan:=TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require((Scan.ErrorMessage='') and (Scan.Found=2) and (Scan.Warnings.Count=0),
+      'Released file with a non-standard extension was not retried');
+  finally Scan.Free; end;
+  Writeln('PASS import preview isolates a locked unknown input, lists causes and retries after release');
+end;
+
 procedure TestUnifiedBookImport(const Catalog: IBookCollection);
 var
   Root, Nested, Other, First, Alias, Edition, PackedFile, Copied: string;
@@ -527,6 +704,9 @@ begin
     Scan.Free;
   end;
   Writeln('PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash');
+  CheckLooseFileOpenErrors(First);
+  CheckCalibreScanScope(Catalog,Root+'\scope\');
+  CheckMixedImportFailures(Catalog,First);
 
   var ReversePattern := TImportFileNamePattern.Parse('{title} - {author}');
   Require(ReversePattern.TryMatch('Одна глава - другая - Иван Петров',ParsedAuthor,ParsedTitle) and
@@ -1599,6 +1779,36 @@ begin
   Writeln('PASS calibre database fallback matches the registered file and leaves metadata.db intact');
   Writeln('PASS calibre card shows its cover and attachments while live scan skips data and trash');
   Writeln('PASS calibre cover source label and per-book choice survive preview recreation without changing either file');
+
+  var NestedCID:=SystemData.CreateCollection('Nested Calibre watch',Root,Root+'nested-calibre.hlc2',
+    CT_EXTERNAL_LOCAL_FB,Settings.SystemFileName[sfGenresFB2]);
+  var NestedStore:=TLiveFolderStore.Create(Root+'nested-live.sqlite');
+  try
+    var AuthorDir:=DatabaseRoot+'Автор\';
+    NestedStore.Add(SystemData.GetCollectionInfo(NestedCID),AuthorDir);
+    var NestedWatch:=NestedStore.Watches[0];
+    ApplyLiveFolder(Root+'nested-live.sqlite',NestedWatch,ReadLiveFolder(AuthorDir),3);
+    // Metadata belonging to one book must not rename an unrelated neighbour.
+    TFile.WriteAllText(DatabaseBook+'metadata.opf',CalibreOPF,TEncoding.UTF8);
+    ApplyLiveFolder(Root+'nested-live.sqlite',NestedWatch,ReadLiveFolder(AuthorDir),2);
+    ApplyLiveFolder(Root+'nested-live.sqlite',NestedWatch,ReadLiveFolder(AuthorDir),0);
+    var NestedCatalog:=SystemData.GetCollection(NestedCID,True);
+    var Matches:=0;
+    for var Item in NestedCatalog.CaptureLocalBooks do
+    begin
+      NestedCatalog.GetBookRecord(Item.Book.BookKey,Book,True);
+      if SameFileName(Book.GetBookFileName,DataFile) or SameFileName(Book.GetBookFileName,SecondFormat) then
+      begin
+        Require(Book.Title='Название из базы','Nested watch lost Calibre database metadata');
+        Inc(Matches);
+      end
+      else Require(SameFileName(Book.GetBookFileName,OtherFile) and (Book.Title='Другая книга'),
+        'Nested watch imported an attachment or assigned metadata to another book');
+    end;
+    Require((Matches=2) and (TOOBookCount(SystemData,NestedCID)=3),'Nested watch lost a book or duplicated a format');
+    Require(THashSHA2.GetHashStringFromFile(DatabaseRoot+'metadata.db')=DatabaseHash,'Nested scan changed metadata.db');
+  finally NestedStore.Free; end;
+  Writeln('PASS nested author watch imports only registered Calibre metadata and repeat scanning is idempotent');
 
   // Optional exact reporter samples. Add each through the same worker that
   // handles the menu and Explorer, into a separate temporary collection.

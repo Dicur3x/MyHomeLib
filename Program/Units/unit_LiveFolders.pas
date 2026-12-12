@@ -49,7 +49,7 @@ type
     FChangedFiles, FSkippedArchiveBooks: Integer;
     FErrorMessage: string;
     FRetryDelay: UInt64;
-    function RefreshCalibreCard(const Source, OpfFile: string; Key: TBookKey): Boolean;
+    function RefreshCalibreCard(const Source, OpfFile, CalibreRoot: string; Key: TBookKey): Boolean;
   protected
     procedure WorkFunction; override;
   public
@@ -102,7 +102,6 @@ uses
   unit_ZipMemberDeletion, unit_CalibreLibrary, unit_FB2PublisherMetadataReader;
 
 const
-  CalibreMetadataName = 'metadata.opf';
   CalibreDatabaseRevision = 'calibre-db';
 
 function LiveFolderStorePath(const ProfileDir: string): string;
@@ -326,33 +325,32 @@ begin
 end;
 
 procedure TLiveFolderCheck.Execute;
-var MetadataName: string;
+var Calibre: TCalibreScanScope;
 begin
   try
-    if FileExists(DeletionNativePath(TPath.Combine(FRoot,CalibreDatabaseName))) then MetadataName := CalibreMetadataName;
+    var IgnoreRoot := Calibre.SkipDirectory(FRoot,True);
     Snapshot := ScanLiveFolder(FRoot,
       function(Path: string): Boolean
       begin
-        // calibre stores this cover beside the book, with its own metadata.opf.
-        if (MetadataName<>'') and SameText(ExtractFileName(Path), CalibreCoverName) and
-          ((CalibreBookID(Path)>0) or FileExists(DeletionNativePath(TPath.Combine(ExtractFilePath(Path), MetadataName)))) then
-          Exit(False);
-        Result := IsLocalImportFormat(ExtractFileExt(Path).ToLowerInvariant);
+        Result := IsLocalImportFormat(ExtractFileExt(Path).ToLowerInvariant) and
+          not Calibre.IsCompanionCover(Path);
       end,
-      function: Boolean begin Result := Terminated; end, MetadataName,
+      function: Boolean begin Result := Terminated; end, CalibreMetadataName,
       function(Path: string): Boolean
-      var Name: string;
       begin
-        Path := ExcludeTrailingPathDelimiter(Path);
-        Name := ExtractFileName(Path);
-        if SameText(Name,CalibreTrashName) or SameText(Name,CalibreNotesName) then Exit(False);
-        Result := (MetadataName='') or not SameText(Name,CalibreDataName) or
-          not IsCalibreBookFolder(FRoot,ExtractFileDir(Path));
+        Result := not IgnoreRoot and not Calibre.SkipDirectory(Path);
       end);
-    if Snapshot.Complete and (MetadataName<>'') then
+    if Snapshot.Complete then
       for var I:=0 to High(Snapshot.Files) do
-        if (Snapshot.Files[I].MetadataRevision='') and (CalibreBookID(Snapshot.Files[I].Path)>0) then
+      begin
+        if Terminated then Abort;
+        var BookPath := Snapshot.Files[I].Path;
+        if (Snapshot.Files[I].MetadataRevision='') and (CalibreBookID(BookPath)=0) then Continue;
+        if Calibre.LibraryForFolder(ExtractFilePath(BookPath))='' then
+          Snapshot.Files[I].MetadataRevision := ''
+        else if Snapshot.Files[I].MetadataRevision='' then
           Snapshot.Files[I].MetadataRevision := CalibreDatabaseRevision;
+      end;
   except
     on E: Exception do
       if not Terminated then ErrorMessage := E.Message;
@@ -412,11 +410,11 @@ begin
   inherited;
 end;
 
-function TLiveFolderApply.RefreshCalibreCard(const Source, OpfFile: string; Key: TBookKey): Boolean;
+function TLiveFolderApply.RefreshCalibreCard(const Source, OpfFile, CalibreRoot: string; Key: TBookKey): Boolean;
 var Before, Updated: TBookRecord; Cycles: TBookSeries; CyclesChanged: Boolean;
   Metadata: TFB2CatalogMetadata;
 begin
-  Result := ReadCompanionMetadata(Source,OpfFile,FWatch.Root,Metadata);
+  Result := ReadCompanionMetadata(Source,OpfFile,CalibreRoot,Metadata);
   if not Result then Exit;
   FCollection.GetBookRecord(Key,Before,True);
   Updated := Before;
@@ -443,6 +441,7 @@ var
   SourceHandle: THandle;
   Attempts: Integer;
   OpfFile, CalibreRoot: string;
+  Calibre: TCalibreScanScope;
   Source: TLiveFolderFile;
   SkippedMembers: TArray<string>;
 begin
@@ -478,9 +477,9 @@ begin
           CalibreRoot := '';
           if Change.Source.MetadataRevision<>'' then
           begin
-            CalibreRoot := FWatch.Root;
+            CalibreRoot := Calibre.LibraryForFolder(ExtractFilePath(Source.Path));
             if Change.Source.MetadataRevision<>CalibreDatabaseRevision then
-              OpfFile := TPath.Combine(ExtractFilePath(Change.Source.Path),CalibreMetadataName);
+              OpfFile := ImportBookOpf(Source.Path);
           end;
           if not Change.AlreadyTracked and
             not FindBookAtPath(Catalog,Info,Change.Source.Path,False,Existing) then
@@ -494,7 +493,7 @@ begin
               FSystemData.RelinkLocalBookSource(Original,Change.Source.Path);
               CollectionCommitted(FWatch.CollectionID);
               if (CalibreRoot<>'') and not IsArchiveExt(Change.Source.Path) then
-                RefreshCalibreCard(Change.Source.Path,OpfFile,Original.BookKey);
+                RefreshCalibreCard(Change.Source.Path,OpfFile,CalibreRoot,Original.BookKey);
               Inc(FChangedFiles);
             end
             else
@@ -503,7 +502,7 @@ begin
           else if Change.MetadataChanged and not IsArchiveExt(Change.Source.Path) and
             FindBookAtPath(Catalog,Info,Change.Source.Path,True,Existing) then
           begin
-            if RefreshCalibreCard(Change.Source.Path,OpfFile,Existing.BookKey) then Inc(FChangedFiles);
+            if RefreshCalibreCard(Change.Source.Path,OpfFile,CalibreRoot,Existing.BookKey) then Inc(FChangedFiles);
           end;
           if Change.ArchiveChanged and (Length(Source.PendingArchiveMembers)>0) then
           begin

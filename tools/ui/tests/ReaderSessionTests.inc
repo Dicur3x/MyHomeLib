@@ -156,7 +156,7 @@ begin
   for var FileName in AliasFiles do TFile.WriteAllText(FileName,ExtractFileName(FileName),TEncoding.UTF8);
   Input:=TMemoryStream.Create;
   try
-    RunExternalToolToStream(FindExternalTool('7za.exe','7zip'),
+    RunExternalToolToStream(FixtureSevenZip,
       ['a','-t7z','-spd','--',AliasArchive,AliasFiles[0],AliasFiles[1],AliasFiles[2]],Input);
   finally Input.Free; end;
   ArchiveReader:=TMHLZip.Create(AliasArchive,True);

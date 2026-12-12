@@ -140,7 +140,7 @@ begin
   Options.OutputRoot:=Settings.AppPath+'packing-fbd-copy';
   Options.DisplayName:='FBD copy';
   Options.Python:=Settings.AppPath+'tools\python\python.exe';
-  Options.SevenZip:=Settings.AppPath+'tools\7zip\7za.exe';
+  Options.SevenZip:=FixtureSevenZip;
   Options.Script:=Settings.AppPath+'tools\bookconvert\pack_collection.py';
   PackedID:=CreateCopy(Options,0);
   VerifyCopy(PackedID);

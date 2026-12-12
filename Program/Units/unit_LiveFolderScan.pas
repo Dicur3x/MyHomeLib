@@ -138,7 +138,7 @@ var
   Paths: TStack<string>;
   Items: TList<TLiveFolderFile>;
   Folder, Name, Path, RootPath: string;
-  MetadataChecked: Boolean;
+  FirstItem: Integer;
   Metadata, Item: TLiveFolderFile;
   Search: TWin32FindData;
   Handle: THandle;
@@ -165,7 +165,7 @@ begin
     begin
       if Assigned(Canceled) and Canceled() then Abort;
       Folder := Paths.Pop;
-      MetadataChecked := MetadataName='';
+      FirstItem := Items.Count;
       Metadata := Default(TLiveFolderFile);
       Handle := FindFirstFile(PChar(DeletionNativePath(IncludeTrailingPathDelimiter(Folder)+'*')), Search);
       if Handle = INVALID_HANDLE_VALUE then
@@ -189,15 +189,11 @@ begin
             end
             else if Assigned(VisitFile) then
               VisitFile(Path, (Int64(Search.nFileSizeHigh) shl 32) or Search.nFileSizeLow)
+            else if (MetadataName<>'') and SameText(Name,MetadataName) then
+              Metadata := ObserveFile(Path)
             else if SupportsFile(Path) then
             begin
-              if not MetadataChecked then
-              begin
-                Metadata := ObserveFile(TPath.Combine(Folder,MetadataName));
-                MetadataChecked := True;
-              end;
               Item := ObserveFile(Path);
-              if Metadata.Ready then Item.MetadataRevision := Metadata.Identity+':'+Metadata.Revision;
               Items.Add(Item);
             end;
           end;
@@ -212,6 +208,15 @@ begin
       finally
         Winapi.Windows.FindClose(Handle);
       end;
+      // The directory may list metadata.opf after its books. Observe it
+      // once if present, without probing every ordinary folder for it.
+      if Metadata.Ready then
+        for var I:=FirstItem to Items.Count-1 do
+        begin
+          Item := Items[I];
+          Item.MetadataRevision := Metadata.Identity+':'+Metadata.Revision;
+          Items[I] := Item;
+        end;
     end;
     if LiveFolderRootIdentity(RootPath) <> Result.RootIdentity then Exit;
     Result.Files := Items.ToArray;
