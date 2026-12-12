@@ -779,6 +779,7 @@ begin
   var OriginalArchiveHash := THashSHA2.GetHashStringFromFile(MixedArchive);
   var ArchiveReport := TStringList.Create;
   var Progress := TImportProgressProbe.Create;
+  var ImportStarted := Now;
   Worker := TImportLocalBookThread.Create(Catalog.CollectionID,[MixedArchive,UnreadableArchive],True);
   try
     Worker.OnSetComment := Progress.RecordComment;
@@ -806,11 +807,16 @@ begin
     Require(not SameFileName(Book.GetBookFileName,UnreadableArchive),'An unreadable archive left a catalogue row');
     if not SameFileName(Book.GetBookFileName,MixedArchive) then Continue;
     Inc(MemberCount);
+    Require((Book.Date >= ImportStarted - 1/86400) and (Book.Date <= Now + 1/86400),
+      'Archive member lost its import time on the way to the catalogue: '+BookAddedText(Book.Date));
+    Require((Frac(Book.Date)=0) or (Pos(FormatDateTime('hh:nn:ss',Book.Date),BookAddedText(Book.Date))>0),
+      'The catalogue hides the time of this import');
     Require(Book.IsLinkedSource and (((Book.FileName='first') and (Book.InsideNo=1)) or
       ((Book.FileName='second') and (Book.InsideNo=3))),'An archive member lost its exact source identity');
   end;
   Require((MemberCount=2) and (THashSHA2.GetHashStringFromFile(MixedArchive)=OriginalArchiveHash),
     'A damaged member blocked other books or changed the original archive');
+  Writeln('PASS catalogue retains the import time of both readable archive members');
   Writeln('PASS archive import skips unreadable entries and preserves readable members and source bytes');
 
   var SevenZipTool := TPath.Combine(Settings.AppPath,'tools\7zip\7z.exe');

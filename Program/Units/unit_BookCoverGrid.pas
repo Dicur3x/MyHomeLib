@@ -3,23 +3,29 @@
 interface
 
 uses Winapi.Windows, Winapi.Messages, System.Classes, System.Types, System.Generics.Collections,
-  Vcl.Controls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Grids, VirtualTrees.Types, BookTreeView;
+  Vcl.Controls, Vcl.ExtCtrls, Vcl.Graphics, Vcl.Grids, VirtualTrees.Types, BookTreeView, unit_Globals;
 
 type
+  TCompareCoverBooks = function(Tag: Integer; Data1, Data2: PBookRecord; PublisherSeries: Boolean): Integer of object;
   TBookCoverGrid = class(TDrawGrid)
   private
     FTree: TBookTree;
     FNodes: TList<PVirtualNode>;
+    FCompare: TCompareCoverBooks;
+    FOrder: TBookSortKey;
+    FSortSource, FSortTarget: TArray<PVirtualNode>;
+    FRunSize, FRunStart, FLeftIndex, FRightIndex, FOutput: Integer;
     FImages: TObjectDictionary<PVirtualNode, TBitmap>;
     FSpineShade: TBitmap;
     FQueue: TQueue<PVirtualNode>;
     FTimer: TTimer;
     FVersion, FActionVersion: UInt64;
-    FIndexing, FIndexStarted, FBookHit: Boolean;
+    FIndexing, FIndexStarted, FBookHit, FPreviewing: Boolean;
     FNextNode, FLoading, FReveal: PVirtualNode;
     FWorker: TThread;
     FAnchor, FTileWidth, FWheelRemainder: Integer;
     FOnRead, FOnDelete: TNotifyEvent;
+    procedure ContinueSort;
     procedure Tick(Sender: TObject);
     procedure UpdateGridSize;
     procedure SelectBook(Index: Integer; Shift: TShiftState);
@@ -37,6 +43,7 @@ type
     procedure RefreshOrder(Tree: TBookTree);
     procedure PreviewRows(Tree: TBookTree; First: Boolean);
     procedure SetCoverSize(Size: Integer);
+    procedure SetGridOrder(const Key: TBookSortKey; Compare: TCompareCoverBooks);
     procedure RefreshCover(Tree: TBookTree; Node: PVirtualNode);
     property Tree: TBookTree read FTree;
     property OnRead: TNotifyEvent read FOnRead write FOnRead;
@@ -45,7 +52,7 @@ type
 
 implementation
 
-uses System.SysUtils, System.Math, System.StrUtils, System.UITypes, VirtualTrees, unit_Globals, dm_user, unit_BookInfoPreview, unit_MHLTheme, unit_FB2Utils;
+uses System.SysUtils, System.Math, System.StrUtils, System.UITypes, VirtualTrees, unit_Consts, dm_user, unit_BookInfoPreview, unit_MHLTheme, unit_FB2Utils;
 
 constructor TBookCoverGrid.Create(AOwner: TComponent);
 const SpineSamples = 8;
@@ -116,12 +123,16 @@ begin
   if FTree <> Tree then Exit;
   if Assigned(FWorker) then FWorker.Terminate;
   FLoading := nil;
+  FSortSource := nil;
+  FSortTarget := nil;
+  FRunSize := 0;
   FNodes.Clear;
   FImages.Clear;
   FQueue.Clear;
   FNextNode := nil;
   FReveal := nil;
   FIndexStarted := False;
+  FPreviewing := False;
   FIndexing := Assigned(FTree);
   if FIndexing then
   begin
@@ -131,6 +142,87 @@ begin
   FAnchor := -1;
   TopRow := 0;
   RowCount := 1;
+  Invalidate;
+end;
+
+procedure TBookCoverGrid.SetGridOrder(const Key: TBookSortKey; Compare: TCompareCoverBooks);
+begin
+  FCompare := Compare;
+  if (FOrder.Tag = Key.Tag) and (FOrder.Direction = Key.Direction) then Exit;
+  FOrder := Key;
+  RefreshOrder(FTree);
+end;
+
+// Group headers cannot participate in a global book sort. Merge only the
+// visible leaf pointers, keeping the previous order usable until the swap.
+// Each slice runs on the UI thread, so nodes never cross thread boundaries.
+procedure TBookCoverGrid.ContinueSort;
+var Started: UInt64; Middle, Stop, C, Count, Focus: Integer;
+  TakeLeft: Boolean; Swap: TArray<PVirtualNode>;
+begin
+  Count := FNodes.Count;
+  Started := GetTickCount64;
+  if FSortSource = nil then
+  begin
+    FSortSource := FNodes.ToArray;
+    SetLength(FSortTarget, Count);
+    FRunStart := 0;
+    FOutput := 0;
+  end;
+  while FRunSize < Count do
+  begin
+    Middle := Min(FRunStart + FRunSize, Count);
+    Stop := Min(FRunStart + 2 * FRunSize, Count);
+    if FOutput = FRunStart then
+    begin
+      FLeftIndex := FRunStart;
+      FRightIndex := Middle;
+    end;
+    while FOutput < Stop do
+    begin
+      if FLeftIndex = Middle then TakeLeft := False
+      else if FRightIndex = Stop then TakeLeft := True
+      else
+      begin
+        C := FCompare(FOrder.Tag, FTree.GetNodeData(FSortSource[FLeftIndex]),
+          FTree.GetNodeData(FSortSource[FRightIndex]), FTree.Tag = PAGE_PUBLISHER_SERIES);
+        if FOrder.Direction = sdDescending then TakeLeft := C >= 0 else TakeLeft := C <= 0;
+      end;
+      if TakeLeft then
+      begin
+        FSortTarget[FOutput] := FSortSource[FLeftIndex];
+        Inc(FLeftIndex);
+      end
+      else
+      begin
+        FSortTarget[FOutput] := FSortSource[FRightIndex];
+        Inc(FRightIndex);
+      end;
+      Inc(FOutput);
+      if ((FOutput and 127) = 0) and (GetTickCount64 - Started >= 8) then Exit;
+    end;
+    FRunStart := Stop;
+    if Stop = Count then
+    begin
+      Swap := FSortSource;
+      FSortSource := FSortTarget;
+      FSortTarget := Swap;
+      FRunSize := FRunSize * 2;
+      FRunStart := 0;
+      FOutput := 0;
+    end;
+  end;
+  System.Move(FSortSource[0], FNodes.List[0], Count * SizeOf(PVirtualNode));
+  FSortSource := nil;
+  FSortTarget := nil;
+  FRunSize := 0;
+  FAnchor := -1;
+  Focus := FNodes.IndexOf(FTree.FocusedNode);
+  if Focus >= 0 then
+  begin
+    Col := Focus mod ColCount;
+    Row := Focus div ColCount;
+  end;
   Invalidate;
 end;
 
@@ -149,6 +241,7 @@ begin
       FIndexing := FNextNode <> nil;
     end;
   end;
+  FPreviewing := True;
   Tick(nil);
   Update;
 end;
@@ -233,6 +326,9 @@ begin
       if GetTickCount64 - Started >= 8 then Break;
     end;
     FIndexing := Assigned(FNextNode);
+    // PreviewRows calls Tick(nil) on a growing list, before its final order.
+    if not FIndexing and not FPreviewing and (FOrder.Tag <> 0) and
+       Assigned(FCompare) and (FNodes.Count > 1) then FRunSize := 1;
     FVersion := FTree.DataVersion;
     UpdateGridSize;
     if RevealIndex >= 0 then
@@ -242,6 +338,7 @@ begin
     end;
     Invalidate;
   end;
+  if (FRunSize > 0) and Assigned(Sender) then ContinueSort;
   if FTree.ActionVersion <> FActionVersion then
   begin
     FActionVersion := FTree.ActionVersion;
@@ -391,6 +488,10 @@ begin
   OffsetRect(Line, 0, TextHeight);
   Subtitle := '';
   if Book^.AuthorCount > 0 then Subtitle := Book^.Authors[0].GetFullName;
+  var Field := FOrder.Tag;
+  if (Field = 0) and (FTree.Header.SortColumn >= 0) and (Length(FTree.SortKeys) > 0) then
+    Field := FTree.SortKeys[0].Tag;
+  if (Field = COL_DATE) and (Book^.Date > 0) then Subtitle := BookAddedText(Book^.Date);
   DrawText(Canvas.Handle, PChar(Subtitle), Length(Subtitle), Line,
     DT_END_ELLIPSIS or DT_SINGLELINE or DT_NOPREFIX);
 end;

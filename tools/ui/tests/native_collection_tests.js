@@ -156,12 +156,16 @@ const explicitViewModes = ['backup-restore', 'library-update-apply', 'library-up
 if (viewsMode !== null && !modes.includes(viewsMode) && !proposalVisualModes.includes(viewsMode) && !explicitViewModes.includes(viewsMode) && !['known-copy-estimates','reader-story','save-host-resume','save-module-restart','save-planning','kindle-save','advanced-save','minimum-save','unified-send','diagnostics-cache-age','paged-export-progress','image-components','catalogue-formats','catalogue-performance','personal-authors','book-output-reset','display-labels','flibrary-quality','first-book-list','first-book-list-large','image-quality-dialog','refactor-audit','native-folder-picker','cancel-interactive','export-cancel-interactive','legacy-import-interactive','reader-filter','reader-main-filter','reader-chapters','packing-fbd','sql-catalogue-download'].includes(viewsMode)) throw new Error(`Unknown view scenario: ${viewsMode}`);
 const requiredViews = {
   "unified-book-import": [
+    "PASS catalogue retains the import time of both readable archive members",
     "PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash",
     "PASS locked and absent books have distinct diagnostics and a released book reopens",
     "PASS manual and live scans respect Calibre boundaries above, inside and below a library",
     "PASS import preview isolates a locked unknown input, lists causes and retries after release"
   ],
-  "cover-grid": ["PASS cover mode keeps the tree selection and visible group marks across views"],
+  "cover-grid": [
+    "PASS cover sorting preserves grouped lists, follows table order and distinguishes imports within a day",
+    "PASS cover mode keeps the tree selection and visible group marks across views"
+  ],
   "fbd-copies": ["PASS FBD preview, metadata, cover, byte-exact ZIP, standalone descriptor and collisions",
     "PASS adjacent FBD uses the source name, is discovered by the catalogue, and preserves old files"],
   "scan-cover-choices": ["PASS scan cover page, custom image, reset, invalid page fallback and original PDF identity",

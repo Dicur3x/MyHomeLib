@@ -917,7 +917,7 @@ begin
     AddItem(lvFileInfo, rstrFolder, bookInfo.Folder, GroupID);
     AddItem(lvFileInfo, rstrFile, bookInfo.FileName, GroupID);
     AddItem(lvFileInfo, rstrSize, GetFormattedSize(bookInfo.Size, True), GroupID);
-    AddItem(lvFileInfo, rstrAdded, DateToStr(bookInfo.Date), GroupID);
+    AddItem(lvFileInfo, rstrAdded, BookAddedText(bookInfo.Date), GroupID);
   end;
 
   if Trim(bookInfo.KeyWords) <> '' then

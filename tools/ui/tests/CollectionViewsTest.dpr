@@ -6729,7 +6729,91 @@ end;
 
 procedure TestCoverGridAndGroupMarks;
 var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
-  SizePicker: TComboBox; ModeButton: TRadioButton; OriginalPPI: Integer;
+  SizePicker, SortPicker: TComboBox; Direction, GroupButton: TButton;
+  ModeButton: TRadioButton; OriginalPPI: Integer;
+
+  procedure WaitGrid;
+  begin
+    for var I := 1 to 15 do
+    begin
+      Application.ProcessMessages;
+      Sleep(12);
+    end;
+  end;
+
+  procedure ChooseOrder(Tag: Integer);
+  begin
+    SortPicker.ItemIndex := SortPicker.Items.IndexOfObject(TObject(NativeInt(Tag)));
+    Require((SortPicker.ItemIndex >= 0) and SortPicker.Enabled, 'Missing cover sort field '+IntToStr(Tag));
+    SortPicker.OnChange(SortPicker);
+    WaitGrid;
+  end;
+
+  function ClickFirst: PVirtualNode;
+  var Bounds: TRect; Pos: LPARAM;
+  begin
+    Bounds := Grid.CellRect(0,0);
+    Pos := MakeLParam(Bounds.Left+8, Bounds.Top+8);
+    Grid.Perform(WM_LBUTTONDOWN, MK_LBUTTON, Pos);
+    Grid.Perform(WM_LBUTTONUP, 0, Pos);
+    Result := Tree.FocusedNode;
+  end;
+
+  procedure TestOrder(Grouped: Boolean);
+  var N, First, Latest, Earliest: PVirtualNode; Data: PBookRecord; Count, DateCol: Integer;
+      Day: TDateTime;
+  begin
+    Day := EncodeDate(2026,12,12);
+    Require(BookAddedText(Day)=DateToStr(Day), 'Date-only imports gained an invented time');
+    Count := 0;
+    First := nil; Latest := nil; Earliest := nil;
+    N := Tree.GetFirstVisible;
+    while Assigned(N) do
+    begin
+      Data := Tree.GetNodeData(N);
+      if Data^.NodeType = ntBookInfo then
+      begin
+        Inc(Count);
+        if First = nil then First := N;
+        if Count = 2 then Earliest := N;
+        Data^.Date := Day + EncodeTime(10,11,12,0);
+        if Count = 2 then Data^.Date := Day + EncodeTime(8,11,12,0)
+        else if (Latest = nil) or
+          (Data^.BookKey.BookID > PBookRecord(Tree.GetNodeData(Latest))^.BookKey.BookID) then Latest := N;
+      end;
+      N := Tree.GetNextVisible(N);
+    end;
+    Require(Count >= 3, 'Cover test requires three visible books, got '+IntToStr(Count));
+    Node := ClickFirst;
+    ChooseOrder(COL_DATE);
+    Require((Tree.FocusedNode=Node) and Tree.Selected[Node], 'Sorting lost the focused book');
+    Require(Direction.Enabled and (Direction.Caption='↓') and (SortPicker.Text='Сначала новые'),
+      'Date choice did not show the newest-first direction');
+    Require(ClickFirst=Latest,'Wrong first cover on the same day or at an identical time');
+    Direction.Click;
+    WaitGrid;
+    Require((Direction.Caption='↑') and (SortPicker.Text='Сначала старые') and
+      (ClickFirst=Earliest), 'Reversing the date did not show the earliest import');
+    TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;
+    Require(not SortPicker.Visible and not Direction.Visible and (Tree.FocusedNode=Earliest),
+      'List switch lost the focused book or exposed cover controls');
+    if Grouped then Require(Tree.Header.SortColumn=NoColumn,'Cover order changed the grouping')
+    else
+    begin
+      DateCol := Tree.Header.SortColumn;
+      Require((DateCol>=0) and (Tree.Header.Columns[DateCol].Tag=COL_DATE) and
+        (Tree.GetFirstVisible=Earliest), 'Flat list did not retain the cover order');
+      Require(Pos('08:11:12',Tree.Text[Earliest,DateCol])>0, 'Table omitted the time added');
+      Tree.UpdateSortKey(COL_DATE,False);
+      frmMain.SortLoadedBooks(Tree);
+    end;
+    ModeButton.Checked := True;
+    WaitGrid;
+    if Grouped then Require(ClickFirst=Earliest,'Grouped covers forgot their order')
+    else Require((SortPicker.Text='Сначала новые') and (ClickFirst=Latest),'Header sort not reflected in covers');
+    ChooseOrder(0);
+    Require(not Direction.Enabled and (ClickFirst=First), 'Reset did not restore original order');
+  end;
 
   procedure CheckCoverResampling;
   var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
@@ -6779,6 +6863,9 @@ begin
   ModeButton := TRadioButton(frmMain.FindComponent('BookCoverModeButton'));
   ModeButton.Checked := True;
   SizePicker := frmMain.FindComponent('BookCoverSize') as TComboBox;
+  SortPicker := frmMain.FindComponent('BookCoverSort') as TComboBox;
+  Direction := frmMain.FindComponent('BookCoverDirection') as TButton;
+  GroupButton := frmMain.FindComponent('GroupBooksButton') as TButton;
   OriginalPPI := frmMain.PixelsPerInch;
   try
     for var PPI in [96,144,192] do
@@ -6789,6 +6876,10 @@ begin
         (SizePicker.Left>=ModeButton.BoundsRect.Right) and
         (Abs(2*SizePicker.Top+SizePicker.Height-(2*ModeButton.Top+ModeButton.Height))<=1),
         'The cover size picker is not centered alongside the mode switch at DPI '+IntToStr(PPI));
+      Require(SortPicker.Visible and Direction.Visible and
+        (SortPicker.Left>=SizePicker.BoundsRect.Right) and (SortPicker.Width>0) and
+        (Direction.Left>=SortPicker.BoundsRect.Right) and
+        (Direction.BoundsRect.Right<=GroupButton.Left), 'Cover sort controls overlap at DPI '+IntToStr(PPI));
     end;
   finally
     frmMain.ScaleForPPI(OriginalPPI);
@@ -6822,8 +6913,17 @@ begin
     (Node^.CheckState = csCheckedNormal), 'Returning to list lost the book or its check mark');
   TMenuItem(frmMain.FindComponent('miClearVisibleGroupBooks')).Click;
   Require(Node^.CheckState = csUncheckedNormal, 'The group command did not clear the mark');
-  TRadioButton(frmMain.FindComponent('BookCoverModeButton')).Checked := True;
+  if Settings.TreeModes[Tree.Tag]<>tmTree then frmMain.btnSwitchTreeModeClick(nil);
+  ModeButton.Checked := True;
+  WaitGrid;
+  TestOrder(True);
+  frmMain.btnSwitchTreeModeClick(nil);
+  WaitGrid;
+  TestOrder(False);
+  ChooseOrder(COL_TITLE);
   ShowPage(PAGE_SERIES);
+  Require(SortPicker.ItemIndex=0, 'Cover sort leaked across tabs');
+  Writeln('PASS cover sorting preserves grouped lists, follows table order and distinguishes imports within a day');
   Require(Grid.Visible and (Grid.Tree = frmMain.tvBooksS) and Tree.Visible,
     'Cover view did not follow the active catalogue tab');
   TRadioButton(frmMain.FindComponent('BookListModeButton')).Checked := True;

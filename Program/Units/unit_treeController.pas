@@ -86,6 +86,7 @@ type
     procedure DownloadsSaveNode(Sender: TBaseVirtualTree; Node: PVirtualNode; Stream: TStream);
 
   public
+    function CompareBookField(Tag: Integer; Data1, Data2: PBookRecord; PublisherSeries: Boolean): Integer;
     property CancelCheck: TFunc<Boolean> read FCancelCheck write FCancelCheck;
     property LastOpened: TFunc<PBookRecord, TDateTime> read FLastOpened write FLastOpened;
     constructor Create(SystemData: ISystemData);
@@ -417,7 +418,7 @@ begin
     COL_SIZE:
       Result := GetFormattedSize(Data^.Size);
     COL_DATE:
-      Result := DateToStr(Data^.Date);
+      Result := BookAddedText(Data^.Date);
     COL_GENRE:
       Result := TGenresHelper.GetList(Data^.Genres);
     COL_TYPE:
@@ -693,38 +694,56 @@ begin
   end;
 end;
 
+function TTreeController.CompareBookField(Tag: Integer; Data1, Data2: PBookRecord;
+  PublisherSeries: Boolean): Integer;
+begin
+  Result := 0;
+  case Tag of
+    COL_AUTHOR:  Result := CompareStr(TAuthorsHelper.GetList(Data1^.Authors), TAuthorsHelper.GetList(Data2^.Authors));
+    COL_TITLE:   Result := CompareStr(Data1^.Title, Data2^.Title);
+    COL_PUBLISHER_SERIES: Result := CompareStr(TSeriesHelper.GetList(Data1^.PublisherSeries),TSeriesHelper.GetList(Data2^.PublisherSeries));
+    COL_PUBLISHER: Result := CompareStr(Data1^.Publisher, Data2^.Publisher);
+    COL_TRANSLATORS: Result := CompareStr(Data1^.Translators, Data2^.Translators);
+    COL_CITY: Result := CompareStr(Data1^.City, Data2^.City);
+    COL_PUBYEAR: Result := CompareInt(Data1^.PubYear, Data2^.PubYear);
+    COL_ISBN: Result := CompareStr(Data1^.ISBN, Data2^.ISBN);
+    COL_PROGRESS: Result := CompareInt(EnsureRange(Data1^.Progress, 0, 100),
+      EnsureRange(Data2^.Progress, 0, 100));
+    COL_LAST_OPENED:
+      if Assigned(FLastOpened) then Result := CompareDate(FLastOpened(Data1), FLastOpened(Data2));
+    COL_SERIES:  Result := CompareStr(Data1^.Series, Data2^.Series);
+    COL_NO:
+      if PublisherSeries then Result := CompareSeqNumber(Data1^.PublisherSeqNumber, Data2^.PublisherSeqNumber)
+      else Result := CompareSeqNumber(Data1^.SeqNumber, Data2^.SeqNumber);
+    COL_SIZE:    Result := CompareInt(Data1^.Size, Data2^.Size);
+    COL_RATE:    Result := CompareInt(Data1^.Rate, Data2^.Rate);
+    COL_GENRE:   Result := CompareStr(TGenresHelper.GetList(Data1^.Genres), TGenresHelper.GetList(Data2^.Genres));
+    COL_DATE:
+      begin
+        Result := CompareDate(Data1^.Date, Data2^.Date);
+        // Several local imports can share one clock tick. Don't let a
+        // previous title sort shuffle them; leave date-only INPX ties alone.
+        if (Result = 0) and (Frac(Data1^.Date) <> 0) then
+        begin
+          Result := CompareInt(Data1^.BookKey.DatabaseID, Data2^.BookKey.DatabaseID);
+          if Result = 0 then Result := CompareInt(Data1^.BookKey.BookID, Data2^.BookKey.BookID);
+        end;
+      end;
+    COL_LANG:    Result := CompareStr(Data1^.Lang, Data2^.Lang);
+    COL_LIBRATE: Result := CompareInt(Data1^.LibRate, Data2^.LibRate);
+    COL_LIBID:   Result := CompareInt(StrToIntDef(Data1^.DisplayLibID, 0), StrToIntDef(Data2^.DisplayLibID, 0));
+    COL_COLLECTION: Result := CompareStr(Data1^.CollectionName, Data2^.CollectionName);
+    COL_TYPE:   Result := CompareStr(Data1^.GetFileType, Data2^.GetFileType);
+  end;
+end;
+
 procedure TTreeController.BooksCompareNodes(Sender: TBaseVirtualTree; Node1, Node2: PVirtualNode; Column: TColumnIndex; var Result: Integer);
 var
   Data1, Data2: PBookRecord;
   Number1, Number2: Integer; Tree: TBookTree; Key: TBookSortKey;
   function CompareColumn(Tag: Integer): Integer;
   begin
-    Result := 0;
-    case Tag of
-      COL_AUTHOR:  Result := CompareStr(TAuthorsHelper.GetList(Data1^.Authors), TAuthorsHelper.GetList(Data2^.Authors));
-      COL_TITLE:   Result := CompareStr(Data1^.Title, Data2^.Title);
-      COL_PUBLISHER_SERIES: Result := CompareStr(TSeriesHelper.GetList(Data1^.PublisherSeries),TSeriesHelper.GetList(Data2^.PublisherSeries));
-      COL_PUBLISHER: Result := CompareStr(Data1^.Publisher, Data2^.Publisher);
-      COL_TRANSLATORS: Result := CompareStr(Data1^.Translators, Data2^.Translators);
-      COL_CITY: Result := CompareStr(Data1^.City, Data2^.City);
-      COL_PUBYEAR: Result := CompareInt(Data1^.PubYear, Data2^.PubYear);
-      COL_ISBN: Result := CompareStr(Data1^.ISBN, Data2^.ISBN);
-      COL_PROGRESS: Result := CompareInt(EnsureRange(Data1^.Progress, 0, 100),
-        EnsureRange(Data2^.Progress, 0, 100));
-      COL_LAST_OPENED:
-        if Assigned(FLastOpened) then Result := CompareDate(FLastOpened(Data1), FLastOpened(Data2));
-      COL_SERIES:  Result := CompareStr(Data1^.Series, Data2^.Series);
-      COL_NO:      Result := CompareSeqNumber(Number1, Number2);
-      COL_SIZE:    Result := CompareInt(Data1^.Size, Data2^.Size);
-      COL_RATE:    Result := CompareInt(Data1^.Rate, Data2^.Rate);
-      COL_GENRE:   Result := CompareStr(TGenresHelper.GetList(Data1^.Genres), TGenresHelper.GetList(Data2^.Genres));
-      COL_DATE:    Result := CompareDate(Data1^.Date, Data2^.Date);
-      COL_LANG:    Result := CompareStr(Data1^.Lang, Data2^.Lang);
-      COL_LIBRATE: Result := CompareInt(Data1^.LibRate, Data2^.LibRate);
-      COL_LIBID:   Result := CompareInt(StrToIntDef(Data1^.DisplayLibID, 0), StrToIntDef(Data2^.DisplayLibID, 0));
-      COL_COLLECTION: Result := CompareStr(Data1^.CollectionName, Data2^.CollectionName);
-      COL_TYPE:   Result := CompareStr(Data1^.GetFileType, Data2^.GetFileType);
-    end;
+    Result := CompareBookField(Tag, Data1, Data2, Sender.Tag = PAGE_PUBLISHER_SERIES);
   end;
 begin
   if SortCancelled(Sender) then

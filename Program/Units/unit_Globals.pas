@@ -444,6 +444,7 @@ type
   function PosChr(aCh: Char; const S: string): Integer;
   function CompareInt(i1, i2: Integer): Integer; inline;
   function CompareSeqNumber(i1, i2: Integer): Integer; inline;
+  function BookAddedText(Value: TDateTime): string;
   function CompareDate(d1, d2: TDateTime): Integer; inline;
 
   function GenerateBookLocation(const FullName: string): string;
@@ -1644,6 +1645,13 @@ begin
     if Result[Length(Result)] <> '/' then
       Result := Result + '/';
   end;
+end;
+
+function BookAddedText(Value: TDateTime): string;
+begin
+  Result := DateToStr(Value);
+  // A date-only INPX record has no known time of day.
+  if Frac(Value) <> 0 then Result := Result + FormatDateTime(' hh:nn:ss', Value);
 end;
 
 function CompareDate(d1, d2: TDateTime): Integer;

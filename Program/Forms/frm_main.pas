@@ -828,7 +828,9 @@ type
     FBookModeBar: TPanel;
     FListModeButton, FCoverModeButton: TRadioButton;
     FGroupBooksButton: TButton;
-    FCoverSize: TComboBox;
+    FCoverSize, FCoverSort: TComboBox;
+    FCoverDirection: TButton;
+    FCoverOrders: array[0..PAGE_PUBLISHERS] of TBookSortKey;
     FBookModeMenu: TMenuItem;
     FCoverMode: Boolean;
     FSearchPreviewBook: TBookKey;
@@ -900,6 +902,8 @@ type
     procedure UpdateBookModeBar;
     procedure BookModeClick(Sender: TObject);
     procedure BookCoverSizeChanged(Sender: TObject);
+    procedure CoverSortChanged(Sender: TObject);
+    procedure SyncCoverSort(Tree: TBookTree);
     procedure AlignBookCoverSize(Sender: TWinControl; Control: TControl;
       var NewLeft, NewTop, NewWidth, NewHeight: Integer; var AlignRect: TRect;
       AlignInfo: TAlignInfo);
@@ -2437,6 +2441,11 @@ end;
 procedure TfrmMain.CreateBookModeBar;
 var Item: TMenuItem; GroupMenu: TPopupMenu;
 
+  procedure AddSort(Field: Integer; const Caption: string);
+  begin
+    FCoverSort.Items.AddObject(Caption, TObject(NativeInt(Field)));
+  end;
+
   function ModeButton(const ControlName, Text: string; Left, Width: Integer): TRadioButton;
   begin
     Result := TRadioButton.Create(Self);
@@ -2490,6 +2499,47 @@ begin
   FCoverSize.OnChange := BookCoverSizeChanged;
   FCoverSize.Hint := 'Размер обложек';
   FCoverSize.ShowHint := True;
+  FCoverSort := TComboBox.Create(Self);
+  FCoverSort.Name := 'BookCoverSort';
+  FCoverSort.Visible := False;
+  FCoverSort.Parent := FBookModeBar;
+  FCoverSort.Style := csDropDownList;
+  FCoverSort.Align := alCustom;
+  FCoverSort.DropDownCount := 12;
+  FCoverSort.Hint := 'Сортировка обложек';
+  FCoverSort.ShowHint := True;
+  AddSort(0, 'Исходный порядок');
+  AddSort(COL_TITLE, 'По названию');
+  AddSort(COL_AUTHOR, 'По автору');
+  AddSort(COL_SERIES, 'По серии');
+  AddSort(COL_NO, 'По номеру в серии');
+  AddSort(COL_DATE, 'Сначала новые');
+  AddSort(-COL_DATE, 'Сначала старые');
+  AddSort(COL_LAST_OPENED, 'По дате открытия');
+  AddSort(COL_PUBYEAR, 'По году издания');
+  AddSort(COL_RATE, 'По моей оценке');
+  AddSort(COL_LIBRATE, 'По рейтингу');
+  AddSort(COL_PROGRESS, 'По прогрессу чтения');
+  AddSort(COL_SIZE, 'По размеру файла');
+  AddSort(COL_TYPE, 'По формату');
+  AddSort(COL_LANG, 'По языку');
+  AddSort(COL_GENRE, 'По жанру');
+  AddSort(COL_PUBLISHER, 'По издательству');
+  AddSort(COL_PUBLISHER_SERIES, 'По издательской серии');
+  AddSort(COL_TRANSLATORS, 'По переводчикам');
+  AddSort(COL_CITY, 'По городу издания');
+  AddSort(COL_ISBN, 'По ISBN');
+  AddSort(COL_COLLECTION, 'По коллекции');
+  AddSort(COL_LIBID, 'По номеру книги');
+  FCoverSort.ItemIndex := 0;
+  FCoverSort.OnChange := CoverSortChanged;
+  FCoverDirection := TButton.Create(Self);
+  FCoverDirection.Name := 'BookCoverDirection';
+  FCoverDirection.Visible := False;
+  FCoverDirection.Parent := FBookModeBar;
+  FCoverDirection.Align := alCustom;
+  FCoverDirection.ShowHint := True;
+  FCoverDirection.OnClick := CoverSortChanged;
   FGroupBooksButton := TButton.Create(Self);
   FGroupBooksButton.Name := 'GroupBooksButton';
   FGroupBooksButton.Parent := FBookModeBar;
@@ -2528,7 +2578,24 @@ procedure TfrmMain.AlignBookCoverSize(Sender: TWinControl; Control: TControl;
   var NewLeft, NewTop, NewWidth, NewHeight: Integer; var AlignRect: TRect;
   AlignInfo: TAlignInfo);
 begin
-  NewLeft := AlignRect.Left + MulDiv(4, Sender.CurrentPPI, 96);
+  var Gap := MulDiv(4, Sender.CurrentPPI, 96);
+  var Arrow := MulDiv(30, Sender.CurrentPPI, 96);
+  var Room := Max(0, AlignRect.Width - 4 * Gap - Arrow);
+  var SizeWidth := Min(MulDiv(107, Sender.CurrentPPI, 96), Room * 2 div 5);
+  var SortWidth := Min(MulDiv(180, Sender.CurrentPPI, 96), Room - SizeWidth);
+  NewLeft := AlignRect.Left + Gap;
+  if Control = FCoverSize then NewWidth := SizeWidth
+  else
+  begin
+    Inc(NewLeft, SizeWidth + Gap);
+    if Control = FCoverSort then NewWidth := SortWidth
+    else
+    begin
+      Inc(NewLeft, SortWidth + Gap);
+      NewWidth := Arrow;
+      NewHeight := Min(AlignRect.Height, FCoverSize.Height + 2);
+    end;
+  end;
   NewTop := AlignRect.Top + Max(0, (AlignRect.Height - NewHeight) div 2);
 end;
 
@@ -2556,10 +2623,17 @@ begin
   FBookModeMenu.Enabled := True;
   FBookModeMenu.Checked := FCoverMode;
   FCoverSize.Visible := FCoverMode;
+  FCoverSort.Visible := FCoverMode;
+  FCoverDirection.Visible := FCoverMode;
   FGroupBooksButton.Visible := ActiveNavigationSelector <> nil;
   if ActiveView = AuthorsView then FGroupBooksButton.Caption := 'Книги автора ▾'
   else FGroupBooksButton.Caption := 'Книги серии ▾';
-  if FCoverMode then FCoverGrid.Attach(Tree) else FCoverGrid.Attach(nil);
+  if FCoverMode then
+  begin
+    FCoverGrid.Attach(Tree);
+    SyncCoverSort(Tree);
+  end
+  else FCoverGrid.Attach(nil);
 end;
 
 procedure TfrmMain.BookModeClick(Sender: TObject);
@@ -2587,6 +2661,77 @@ procedure TfrmMain.BookCoverSizeChanged(Sender: TObject);
 const Sizes: array[0..2] of Integer = (100, 132, 174);
 begin
   if FCoverSize.ItemIndex >= 0 then FCoverGrid.SetCoverSize(Sizes[FCoverSize.ItemIndex]);
+end;
+
+procedure TfrmMain.SyncCoverSort(Tree: TBookTree);
+var Key: TBookSortKey;
+begin
+  if not Assigned(FCoverGrid) or (FCoverGrid.Tree <> Tree) then Exit;
+  Key := FCoverOrders[Tree.Tag];
+  FCoverGrid.SetGridOrder(Key, FController.CompareBookField);
+  if (Key.Tag = 0) and (Tree.Header.SortColumn >= 0) and
+     (Length(Tree.SortKeys) > 0) then Key := Tree.SortKeys[0];
+  if (Key.Tag = COL_DATE) and (Key.Direction = sdAscending) then Key.Tag := -COL_DATE;
+  FCoverSort.ItemIndex := Max(0, FCoverSort.Items.IndexOfObject(TObject(NativeInt(Key.Tag))));
+  FCoverSort.Enabled := not FBookListLoading;
+  FCoverDirection.Enabled := FCoverSort.Enabled and (FCoverSort.ItemIndex > 0);
+  if Key.Direction = sdDescending then
+  begin
+    FCoverDirection.Caption := '↓';
+    FCoverDirection.Hint := 'По убыванию. Нажмите для сортировки по возрастанию';
+  end
+  else
+  begin
+    FCoverDirection.Caption := '↑';
+    FCoverDirection.Hint := 'По возрастанию. Нажмите для сортировки по убыванию';
+  end;
+end;
+
+procedure TfrmMain.CoverSortChanged(Sender: TObject);
+var Tree: TBookTree; Key: TBookSortKey; UseList: Boolean;
+begin
+  Tree := FCoverGrid.Tree;
+  if not Assigned(Tree) or (FCoverSort.ItemIndex < 0) then Exit;
+  if FFormBusy or FBookListLoading then
+  begin
+    SyncCoverSort(Tree);
+    Exit;
+  end;
+  Key.Tag := Integer(NativeInt(FCoverSort.Items.Objects[FCoverSort.ItemIndex]));
+  Key.Direction := sdAscending;
+  if Abs(Key.Tag) = COL_DATE then
+  begin
+    if (Key.Tag > 0) <> (Sender = FCoverDirection) then Key.Direction := sdDescending;
+    Key.Tag := COL_DATE;
+  end
+  else if (Sender = FCoverDirection) and (FCoverOrders[Tree.Tag].Direction = sdAscending) then
+    Key.Direction := sdDescending;
+  UseList := False;
+  if Settings.TreeModes[Tree.Tag] = tmFlat then
+  begin
+    UseList := Key.Tag = 0;
+    for var I := 0 to Tree.Header.Columns.Count - 1 do
+      if Tree.Header.Columns[I].Tag = Key.Tag then UseList := True;
+  end;
+  // Share the table's sort keys when possible. A grouped table or a hidden
+  // column needs a grid-only order; don't change the user's column layout.
+  if UseList then
+  begin
+    if Key.Tag = 0 then Tree.SortKeys := nil
+    else
+    begin
+      if (Sender = FCoverDirection) or (Length(Tree.SortKeys) = 0) or
+         (Tree.SortKeys[0].Tag <> Key.Tag) then Tree.UpdateSortKey(Key.Tag, False);
+      if (Key.Tag = COL_DATE) and (Tree.SortKeys[0].Direction <> Key.Direction) then
+        Tree.UpdateSortKey(Key.Tag, False);
+    end;
+    SortLoadedBooks(Tree);
+  end
+  else
+  begin
+    FCoverOrders[Tree.Tag] := Key;
+    SyncCoverSort(Tree);
+  end;
 end;
 
 procedure TfrmMain.GroupBooksClick(Sender: TObject);
@@ -7605,7 +7750,9 @@ end;
 
 procedure TfrmMain.SyncBookViewSort(Tree: TBookTree);
 begin
+  FCoverOrders[Tree.Tag] := Default(TBookSortKey);
   UpdateBookViewSortHeader(Tree, Settings.TreeModes[Tree.Tag] = tmFlat);
+  SyncCoverSort(Tree);
   FSortSettings[Tree.Tag].Column := Tree.Header.SortColumn;
   FSortSettings[Tree.Tag].Direction := Tree.Header.SortDirection;
 end;
@@ -7725,6 +7872,7 @@ begin
   if Primary >= 0 then Tree.Header.SortDirection := Tree.SortKeys[0].Direction
   else begin Tree.Header.SortDirection := sdAscending; Tree.SortKeys := nil; end;
   FSortSettings[Tree.Tag].Column := Primary; FSortSettings[Tree.Tag].Direction := Tree.Header.SortDirection;
+  FCoverOrders[Tree.Tag] := Default(TBookSortKey);
   SortVisibleTree(Tree, Primary, Tree.Header.SortDirection);
   if Assigned(FCoverGrid) then FCoverGrid.RefreshOrder(Tree);
   if FBookListCancelled then
@@ -7733,6 +7881,7 @@ begin
     Tree.Header.SortColumn := NoColumn;
     FSortSettings[Tree.Tag].Column := NoColumn;
   end;
+  SyncCoverSort(Tree);
 end;
 
 procedure TfrmMain.SortVisibleTree(Tree: TBaseVirtualTree; Column: TColumnIndex;
@@ -10552,6 +10701,7 @@ begin
   FBookListCancelled := False;
   FBookListInput := False;
   FStreamingTree := Tree;
+  SyncCoverSort(Tree);
   Iterator := nil;
   Inc(FBookInfoUpdateCount);
   SavedCursor := Screen.Cursor;
@@ -10597,6 +10747,7 @@ begin
     Screen.Cursor := SavedCursor;
     FBookListLoading := False;
     Dec(FBookInfoUpdateCount);
+    SyncCoverSort(Tree);
   end;
   if FBookListCancelled then StatusMessage := 'Загрузка списка отменена';
   ClearFilteredBookFocus(Tree);
@@ -15519,6 +15670,7 @@ begin
   end;
 
   SaveColumns;
+  SyncCoverSort(Tree);
 end;
 
 function TfrmMain.OnHelpHandler(Command: Word; Data: NativeInt; var CallHelp: Boolean): Boolean;
