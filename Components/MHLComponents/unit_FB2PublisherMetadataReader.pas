@@ -63,10 +63,6 @@ uses
   unit_FB2MetadataRecovery, unit_FB2Encoding;
 
 const
-  FB2_NAMESPACE = 'http://www.gribuser.ru/xml/fictionbook/2.0';
-  FB2_NAMESPACE_21 = 'http://www.gribuser.ru/xml/fictionbook/2.1';
-  FB2_NAMESPACE_22 = 'http://www.gribuser.ru/xml/fictionbook/2.2';
-  FB2_NAMESPACE_201 = 'http://www.gribuser.ru/xml/fictionbook/2.01';
   INPUT_BUFFER_SIZE = 8192;
 
 type
@@ -151,9 +147,7 @@ end;
 
 function IsFB2Namespace(const Value: string): Boolean;
 begin
-  Result := (Value = '') or (Value = FB2_NAMESPACE) or
-    (Value = FB2_NAMESPACE_21) or (Value = FB2_NAMESPACE_22) or
-    (Value = FB2_NAMESPACE_201);
+  Result := (Value = '') or IsKnownFB2Namespace(Value);
 end;
 
 constructor TMetadataHandler.Create;

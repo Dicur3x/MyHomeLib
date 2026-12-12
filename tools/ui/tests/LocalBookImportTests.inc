@@ -1166,6 +1166,72 @@ begin
   Writeln('PASS live folders import healthy EPUB, TXT and HTML, remember failed archive entries and retry only them after a change');
 end;
 
+// Compare the saved catalogue with the actual second-pass command. An empty
+// field absent from the source is expected and must not require another pass.
+procedure CheckImportMetadataParity(const SystemData: ISystemData;
+  const Profile, Root, EpubPath, Fb2: string);
+  procedure Compare(const Tag: string; const Paths: TArray<string>);
+  var Counts:TMetadataSyncCounts; Plan:TCollectionMetadataPlan;
+  begin
+    var Books:=Root+Tag+'\';
+    ForceDirectories(Books);
+    var ID:=SystemData.CreateCollection(Tag,Books,Root+Tag+'.hlc2',
+      CT_EXTERNAL_LOCAL_FB,Settings.SystemFileName[sfGenresFB2]);
+    var Worker:=TLocalImportProbe.Create(ID,Paths);
+    Worker.Profile:=Profile;
+    var Messages:=TStringList.Create;
+    try
+      TOORun(Worker,False,Messages);
+      if Messages.Count>1 then Writeln('METADATA report ',Messages.Text);
+      Require(Worker.Success and Worker.CommittedChanges,'First metadata pass failed for '+Tag);
+    finally Messages.Free; Worker.Free; end;
+    var Catalog:=SystemData.GetCollection(ID,True);
+    if Tag='first-pass' then
+      for var Item in Catalog.CaptureLocalBooks do
+        if Item.Book.FileExt='.fb2' then
+        begin
+          Require((Item.Book.AuthorCount=1) and (Item.Book.Authors[0].LastName='Псевдоним'),
+            'First pass lost an author identified by nickname only');
+          Require(Item.Book.Annotation='Описание книги.'+sLineBreak+sLineBreak+'Вторая строка.',
+            'Nested or inline annotation text was lost: '+Item.Book.Annotation);
+        end;
+    Plan:=PreviewCollectionMetadata(Catalog,[msfPublisher..msfAnnotation],Counts);
+    try
+      Writeln('METADATA ',Tag,' inputs=',Length(Paths),' checked=',Counts.BooksChecked,
+        ' read=',Counts.FilesRead,' failed=',Counts.BooksFailed,' planned=',Counts.BooksPlanned,
+        ' publisher=',Counts.FieldCounts[msfPublisher],' city=',Counts.FieldCounts[msfCity],
+        ' year=',Counts.FieldCounts[msfPubYear],' isbn=',Counts.FieldCounts[msfISBN],
+        ' translators=',Counts.FieldCounts[msfTranslators],' annotation=',Counts.FieldCounts[msfAnnotation]);
+      Flush(Output);
+      Require(Assigned(Plan) and (Counts.BooksChecked=Length(Paths)) and (Counts.BooksFailed=0) and
+        (Counts.BooksPlanned=0),'Refresh after import found missing fields or unreadable books in '+Tag);
+    finally Plan.Free; end;
+  end;
+begin
+  var Samples:=Settings.AppPath+'import-metadata-samples\';
+  if DirectoryExists(Samples) then
+    for var Ext in ['epub','fb2'] do
+    begin
+      var Paths:=TDirectory.GetFiles(Samples,'*.'+Ext);
+      if Length(Paths)>0 then Compare('samples-'+Ext,Paths);
+    end;
+  var Nested:=Root+'nested-annotation.fb2';
+  TFile.WriteAllText(Nested,Fb2.Replace('<last-name>Сорокин</last-name>',
+    '<nickname>Псевдоним</nickname>').Replace('<lang>ru</lang>',
+    '<annotation><cite><p>Описание <emphasis>книги</emphasis>.</p></cite><empty-line/>'+
+    '<subtitle>Вторая строка.</subtitle></annotation><lang>ru</lang>'),TEncoding.UTF8);
+  var Variants:=TArray<string>.Create(EpubPath,Nested);
+  for var Version in ['2.01','2.1','2.2'] do
+  begin
+    var Name:=Root+'namespace-'+Version+'.fb2';
+    TFile.WriteAllText(Name,TFile.ReadAllText(Nested,TEncoding.UTF8).Replace(
+      'fictionbook/2.0','fictionbook/'+Version),TEncoding.UTF8);
+    Variants:=Variants+[Name];
+  end;
+  Compare('first-pass',Variants);
+  Writeln('PASS metadata refresh after initial FB2 and EPUB import finds no additional fields');
+end;
+
 procedure TestLocalBookImport;
 const
   FB2 = '<?xml version="1.0" encoding="UTF-8"?>' +
@@ -1443,6 +1509,7 @@ begin
     SourceZip.Add(TEncoding.UTF8.GetBytes('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Текст EPUB.</p></body></html>'),'book.xhtml');
   finally SourceZip.Free; end;
 
+  CheckImportMetadataParity(SystemData,Profile,Root,EPUB,FB2);
   TestLiveArchiveRecovery(SystemData,Profile,Root,EPUB,FB2);
 
   PDF:=Files+'Мой PDF.pdf'; TFile.WriteAllText(PDF,'%PDF-1.4'+#10+'%%EOF',TEncoding.ASCII);

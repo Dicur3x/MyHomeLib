@@ -208,6 +208,7 @@ const requiredViews = {
   'fb2-encoding': ['PASS FB2 encoding across metadata import and reader'],
   'local-book-import': [
     'PASS local batch, mixed folder import, member readback and local identity across INPX updates',
+    'PASS metadata refresh after initial FB2 and EPUB import finds no additional fields',
     'PASS nested author watch imports only registered Calibre metadata and repeat scanning is idempotent'
   ],
   'explorer-file-drop': ['PASS linked book relocation preserves progress and group data and validates all archive members', 'PASS Explorer links loose and archived books without copying and reports the unavailable original', 'PASS a missing linked file offers relinking in the last source folder and cancellation keeps its path', 'PASS choosing a replacement in the missing-file dialog opens that book in the independent reader', 'PASS Windows file-drop message and book list confirm the destination, support cancellation and import multiple books'],
@@ -1184,6 +1185,18 @@ with zipfile.ZipFile(sys.argv[2]+'/reader-spread.epub','w') as z:
       const source = fs.realpathSync(previewBookArg.slice('--preview-book='.length));
       if (path.extname(source).toLowerCase() !== '.fb2') throw new Error('Expected a read-only FB2 preview input');
       fs.copyFileSync(source,path.join(folder,'preview-real.fb2'));
+    }
+    if (mode === 'local-book-import') {
+      const arg = process.argv.find(s => s.startsWith('--import-metadata-samples='));
+      if (arg) {
+        const source = fs.realpathSync(arg.slice('--import-metadata-samples='.length));
+        const samples = fs.readdirSync(source, {withFileTypes: true})
+          .filter(item => item.isFile() && /\.(epub|fb2)$/i.test(item.name));
+        if (!samples.length || samples.length > 200) throw new Error('Expected 1–200 local FB2 or EPUB samples');
+        const target = path.join(folder, 'import-metadata-samples');
+        fs.mkdirSync(target);
+        samples.forEach(({name}, i) => fs.copyFileSync(path.join(source, name), path.join(target, i + path.extname(name))));
+      }
     }
     if (mode === "large-inpx") {
       if (!largeInpxArg) throw new Error("Large test requires --large-inpx=<source>");

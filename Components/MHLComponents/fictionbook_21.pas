@@ -1669,7 +1669,15 @@ uses System.SysUtils, System.Math, unit_FB2Encoding;
 
 function GetFictionBook(Doc: IXMLDocument): IXMLFictionBook;
 begin
-  Result := Doc.GetDocBinding('FictionBook', TXMLFictionBook, TargetNamespace) as IXMLFictionBook;
+  var Namespace := TargetNamespace;
+  if Doc.Active and Assigned(Doc.DOMDocument.documentElement) then
+  begin
+    var Root := Doc.DOMDocument.documentElement;
+    Namespace := Root.namespaceURI;
+    if (Root.localName<>'FictionBook') or ((Namespace<>'') and not IsKnownFB2Namespace(Namespace)) then
+      raise EReadError.Create('В файле нет поддерживаемого описания FictionBook.');
+  end;
+  Result := Doc.GetDocBinding('FictionBook', TXMLFictionBook, Namespace) as IXMLFictionBook;
 end;
 
 function NewFictionBook: IXMLFictionBook;

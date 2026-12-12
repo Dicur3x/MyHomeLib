@@ -655,22 +655,54 @@ end;
 
 function GetBookAnnotation(book: IXMLFictionBook): string;
 var
-  i: Integer;
-  sl: TStringList;
-begin
-  Result := '';
+  Lines, Line: TStringBuilder;
+  Namespace: string;
 
-  sl := TStringList.Create;
-  try
-    with book.Description.Titleinfo do
+  procedure FinishLine;
+  begin
+    if Line.Length=0 then Exit;
+    var Text:=Line.ToString.Trim;
+    if Text<>'' then Lines.AppendLine(Text);
+    Line.Clear;
+  end;
+
+  // FB2 allows citations, poems and subtitles alongside direct paragraphs.
+  // Read text once in document order, retaining the spaces around inline tags.
+  procedure Visit(const Node: IXMLNode; Depth: Integer);
+  begin
+    if Node.NodeType in [ntText,ntCData] then
     begin
-      for i := 0 to Annotation.p.Count - 1 do
-        sl.Add(Annotation.p[i].OnlyText);
+      Line.Append(Node.Text);
+      Exit;
     end;
+    if (Node.NodeType<>ntElement) or (Depth>128) then Exit;
+    if (Node.NamespaceURI<>'') and (Node.NamespaceURI<>Namespace) then Exit;
+    var Name:=Node.LocalName;
+    if Name='empty-line' then
+    begin
+      FinishLine;
+      Lines.AppendLine;
+      Exit;
+    end;
+    var Block:=(Name='p') or (Name='subtitle') or (Name='v') or (Name='text-author');
+    if Block then FinishLine;
+    for var I:=0 to Node.ChildNodes.Count-1 do Visit(Node.ChildNodes[I],Depth+1);
+    if Block then FinishLine;
+  end;
 
-    Result := sl.Text;
+begin
+  var Annotation:=book.Description.Titleinfo.Annotation;
+  if not Assigned(Annotation) then Exit('');
+  Namespace:=Annotation.NamespaceURI;
+  Lines:=TStringBuilder.Create;
+  Line:=TStringBuilder.Create;
+  try
+    Visit(Annotation,0);
+    FinishLine;
+    Result:=Lines.ToString;
   finally
-    sl.Free;
+    Line.Free;
+    Lines.Free;
   end;
 end;
 

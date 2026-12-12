@@ -1051,11 +1051,7 @@ begin
         AddItem(lvInfo, IfThen(i = 0, rstrHistory), History.p[i].OnlyText, GroupID);
     end;
 
-    with book.Description.Titleinfo do
-    begin
-      for i := 0 to Annotation.p.Count - 1 do
-        mmShort.Lines.Add(Annotation.p[i].OnlyText);
-    end;
+    mmShort.Lines.Text := FFileAnnotation;
     mmShort.Visible := (mmShort.Lines.Text <> '');
   except
     Assert(False);

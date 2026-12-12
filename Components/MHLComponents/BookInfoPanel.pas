@@ -1057,21 +1057,16 @@ function TInfoPanel.PreviewStatusText: string;
 begin Result:=InfoText(FPreviewStatus); end;
 
 procedure TInfoPanel.SetBookAnnotation;
-var I: Integer; AnnotationLines: TStringList;
+var Text: string;
 begin
-  AnnotationLines := TStringList.Create;
-  try
-    if book <> nil then
-      try
-        with book.Description.Titleinfo do
-          for I := 0 to Annotation.p.Count - 1 do
-            AnnotationLines.Add(Annotation.p[I].OnlyText);
-      except
-        // Preserve the existing partial/empty-preview behavior for malformed
-        // optional descriptions, without overwriting a later queued annotation.
-      end;
-    SetBookAnnotationText(AnnotationLines.Text);
-  finally AnnotationLines.Free; end;
+  Text:='';
+  if book<>nil then
+    try
+      Text:=GetBookAnnotation(book);
+    except
+      // An unreadable optional description must not block the rest of the preview.
+    end;
+  SetBookAnnotationText(Text);
 end;
 
 procedure TInfoPanel.Resize;

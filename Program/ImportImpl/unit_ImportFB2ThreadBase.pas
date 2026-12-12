@@ -198,7 +198,16 @@ begin
     end;
 
     for i := 0 to Author.Count - 1 do
-      TAuthorsHelper.Add(R.Authors, Author[i].Lastname.Text, Author[i].Firstname.Text, Author[i].MiddleName.Text);
+    begin
+      var Writer:=Author[i];
+      var FamilyName:=Writer.Lastname.Text;
+      var GivenName:=Writer.Firstname.Text;
+      var Middle:=Writer.MiddleName.Text;
+      // FB2 permits an author identified by a pen name alone.
+      if (Trim(FamilyName)='') and (Trim(GivenName)='') and (Trim(Middle)='') then
+        FamilyName:=Trim(Writer.Nickname.Text);
+      TAuthorsHelper.Add(R.Authors, FamilyName, GivenName, Middle);
+    end;
 
     if Booktitle.IsTextElement then
     begin

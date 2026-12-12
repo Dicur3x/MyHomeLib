@@ -6,6 +6,10 @@ uses System.Classes, System.SysUtils, Winapi.MSXML;
 
 const FB2_ENCODING_PROBE_SIZE = 8192;
 
+// The DOM importer and the streaming catalogue reader must recognize the
+// same published namespaces without rewriting XML text or the source file.
+function IsKnownFB2Namespace(const Value: string): Boolean;
+
 function BookHtmlEntityCode(const Name: string): Word;
 function NormalizeBookXML(const Value: string): string;
 
@@ -35,10 +39,17 @@ const
   XMLUnexpectedSpace = $C00CE513;
   XMLMismatchedTag = $C00CE56D;
   XMLUndeclaredPrefix = $C00CE01D;
-  FB2Namespace = 'http://www.gribuser.ru/xml/fictionbook/2.0';
   ZeroedFB2 = 'FB2 повреждён: внутри файла найдены нулевые байты.';
   XMLTagPattern = '<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|' +
     '</?([A-Za-z_][\w.:-]*)(?=[\s/>])(?:[^"''<>]++|"[^"]*"|''[^'']*'')*>';
+
+function IsKnownFB2Namespace(const Value: string): Boolean;
+begin
+  Result:=(Value='http://www.gribuser.ru/xml/fictionbook/2.0') or
+    (Value='http://www.gribuser.ru/xml/fictionbook/2.01') or
+    (Value='http://www.gribuser.ru/xml/fictionbook/2.1') or
+    (Value='http://www.gribuser.ru/xml/fictionbook/2.2');
+end;
 
 function BookHtmlEntityCode(const Name: string): Word;
 type TEntity = record
@@ -315,16 +326,16 @@ begin
   Candidate := XML+Closing;
   if not Document.loadXML(Candidate) then Exit;
   if (Document.documentElement.baseName<>'FictionBook') or
-    (Document.documentElement.namespaceURI<>FB2Namespace) then Exit;
+    not IsKnownFB2Namespace(Document.documentElement.namespaceURI) then Exit;
   Node := Document.documentElement;
   for var I := 1 to Depth-1 do
   begin
     Node := Node.selectSingleNode('*[last()]');
-    if (Node=nil) or (Node.namespaceURI<>FB2Namespace) or
+    if (Node=nil) or (Node.namespaceURI<>Document.documentElement.namespaceURI) or
       (Node.nodeName<>Stack[I]) then Exit;
   end;
   Bodies := Document.documentElement.selectNodes(
-    '*[local-name()="body" and namespace-uri()="'+FB2Namespace+'"]');
+    '*[local-name()="body" and namespace-uri()="'+Document.documentElement.namespaceURI+'"]');
   HasText := False;
   for var I := 0 to Bodies.length-1 do
     if Trim(Bodies.item[I].text)<>'' then
@@ -406,7 +417,7 @@ begin
   end;
   if (Document.documentElement=nil) or
     (Document.documentElement.baseName<>'FictionBook') or
-    (Document.documentElement.namespaceURI<>FB2Namespace) then Exit;
+    not IsKnownFB2Namespace(Document.documentElement.namespaceURI) then Exit;
   XML := Candidate;
   DamagedBinaries := Count;
   Result := True;
@@ -461,7 +472,7 @@ begin
     if Candidate<>XML then
     begin
       if Document.loadXML(Candidate) and (Document.documentElement.baseName='FictionBook') and
-        (Document.documentElement.namespaceURI=FB2Namespace) then
+        IsKnownFB2Namespace(Document.documentElement.namespaceURI) then
       begin
         XML:=Candidate;
         Exit(True);
@@ -507,7 +518,7 @@ begin
     end;
     if Document.loadXML(XML) then
       Exit((Document.documentElement.baseName='FictionBook') and
-        (Document.documentElement.namespaceURI=FB2Namespace));
+        IsKnownFB2Namespace(Document.documentElement.namespaceURI));
   end;
 end;
 
@@ -591,7 +602,7 @@ begin
     begin
       if not NormalizedMarkup or (Document.documentElement=nil) or
         (Document.documentElement.baseName<>'FictionBook') or
-        (Document.documentElement.namespaceURI<>FB2Namespace) then Exit;
+        not IsKnownFB2Namespace(Document.documentElement.namespaceURI) then Exit;
     end
     else
     begin
