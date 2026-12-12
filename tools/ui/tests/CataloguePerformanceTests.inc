@@ -11,7 +11,8 @@ var
   Factory: TFunc<IBookIterator>;
   Node: PVirtualNode;
   ProfileOnly, StartupOnly, InterfaceOnly, SampleOnly, RecordTransfer: Boolean;
-  Soak: Boolean;
+  Soak, Mixed: Boolean;
+  SoakMinutes: Integer;
   RoundIndex, BaseGDI, BaseUser: Integer;
   SoakStart: UInt64;
   BaseBytes: Int64;
@@ -122,6 +123,14 @@ var
 begin
   RecordTransfer:=ParamStr(2)='record-transfer';
   Soak:=ParamStr(2)='soak';
+  SoakMinutes:=15;
+  Mixed:=Soak and (ParamStr(4)='mixed');
+  if Soak then
+  begin
+    if ParamStr(3)<>'' then SoakMinutes:=StrToInt(ParamStr(3));
+    Require((SoakMinutes>=1) and (SoakMinutes<=1440),'Soak duration must be 1..1440 minutes');
+    Require((ParamCount<=3) or ((ParamCount=4) and Mixed),'Unknown soak mode');
+  end;
   Trials:=3;
   if Soak then Trials:=1;
   if RecordTransfer then
@@ -282,7 +291,13 @@ begin
           4: Result := Collection.GetBookIterator(bmByPublisherSeries,False,@Filter);
         else raise Exception.Create('Unknown actual catalogue query'); end;
       end;
+    if Mixed then frmMain.Hide;
     RoundIndex:=0; SoakStart:=GetTickCount64;
+    if Soak then
+    begin
+      Writeln('SOAK start minutes=',SoakMinutes,' mixed=',Ord(Mixed));
+      Flush(Output);
+    end;
     BaseBytes:=0; BaseGDI:=0; BaseUser:=0;
     repeat
     Inc(RoundIndex);
@@ -354,6 +369,21 @@ begin
       if ProfileOnly or RecordTransfer then Break;
     end;
     if not Soak then Break;
+    if Mixed then
+    begin
+      // Exercise real writes on the staged copy. Revisit rows with different
+      // values and check visibility from the independent read-only connection.
+      var TargetID:=DB.QuerySingleInt('SELECT BookID FROM Books WHERE IsDeleted=0 '+
+        'ORDER BY BookID LIMIT 1 OFFSET ?',[(RoundIndex-1) mod 128]);
+      var TargetKey:=CreateBookKey(TargetID,CID);
+      var NewRate:=1+RoundIndex mod 5;
+      var NewProgress:=1+RoundIndex mod 99;
+      Collection.SetRate(TargetKey,NewRate);
+      Collection.SetProgress(TargetKey,NewProgress);
+      Require(DB.QuerySingleInt('SELECT COUNT(*) FROM Books WHERE BookID=? AND Rate=? AND Progress=?',
+        [TargetID,NewRate,NewProgress])=1,'Rating or reading progress did not persist');
+      Writeln('MIXED verified round=',RoundIndex);
+    end;
     // Sample at the same small publisher-series list, after releasing the
     // million-row tree and draining posted work. Allow a cold and a warm pass.
     Application.ProcessMessages;
@@ -371,10 +401,10 @@ begin
       Require(PrivateNow-BaseBytes<128*Int64(1024)*1024,'Private memory grew by 128 MiB after warm-up');
       Require((GDINow-BaseGDI<32) and (UserNow-BaseUser<32),'GUI resource growth in the catalogue loop');
     end;
-    until (RoundIndex>=4) and (GetTickCount64-SoakStart>=900000);
+    until (RoundIndex>=4) and (GetTickCount64-SoakStart>=UInt64(SoakMinutes)*60000);
     if Soak then
     begin
-      Require(DB.QuerySingleString('PRAGMA quick_check')='ok','Invalid catalogue after sustained reads');
+      Require(DB.QuerySingleString('PRAGMA quick_check')='ok','Invalid catalogue after sustained workload');
       Writeln('PASS sustained native catalogue queries and resource bounds');
     end;
   finally
