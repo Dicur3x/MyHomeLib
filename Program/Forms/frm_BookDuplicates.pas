@@ -208,7 +208,7 @@ begin
   FMetadata:=TCheckBox.Create(Self); FMetadata.Parent:=Self; FMetadata.Name:='DuplicateRuleMetadata';
   FMetadata.SetBounds(16,163,522,24);
   FMetadata.Caption:='Включить совпадения только по названию, авторам и языку';
-  LabelAt('Правило применяется к книгам без отметок. Для каждой книги останется хотя бы одна копия. '+
+  LabelAt('Правило действует на всех страницах для книг без отметок. У каждой останется хотя бы одна копия. '+
     'Записи с личными данными и основные файлы карточек с привязанными копиями защищены.',16,198,522,63,True);
   FPreview:=TButton.Create(Self); FPreview.Parent:=Self; FPreview.Name:='PreviewDuplicateRule';
   FPreview.Caption:='Показать отметки'; FPreview.Default:=True; FPreview.SetBounds(258,274,167,30);
@@ -512,7 +512,7 @@ begin
   LabelText:=TLabel.Create(Self); LabelText.Parent:=Top; LabelText.AutoSize:=False;
   LabelText.Name:='DuplicateIntro';
   LabelText.SetBounds(12,10,1016,24); LabelText.Anchors:=[akLeft,akTop,akRight]; LabelText.WordWrap:=True;
-  LabelText.Caption:='Найдите дубли и отметьте лишние копии по правилу, по источнику или вручную.';
+  LabelText.Caption:='Поиск по данным каталога. У книг с одинаковым описанием могут различаться текст и иллюстрации.';
   FSearch:=TButton.Create(Self); FSearch.Parent:=Top; FSearch.Name:='btnFindBookDuplicates';
   FSearch.SetBounds(12,36,148,30); FSearch.Caption:='Найти дубли'; FSearch.OnClick:=Scan;
   FShowDetails:=TButton.Create(Self); FShowDetails.Parent:=Top; FShowDetails.Name:='btnDuplicateDetails';
@@ -602,9 +602,10 @@ begin
   FDetails.Lines.Text:='Здесь появятся сведения о выбранном файле.';
   LabelText.Width:=974;
   FToolGuide:=TContextToolGuide.CreateForTool(Self,Top,'book-duplicates','Как выбрать и убрать дубли',
-    'Нажмите «Найти дубли». Выберите книгу слева, чтобы увидеть её копии и пути справа.',
+    '«Найти дубли» сравнивает записи каталога. Совпадение не гарантирует, что содержимое файлов одинаковое.',
     'В «Выбрать, что оставить…» поставьте нужный источник первым. «Добавлено вручную» включает свои файлы и живые папки. Чтобы отметить и совпадения по названию, авторам и языку, включите галочку в этом окне.'+sLineBreak+sLineBreak+
-    'В «Отметить по правилу…» можно выбрать форматы, архивы USR и размер копий. Справа Ctrl добавляет отдельные строки, а Shift выделяет диапазон. Delete открывает подтверждение для выделенных копий. Кнопка «Удалить копии с диска…» показывает все копии с отметками.',
+    'Правило отмечает копии на всех страницах. «Удалить копии с диска…» откроет общий список для проверки. Подтверждение действует на весь список.'+sLineBreak+sLineBreak+
+    'Чтобы удалить только отдельные копии, выделите их справа с Ctrl или Shift и нажмите Delete. Перед удалением проверьте пути.',
     110,'duplicates');
   FToolGuide.Name:='DuplicatesContextGuide';
   UpdateStatus; ScaleForPPI(Screen.PixelsPerInch);
@@ -662,7 +663,7 @@ begin
     FSelectSource.Left:=ScaleValue(12); FSelectSource.Anchors:=[akTop,akLeft];
     FSelectSource.Caption:='Выбрать, что оставить…';
     FSelectSource.Enabled:=(FUnified.GroupCount>0) and (Length(FSourcePriority)>=2);
-    FModeHelp.Caption:='Слева книги, справа копии. Ctrl выделяет отдельные копии, Shift — диапазон.';
+    FModeHelp.Caption:='Правило действует на всех страницах. Справа Ctrl выделяет отдельные копии, Shift — диапазон.';
     Exit;
   end;
   FShowDetails.Visible:=False; FResultKind.Visible:=False;
@@ -756,6 +757,7 @@ begin
   Intro.AlignWithMargins := True; Intro.Margins.SetBounds(12, 8, 12, 4);
   Intro.AutoSize := False; Intro.WordWrap := True; Intro.ShowAccelChar := False; Intro.Caption := Summary;
   FPage := TLabel.Create(Self); FPage.Parent := TopPanel; FPage.Align := alBottom;
+  FPage.Name := 'DuplicateReviewScope';
   FPage.AlignWithMargins := True; FPage.Margins.SetBounds(12, 0, 12, 4);
   Footer := TPanel.Create(Self); Footer.Parent := Self; Footer.Align := alBottom;
   Footer.Height := 50; Footer.BevelOuter := bvNone;
@@ -810,7 +812,12 @@ begin
       FDetails.SelStart := 0;
     finally FDetails.Lines.EndUpdate; end;
   finally Values.Free; end;
-  FPage.Caption := Format('Позиции %d–%d из %d', [FOffset + 1, Min(FTotal, FOffset + DuplicateReviewPageSize), FTotal]);
+  var Range: string;
+  if FOffset + 1 = FTotal then Range := Format('Позиция %d из %d', [FTotal, FTotal])
+  else Range := Format('Позиции %d–%d из %d', [FOffset + 1, Min(FTotal, FOffset + DuplicateReviewPageSize), FTotal]);
+  if FTotal > DuplicateReviewPageSize then
+    Range := Range + '. Подтверждение действует на весь список.';
+  FPage.Caption := Range;
   FBack.Enabled := FOffset > 0;
   FNext.Enabled := FOffset + DuplicateReviewPageSize < FTotal;
 end;

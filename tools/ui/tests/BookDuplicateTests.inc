@@ -684,6 +684,7 @@ type
     MarkRule, MarkRuleShown, InspectSavedRule, SavedRuleShown: Boolean;
     RuleKind, RuleSizeOrder: Integer;
     RuleExtensions, RuleMin, RuleMax, ReviewText: string;
+    CheckPaging, CheckedBothPages: Boolean;
     procedure Tick(Sender: TObject);
     procedure OpenCopy(const Book: TBookRecord);
   end;
@@ -749,6 +750,24 @@ begin
     begin
       Inc(Count);
       ReviewText:=TMemo(Dialog.FindComponent('DuplicateReviewPairs')).Lines.Text;
+      if CheckPaging then
+      begin
+        var Page:=TLabel(Dialog.FindComponent('DuplicateReviewScope'));
+        var Next:=TButton(Dialog.FindComponent('DuplicateReviewNext'));
+        var Back:=TButton(Dialog.FindComponent('DuplicateReviewPrevious'));
+        var Initial:=Assigned(Page) and Page.Visible and string(Page.Caption).Contains('1–50 из 51') and
+          string(Page.Caption).Contains('на весь список') and Next.Enabled and not Back.Enabled and
+          not ReviewText.Contains('mixed-extra');
+        if Initial then
+        begin
+          Next.Click;
+          CheckedBothPages:=string(Page.Caption).Contains('Позиция 51 из 51') and string(Page.Caption).Contains('на весь список') and
+            not Next.Enabled and Back.Enabled and TMemo(Dialog.FindComponent('DuplicateReviewPairs')).Lines.Text.Contains('mixed-extra');
+          Back.Click;
+          CheckedBothPages:=CheckedBothPages and (ReviewText=TMemo(Dialog.FindComponent('DuplicateReviewPairs')).Lines.Text);
+        end;
+        CheckPaging:=False;
+      end;
       var CancelButton:=TButton(Dialog.FindComponent('DuplicateCancelAction'));
       DefaultNo:=CancelButton.Default and (Dialog.ActiveControl=CancelButton);
       if Accept then TButton(Dialog.FindComponent('DuplicateConfirmAction')).Click
@@ -1559,6 +1578,12 @@ begin
         'Opt-in chose the wrong source');
   finally Plan.Free; end;
 
+  // Exactly one linked copy must land on the second page after 50 ordinary files.
+  for var I:=1 to 48 do
+  begin
+    AddCopy('Страницы '+I.ToString,'page-keep-'+I.ToString,'.fb2',True);
+    AddCopy('Страницы '+I.ToString,'page-remove-'+I.ToString,'.fb2',False);
+  end;
   Probe:=TDuplicateFilePromptProbe.Create;
   Timer:=TTimer.Create(nil);
   Timer.Enabled:=False; Timer.Interval:=25; Timer.OnTimer:=Probe.Tick;
@@ -1571,30 +1596,40 @@ begin
     ApplyDialogPriority(False);
     Require(not DeleteButton.Enabled,'Default unexpectedly enabled removal for metadata matches');
     ApplyDialogPriority(True);
-    Require(DeleteButton.Enabled and (Dialog.Plan.SelectedCount=2) and (Dialog.Plan.SelectedRemovedCount=2) and
+    Require(DeleteButton.Enabled and (Dialog.Plan.SelectedCount=50) and (Dialog.Plan.SelectedRemovedCount=50) and
       (Dialog.LinkedPlan.SelectedRemovedCount=1),'Bulk choice did not mark local and attached copies');
     ApplyDialogPriority(False);
     Require(not DeleteButton.Enabled,'Leaving the option off did not clear previous automatic metadata marks');
     ApplyDialogPriority(True);
     Require(FileExists(Redundant.GetBookFileName) and FileExists(MixedExtra.GetBookFileName),
       'Marking duplicates changed book files');
-    Probe.Accept:=True; Timer.Enabled:=True;
+    Probe.CheckPaging:=True; Probe.Accept:=False; Timer.Enabled:=True;
+    try DeleteButton.Click; finally Timer.Enabled:=False; end;
+    Require(Probe.CheckedBothPages and Probe.DefaultNo and (Probe.Count=1) and DeleteButton.Enabled and
+      (Dialog.Plan.SelectedRemovedCount=50) and (Dialog.LinkedPlan.SelectedRemovedCount=1) and
+      FileExists(Redundant.GetBookFileName) and FileExists(MixedExtra.GetBookFileName),
+      'Confirmation did not explain both pages or cancellation lost the selection');
+    Probe.Count:=0; Probe.Accept:=True; Timer.Enabled:=True;
     try DeleteButton.Click; finally Timer.Enabled:=False; end;
     Operation:=Dialog.TakeDeletionOperation(Settings.SystemFileName[sfSystemDB],Root+'journal');
     Require((Probe.Count=1) and Probe.DefaultNo and Assigned(Operation),'Removal needs one explicit confirmation');
   finally Dialog.Free; Timer.Free; Probe.Free; end;
   try
     var State:=RunLinkedCopyTestOperation(Operation,'metadata priority');
-    Require((State.Error='') and (State.CompletedBooks=2) and (State.CompletedCopies=1) and
+    Require((State.Error='') and (State.CompletedBooks=50) and (State.CompletedCopies=1) and
       (State.SkippedDuplicates=0),'Metadata duplicate removal did not finish: '+State.Error);
     Require(FileExists(Preferred.GetBookFileName) and FileExists(MixedPrimary.GetBookFileName) and
       FileExists(ReviewCopy.GetBookFileName) and not FileExists(Redundant.GetBookFileName) and
       not FileExists(MixedLocal.GetBookFileName) and not FileExists(MixedExtra.GetBookFileName),
       'Removal changed the wrong metadata duplicate files');
     var DB:=TSQLiteDatabase.CreateReadOnly(CatalogFile);
-    try Require(DB.QuerySingleInt('SELECT count(*) FROM Books')=Examined-2,'Removed files left duplicate cards');
+    try Require(DB.QuerySingleInt('SELECT count(*) FROM Books')=Examined-50,'Removed files left duplicate cards');
     finally DB.Free; end;
   finally Operation.Free; end;
+  for var I:=1 to 48 do
+    Require(FileExists(Root+'page-keep-'+I.ToString+'.fb2') and not FileExists(Root+'page-remove-'+I.ToString+'.fb2'),
+      'Confirmation affected the wrong files on the first page');
+  Writeln('PASS 51-copy review explains all pages, cancels safely and confirms the whole selection once');
   Writeln('PASS optional metadata priority marks local and attached copies and removes them after confirmation');
 end;
 
