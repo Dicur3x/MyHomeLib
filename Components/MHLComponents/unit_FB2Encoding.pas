@@ -17,7 +17,7 @@ function RepairFB2UTF8Declaration(var Bytes: TBytes; PrefixOnly: Boolean = False
 function TryRepairFB2Markup(const Document: IXMLDOMDocument3; var XML: string;
   out ClosedTail: Boolean): Boolean;
 function TryRepairFB2ZeroBytes(const Document: IXMLDOMDocument3; var XML: string;
-  out DamagedBinaries: Integer): Boolean;
+  out DamagedBinaries: Integer; out RepairedMarkup: Boolean): Boolean;
 function FB2MarkupFailure(const Error: IXMLDOMParseError; const XML: string): string;
 function FB2BinaryFailure(const Bytes: TBytes): string;
 function RepairedFB2Stream(const Source: TStream; out Failure: string): TStream; overload;
@@ -338,7 +338,7 @@ begin
 end;
 
 function TryRepairFB2ZeroBytes(const Document: IXMLDOMDocument3; var XML: string;
-  out DamagedBinaries: Integer): Boolean;
+  out DamagedBinaries: Integer; out RepairedMarkup: Boolean): Boolean;
 var LastContent, ZeroAt, Depth, PayloadStart, CopiedTo, Count: Integer;
   Token, Previous: TMatch;
   Name, Candidate: string;
@@ -346,6 +346,7 @@ var LastContent, ZeroAt, Depth, PayloadStart, CopiedTo, Count: Integer;
 begin
   Result := False;
   DamagedBinaries := 0;
+  RepairedMarkup := False;
   if Length(XML)>MaxFB2TextRepairSize then Exit;
   ZeroAt := Pos(#0,XML);
   if ZeroAt=0 then Exit;
@@ -394,7 +395,16 @@ begin
       Candidate := Output.ToString;
     finally Output.Free; end;
   end;
-  if not Document.loadXML(Candidate) or (Document.documentElement=nil) or
+  if not Document.loadXML(Candidate) then
+  begin
+    // Apply the same bounded syntax repairs as for intact streams. Never
+    // synthesize a missing end when zeros could have replaced book text.
+    var ClosedTail: Boolean;
+    if not Candidate.EndsWith('</FictionBook>') or
+      not TryRepairFB2Markup(Document,Candidate,ClosedTail) or ClosedTail then Exit;
+    RepairedMarkup := True;
+  end;
+  if (Document.documentElement=nil) or
     (Document.documentElement.baseName<>'FictionBook') or
     (Document.documentElement.namespaceURI<>FB2Namespace) then Exit;
   XML := Candidate;
@@ -575,7 +585,7 @@ begin
     if Pos(#0,XML)>0 then
     begin
       Failure := ZeroedFB2;
-      if not TryRepairFB2ZeroBytes(Document,XML,DamagedBinaries) then Exit;
+      if not TryRepairFB2ZeroBytes(Document,XML,DamagedBinaries,NormalizedMarkup) then Exit;
     end
     else if Document.loadXML(XML) then
     begin

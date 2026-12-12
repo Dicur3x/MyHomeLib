@@ -172,7 +172,34 @@ begin
     Require(TFile.ReadAllText(Folder+'repaired-attachment.txt',TEncoding.UTF8).Contains(CyrillicBody) and
       (TFile.ReadAllText(ReadFile,TEncoding.UTF8)=Images),'Attachment recovery lost exported text or changed its source');
 
+    // Independent recoverable errors should compose, including through the
+    // catalogue and conversion paths that load a repaired working stream.
+    for var Combined in [RepairSource+#0#0,Images.Replace(CyrillicBody,CyrillicBody+' & текст')+#0] do
+    begin
+      TFile.WriteAllText(ReadFile,Combined,TEncoding.UTF8);
+      var ExpectedDamaged := Ord(Combined.Contains('bad.png'));
+      var ExportPath := Folder+'combined-'+IntToStr(ExpectedDamaged)+'.txt';
+      Member:=TFileStream.Create(ReadFile,fmOpenRead or fmShareDenyWrite);
+      try
+        var Damaged: Integer;
+        Require((LoadFictionBook(Member,Damaged).Description.Titleinfo.Booktitle.Text=UTF8Title) and
+          (Damaged=ExpectedDamaged),'Combined FB2 damage prevented metadata recovery');
+        ConvertToTxt(ExportPath,enUTF8,Member);
+      finally Member.Free; end;
+      Reader.Load(ReadFile);
+      Require(Reader.PlainText.Contains(CyrillicBody+' & текст') and
+        Reader.Warnings.Text.Contains('Исправлена разметка FB2') and
+        (Reader.SkippedImages=ExpectedDamaged) and (Reader.ImageCount=ExpectedDamaged) and
+        ((ExpectedDamaged=0) or Reader.Warnings.Text.Contains('Повреждённых вложений FB2: 1')),
+        'Combined FB2 damage lost text, images or diagnostics');
+      Require(TFile.ReadAllText(ExportPath,TEncoding.UTF8).Contains(CyrillicBody+' & текст') and
+        (TFile.ReadAllText(ReadFile,TEncoding.UTF8)=Combined),'Combined FB2 export lost text or changed its source');
+    end;
+    Writeln('PASS FB2 combined padding, markup and attachment recovery preserves text, images and original bytes');
+
     for var Invalid in [Sound.Replace(CyrillicBody,'Текст'+#0+'книги'),
+      Images.Replace(CyrillicBody,'Текст'+#0+'книги & текст'),
+      OpenParagraph+#0,
       Sound.Replace(CyrillicBody,'<![CDATA[<binary>AB'+#0+'CD</binary>]]>'),
       Sound+#0+'Повреждённый хвост'] do
     begin

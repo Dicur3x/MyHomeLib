@@ -751,7 +751,7 @@ procedure TestLiveArchiveRecovery(const SystemData: ISystemData; const Profile, 
 var StorePath, WatchRoot, Source, InvalidLoose, GoodLoose, OriginalHash: string;
   Watch: TLiveFolderWatch; Catalog: IBookCollection; OriginalBookID, CID: Integer;
 
-  procedure WriteArchive(Repaired: Boolean);
+  procedure WriteArchive(Repaired, Ambiguous: Boolean);
   var Archive: TZipFile; Book: string;
   begin
     Archive := TZipFile.Create;
@@ -759,7 +759,9 @@ var StorePath, WatchRoot, Source, InvalidLoose, GoodLoose, OriginalHash: string;
       Archive.Open(Source,zmWrite);
       if Repaired then Archive.Add(TEncoding.UTF8.GetBytes('Book in its previous place'),'second.txt');
       if Repaired then Book := Fb2 else Book := '<FictionBook><body>'+#0+'</body>';
-      Archive.Add(TEncoding.UTF8.GetBytes(Book),'inner/book.fb2');
+      if Repaired then Archive.Add(TEncoding.UTF8.GetBytes(Book),'inner/book.FB2')
+      else Archive.Add(TEncoding.UTF8.GetBytes(Book),'inner/book.fb2');
+      if Ambiguous then Archive.Add(TEncoding.UTF8.GetBytes(Book+' '),'inner/book.fb2');
       Archive.Add(EpubPath,'good.epub');
       if not Repaired then Archive.Add(TEncoding.UTF8.GetBytes('Book in its previous place'),'second.txt');
       if not Repaired then Archive.Add(TBytes(nil),'empty.djvu');
@@ -811,7 +813,7 @@ begin
   GoodLoose := WatchRoot+'good.html';
   TFile.WriteAllText(InvalidLoose,'<FictionBook><body>'+#0+'</body>',TEncoding.UTF8);
   TFile.WriteAllText(GoodLoose,'<html><body>Readable HTML</body></html>',TEncoding.UTF8);
-  WriteArchive(False);
+  WriteArchive(False,False);
   OriginalHash := THashSHA2.GetHashStringFromFile(Source);
   ApplyScan(2,2,2);
   Require(OriginalHash=THashSHA2.GetHashStringFromFile(Source),'Live import changed the original ZIP');
@@ -824,18 +826,33 @@ begin
   ApplyScan(0,2,0);
 
   TFile.Delete(InvalidLoose);
-  WriteArchive(True);
+  WriteArchive(True,True);
+  OriginalHash := THashSHA2.GetHashStringFromFile(Source);
+  ApplyScan(0,2,2);
+  Require((Length(Catalog.CaptureLocalBooks)=3) and (OriginalHash=THashSHA2.GetHashStringFromFile(Source)),
+    'Retry guessed between two case variants or changed the source archive');
+  WriteArchive(True,False);
   OriginalHash := THashSHA2.GetHashStringFromFile(Source);
   ApplyScan(1,0,0);
   Require(OriginalHash=THashSHA2.GetHashStringFromFile(Source),'Retry changed the repaired ZIP');
   Require(Length(Catalog.CaptureLocalBooks)=4,'Retry did not add just the repaired archive member');
+  ApplyScan(0,0,0);
+  Require(Length(Catalog.CaptureLocalBooks)=4,'A second scan duplicated a repaired book');
+  var Recovered := False;
   for var Entry in Catalog.CaptureLocalBooks do
     if Entry.Book.Title='Мой EPUB' then
     begin
       Require(Entry.Book.BookKey.BookID=OriginalBookID,'Reordering replaced the existing EPUB record');
       Require(THashSHA2.GetHashStringFromFile(PrepareReaderFile(Entry.Book,True))=THashSHA2.GetHashStringFromFile(EpubPath),
         'The existing EPUB no longer opens its original member after reordering');
+    end
+    else if SameText(Entry.Book.FileExt,'.fb2') then
+    begin
+      Require(TFile.ReadAllText(PrepareReaderFile(Entry.Book,True),TEncoding.UTF8)=Fb2,
+        'The repaired archive member no longer opens with its new extension spelling');
+      Recovered := True;
     end;
+  Require(Recovered,'A repaired archive member with an uppercase extension was forgotten');
   Writeln('PASS live folders import healthy EPUB, TXT and HTML, remember failed archive entries and retry only them after a change');
 end;
 

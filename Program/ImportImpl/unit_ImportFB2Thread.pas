@@ -920,6 +920,12 @@ var
   Skipped: TList<string>;
   Metadata, MemberMetadata: TFB2CatalogMetadata;
   HasMetadata, Retrying: Boolean;
+  function MemberKey(const Entry: string): string;
+  begin
+    // The catalogue stores the extension in lower case. Archive folders
+    // and stems remain case-sensitive, even on Windows.
+    Result := ChangeFileExt(Entry,LowerCase(ExtractFileExt(Entry)));
+  end;
 begin
   SkippedMembers := nil;
   Retrying := Length(PendingMembers)>0;
@@ -976,8 +982,8 @@ begin
     begin
       Pending := TDictionary<string,Byte>.Create;
       Registered := TDictionary<string,Byte>.Create;
-      for var Entry in PendingMembers do Pending.TryAdd(Entry,0);
-      for var Entry in RegisteredMembers do Registered.TryAdd(Entry,0);
+      for var Entry in PendingMembers do Pending.TryAdd(MemberKey(Entry),0);
+      for var Entry in RegisteredMembers do Registered.TryAdd(MemberKey(Entry),0);
     end;
     if not FKeepSource then
     begin
@@ -1007,6 +1013,15 @@ begin
           else
           begin
             MemberMetadata := Default(TFB2CatalogMetadata);
+            if Retrying then
+              for var I:=0 to Archive.FileCount-1 do
+              begin
+                if Canceled then Abort;
+                var Key := MemberKey(Archive.FileNames[I]);
+                var Matches: Byte;
+                if Pending.TryGetValue(Key,Matches) and (Matches<2) then
+                  Pending[Key] := Matches+1;
+              end;
             if HasMetadata then
             begin
               var BooksInArchive := 0;
@@ -1026,7 +1041,20 @@ begin
               MemberExt := LowerCase(ExtractFileExt(Member));
               if not IsLocalImportFormat(MemberExt) or IsMetadataContainer(MemberExt) then Continue;
               var MemberName := Copy(Member,1,Length(Member)-Length(MemberExt));
-              if Retrying and (not Pending.ContainsKey(Member) or Registered.ContainsKey(MemberName+MemberExt)) then Continue;
+              if Retrying then
+              begin
+                var Key := MemberName+MemberExt;
+                var Matches: Byte;
+                if Registered.ContainsKey(Key) or not Pending.TryGetValue(Key,Matches) then Continue;
+                if Matches>1 then
+                begin
+                  if not Assigned(Skipped) then Skipped := TList<string>.Create;
+                  Skipped.Add(Member);
+                  Teletype(Format(rstrArchiveBookError,[Member,ExtractFileName(Source),
+                    'В архиве несколько файлов с одинаковым именем и расширением.']),tsWarning);
+                  Continue;
+                end;
+              end;
               Input := nil;
               try
                 try

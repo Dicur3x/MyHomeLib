@@ -974,8 +974,11 @@ begin
   begin
     Failure:=FB2MarkupFailure(Result.parseError,S);
     var DamagedBinaries: Integer;
-    if TryRepairFB2ZeroBytes(Result,S,DamagedBinaries) then
+    var RepairedMarkup: Boolean;
+    if TryRepairFB2ZeroBytes(Result,S,DamagedBinaries,RepairedMarkup) then
     begin
+      if RepairedMarkup then
+        FB2Warnings.Add('Исправлена разметка FB2 для чтения. Исходный файл сохранён.');
       if DamagedBinaries>0 then
         FB2Warnings.Add(Format('Повреждённых вложений FB2: %d. Они пропущены при чтении. Исходный файл сохранён.',
           [DamagedBinaries]));
