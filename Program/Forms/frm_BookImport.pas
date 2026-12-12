@@ -3,7 +3,7 @@
 interface
 
 uses System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.ExtCtrls,
-  unit_Globals, unit_BookImportScan;
+  unit_Globals, unit_BookImportScan, frm_ImportProgressFormEx, unit_ImportFB2Thread;
 
 type
   TfrmBookImport = class(TForm)
@@ -18,6 +18,8 @@ type
     FStatus, FStorageNote: TLabel;
     FTimer: TTimer;
     FScan: TBookImportScan;
+    FProgress: TImportProgressFormEx;
+    FWriter: TImportLocalBookThread;
     FFiles: TArray<TBookImportFile>;
     FWarnings: TArray<TImportIssue>;
     FDuplicateCount, FExaminedCount, FWarningCount: Integer;
@@ -33,6 +35,7 @@ type
     procedure StartOrCancel(Sender: TObject);
     procedure Poll(Sender: TObject);
     procedure PreviewData(Sender: TObject; Item: TListItem);
+    function GetCommitted: Boolean;
     function GetKeepSource: Boolean;
     function GetFileNameMask: string;
   public
@@ -41,6 +44,7 @@ type
     destructor Destroy; override;
     function CloseQuery: Boolean; override;
     function SelectedFiles: TArray<string>;
+    property Committed: Boolean read GetCommitted;
     property KeepSource: Boolean read GetKeepSource;
     property FileNameMask: string read GetFileNameMask;
   end;
@@ -51,6 +55,47 @@ uses System.SysUtils, System.Generics.Collections, Vcl.Controls, Vcl.Dialogs,
   unit_MHLTheme, frm_ImportIssues;
 
 const ImportScanReport = 'BookImportScanReport';
+
+// Reuse the same worker callbacks, error report and cancel semantics as the
+// standalone importer. The parent stays modal throughout preview and commit.
+type
+  TImportWritePage = class(TImportProgressFormEx)
+  private
+    procedure Finish(Sender: TObject);
+  protected
+    procedure CloseProgress; override;
+  public
+    procedure Run(Writer: TImportLocalBookThread);
+  end;
+
+procedure TImportWritePage.Run(Writer: TImportLocalBookThread);
+begin
+  // Showing the host again (e.g. after minimising) must not restart a worker.
+  OnShow := nil;
+  btnSaveLog.Visible := True;
+  btnSaveLog.Caption := 'Сохранить отчёт…';
+  btnSaveLog.Width := ScaleValue(155);
+  btnUpdatedBooks.Left := btnSaveLog.Left + btnSaveLog.Width + ScaleValue(8);
+  btnCancel.Default := False;
+  txtComment.Caption := 'Добавляем книги в коллекцию…';
+  Show;
+  WorkerThread := Writer;
+  StartWorker;
+end;
+
+procedure TImportWritePage.CloseProgress;
+begin
+  inherited;
+  btnCancel.OnClick := Finish;
+  if WorkerThread.Canceled then txtComment.Caption := 'Добавление остановлено.'
+  else if TImportLocalBookThread(WorkerThread).Success then txtComment.Caption := 'Добавление завершено.'
+  else txtComment.Caption := 'Не удалось завершить добавление. Подробности в отчёте.';
+end;
+
+procedure TImportWritePage.Finish(Sender: TObject);
+begin
+  TfrmBookImport(Parent).ModalResult := mrOk;
+end;
 
 constructor TfrmBookImport.CreateForCollection(Owner: TComponent;
   const Collection: TCollectionInfo; const Sources: TArray<string>);
@@ -227,6 +272,13 @@ end;
 destructor TfrmBookImport.Destroy;
 begin
   if Assigned(FTimer) then FTimer.Enabled := False;
+  if Assigned(FWriter) and Assigned(FProgress) and Assigned(FProgress.WorkerThread) then
+  begin
+    if not FWriter.Finished then FWriter.Cancel;
+    FWriter.WaitFor;
+  end;
+  FreeAndNil(FProgress);
+  FreeAndNil(FWriter);
   if Assigned(FScan) then
   begin
     FScan.Terminate;
@@ -235,9 +287,21 @@ begin
   inherited;
 end;
 
+function TfrmBookImport.GetCommitted: Boolean;
+begin
+  if not Assigned(FWriter) or not FWriter.Finished then Exit(False);
+  FWriter.WaitFor;
+  Result := FWriter.CommittedChanges;
+end;
+
 function TfrmBookImport.CloseQuery: Boolean;
 begin
   Result := inherited CloseQuery;
+  if Result and Assigned(FWriter) and not FWriter.Finished then
+  begin
+    if not FWriter.Canceled then FProgress.CancelWorker;
+    Exit(False);
+  end;
   if Result and Assigned(FScan) then
   begin
     if not FCanceled then StartOrCancel(FScanButton);
@@ -350,6 +414,7 @@ end;
 
 procedure TfrmBookImport.ConfirmImport(Sender: TObject);
 begin
+  if Assigned(FProgress) or Assigned(FScan) or not FScanned then Exit;
   try
     TImportFileNamePattern.Parse(FileNameMask);
   except
@@ -360,7 +425,40 @@ begin
       Exit;
     end;
   end;
-  ModalResult := mrOk;
+  var Files := SelectedFiles;
+  if Length(Files) = 0 then Exit;
+  DisableAlign;
+  try
+    try
+      FProgress := TImportWritePage.Create(Self);
+      FProgress.Name := 'BookImportWritePage';
+      FProgress.Position := poDesigned;
+      FProgress.BorderStyle := bsNone;
+      FProgress.Parent := Self;
+      FProgress.Align := alClient;
+      FProgress.Font := Font;
+      ApplyMHLControlTheme(FProgress);
+      FWriter := TImportLocalBookThread.Create(FCollection.ID,Files,KeepSource,FileNameMask);
+      FSources.Parent.Visible := False;
+      FPreview.Visible := False;
+      FStatus.Parent.Visible := False;
+      FImportButton.Enabled := False;
+      FImportButton.Visible := False;
+      TImportWritePage(FProgress).Run(FWriter);
+    except
+      if Assigned(FProgress) then FProgress.WorkerThread := nil;
+      FreeAndNil(FProgress);
+      FreeAndNil(FWriter);
+      FSources.Parent.Visible := True;
+      FPreview.Visible := True;
+      FStatus.Parent.Visible := True;
+      FImportButton.Visible := True;
+      FImportButton.Enabled := True;
+      raise;
+    end;
+  finally EnableAlign; end;
+  FPreview.Items.Count := 0;
+  FFiles := nil;
 end;
 
 procedure TfrmBookImport.StartOrCancel(Sender: TObject);

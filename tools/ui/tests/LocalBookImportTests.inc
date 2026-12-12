@@ -4,7 +4,8 @@
     ExpectedSources: TArray<string>;
     BadSource, ImportIssues: string;
     Reply: Integer;
-    PromptSeen, KeepSource, SkipDuplicates, StartedScan: Boolean;
+    PromptSeen, KeepSource, SkipDuplicates, StartedScan, SawWritePage: Boolean;
+    PreviewHandle: HWND;
     procedure Poll(Sender: TObject);
   end;
 
@@ -73,26 +74,35 @@ procedure TFileDropPromptProbe.Poll(Sender: TObject);
 var Active: TCustomForm;
 begin
   Active := Screen.ActiveForm;
-  if Active is TImportProgressFormEx then
+  if not (Active is TfrmBookImport) then Exit;
+  var Page := Active.FindComponent('BookImportWritePage') as TImportProgressFormEx;
+  if Assigned(Page) then
   begin
-    if TImportProgressFormEx(Active).btnCancel.Caption = 'Закрыть' then
+    if not Assigned(Page.WorkerThread) then Exit;
+    Require(Active.Handle=PreviewHandle, 'Import replaced the preview window handle');
+    Require(Page.Parent=Active, 'The progress control is outside the preview window');
+    Require(Page.Visible, 'The progress control is hidden');
+    Require(Page.BorderStyle=bsNone, 'Embedded progress has a separate title bar');
+    Require(not (Active.FindComponent('ApplyImport') as TButton).Showing,
+      'Import left a usable second import action');
+    SawWritePage := True;
+    if (Page.btnCancel.Caption = 'Закрыть') and Page.WorkerThread.Finished then
     begin
-      var Button := TImportProgressFormEx(Active).btnUpdatedBooks;
+      var Button := Page.btnUpdatedBooks;
       if (BadSource<>'') and Button.Visible and (Button.ModalResult=mrNone) then
       begin
         Button.Click;
-        var Report := Active.FindComponent('BookImportIssueReport') as TImportIssuesForm;
+        var Report := Page.FindComponent('BookImportIssueReport') as TImportIssuesForm;
         if Assigned(Report) then
         begin
           ImportIssues := Report.ReportText(False);
           Report.Hide;
         end;
       end;
-      Active.ModalResult := mrOk;
+      if KeepSource then Active.Close else Page.btnCancel.Click;
     end;
     Exit;
   end;
-  if not (Active is TfrmBookImport) then Exit;
   if not StartedScan then
   begin
     var Sources := Active.FindComponent('ImportSources') as TListBox;
@@ -142,6 +152,7 @@ begin
       Format('Просмотрено файлов: %d',[Length(ExpectedSources)])),
       'The import preview does not show the number of examined files');
     PromptSeen := True;
+    PreviewHandle := Active.Handle;
     ImportButton.Click;
   end;
 end;
@@ -205,6 +216,7 @@ var
     Probe.Reply := Reply;
     Probe.PromptSeen := False;
     Probe.StartedScan := False;
+    Probe.SawWritePage := False;
     if OnBookList then DropOnBookList(Paths)
     else
     begin
@@ -229,6 +241,7 @@ var
       Sleep(10);
     until Probe.PromptSeen or (GetTickCount64 >= Deadline);
     Require(Probe.PromptSeen, 'File drop did not ask to import into the selected collection');
+    Require(Probe.SawWritePage=(Reply=mrYes),'Import preview and commit did not share the same window');
     var Offer:=frmMain.FindComponent('pnCompressionOffer') as TPanel;
     if Reply=mrYes then
     begin
@@ -1518,7 +1531,7 @@ begin
   try
     SourceZip.Open(ZipName,zmWrite);
     SourceZip.Add(TEncoding.UTF8.GetBytes(FB2.Replace('Моя книга','Книга из архива')
-      .Replace('<genre>prose_contemporary</genre>','<genre>Химия растворов</genre>')),'inner/Книга.fb2');
+      .Replace('<genre>prose_contemporary</genre>','<genre>Химия растворов</genre><genre>prose_contemporary</genre>')),'inner/Книга.fb2');
   finally SourceZip.Free; end;
 
   HtmlZip:=Files+'Архив с HTML.zip';
@@ -1579,8 +1592,15 @@ begin
     if Entry.Book.FileExt='.pdf' then Require(Entry.Book.Title='Мой PDF','Missing PDF fallback title');
     if Entry.Book.Title='Книга из архива' then
     begin
-      Require((Entry.Book.GenreCount=1) and (Entry.Book.Genres[0].GenreAlias='Химия растворов'),
-        'A nonstandard FB2 genre was lost from an archived import');
+      var Known:=False;
+      var Custom:=False;
+      for var G in Entry.Book.Genres do
+      begin
+        Known:=Known or (G.FB2GenreCode='prose_contemporary');
+        Custom:=Custom or ((G.GenreAlias='Химия растворов') and (G.FB2GenreCode='Химия растворов'));
+      end;
+      Require((Entry.Book.GenreCount=2) and Known and Custom,
+        'Mixed standard and custom FB2 genres were lost from an archived import');
       Member:=Entry.Book.GetBookStream(False,False);
       try Require(Assigned(Member) and (Member.Size>0),'The selected ZIP member cannot be read by name');
       finally Member.Free; end;

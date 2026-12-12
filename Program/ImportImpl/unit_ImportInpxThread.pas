@@ -309,10 +309,7 @@ begin
               if pCur > pItemStart then
               begin
                 SetString(s, pItemStart, pCur - pItemStart);
-                if FGenresType = gtFb2 then
-                  TGenresHelper.Add(R.Genres, '', '', s)
-                else
-                  TGenresHelper.Add(R.Genres, s, '', '');
+                TGenresHelper.AddSource(R.Genres, s, FGenresType, goInpx);
               end;
 
               if pCur^ <> #0 then

@@ -50,14 +50,14 @@ type
   TGenreCountsLoader = class(TThread)
   private
     FFileName, FTempDirectory: string;
-    FHideDeleted, FLocalOnly, FIncludeNested: Boolean;
+    FHideDeleted, FLocalOnly, FIncludeNested, FDirectOnly: Boolean;
     FCounts: TDictionary<string, Int64>;
     function Cancelled: Boolean;
   protected
     procedure Execute; override;
   public
     constructor Create(const FileName, TempDirectory: string;
-      HideDeleted, LocalOnly, IncludeNested: Boolean);
+      HideDeleted, LocalOnly, IncludeNested: Boolean; DirectOnly: Boolean = False);
     destructor Destroy; override;
     function FindCount(const GenreCode: string): Int64;
     property IncludeNested: Boolean read FIncludeNested;
@@ -95,7 +95,7 @@ uses System.Character, System.Variants, SQLiteWrap,
   unit_Consts, unit_SystemDatabase_SQLite;
 
 constructor TGenreCountsLoader.Create(const FileName, TempDirectory: string;
-  HideDeleted, LocalOnly, IncludeNested: Boolean);
+  HideDeleted, LocalOnly, IncludeNested, DirectOnly: Boolean);
 begin
   inherited Create(True);
   FFileName := FileName;
@@ -103,6 +103,7 @@ begin
   FHideDeleted := HideDeleted;
   FLocalOnly := LocalOnly;
   FIncludeNested := IncludeNested;
+  FDirectOnly := DirectOnly;
   FCounts := TDictionary<string, Int64>.Create;
 end;
 
@@ -145,7 +146,10 @@ begin
     Database := TSQLiteDatabase.CreateReadOnly(FFileName, FTempDirectory);
     try
       // Count distinct book rows once per branch, even when they have several tags.
-      Query := Database.NewQuery(
+      if FDirectOnly then
+        Query := Database.NewQuery('SELECT gl.GenreCode, COUNT(*) FROM Genre_List gl WHERE 1=1' +
+          Visibility + ' GROUP BY gl.GenreCode')
+      else Query := Database.NewQuery(
         'SELECT root.GenreCode, (SELECT COUNT(DISTINCT gl.BookID) FROM Genre_List gl' +
         ' WHERE gl.GenreCode IN (WITH RECURSIVE descendants(GenreCode) AS (' +
         'SELECT root.GenreCode UNION ' +

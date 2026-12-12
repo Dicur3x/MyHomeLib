@@ -65,7 +65,7 @@ begin
       IntToStr(CT_EXTERNAL_LOCAL_FB)+#13#10'Private fixture'),'collection.info');
     Zip.Add(TEncoding.UTF8.GetBytes('20261113'),'version.info');
     Zip.Add(TEncoding.UTF8.GetBytes('AUTHOR;GENRE;TITLE;SERIES;SERNO;FILE;SIZE;LIBID;DEL;EXT;DATE;LANG;FOLDER'),'structure.info');
-    Zip.Add(TEncoding.UTF8.GetBytes('Writer,Test:'#4'prose_contemporary:'#4'Local INPX book'#4#4#4'book'#4+
+    Zip.Add(TEncoding.UTF8.GetBytes('Writer,Test:'#4'prose_contemporary:Химия растворов:sf_new.test:sf_new.test:'#4'Local INPX book'#4#4#4'book'#4+
       IntToStr(TFile.GetSize(SourceFile))+#4'91002'#4'0'#4'fb2'#4'2026-11-13'#4'ru'#4'.'),'books.inp');
     Zip.Close;
   finally Zip.Free; end;
@@ -126,6 +126,17 @@ begin
       Collection:=SystemDB.GetCollection(Wizard.NewCollectionID);
       Collection.GetStatistics(Authors,Books,Series);
       Require((Books=1) and (Authors=1),'Actual wizard imported an unexpected book count');
+      var Book:TBookRecord;
+      Collection.GetBookRecord(CreateBookKey(Collection.ResolveBookID('91002',0),Collection.CollectionID),Book,False);
+      var SourceCodes:=TList<string>.Create;
+      try
+        for var Genre in Book.Genres do
+          SourceCodes.Add(Genre.FB2GenreCode);
+        Require((SourceCodes.Count=3) and SourceCodes.Contains('prose_contemporary') and
+          SourceCodes.Contains('Химия растворов') and SourceCodes.Contains('sf_new.test'),
+          'INPX lost one of the source codes: '+string.Join(', ',SourceCodes.ToArray));
+      finally SourceCodes.Free; end;
+      Writeln('PASS INPX preserves known and unknown genre codes on one book without extra unsorted links'); Flush(Output);
       Collection:=nil;
       TInpxSourceAccess(Source).Params^.Operation:=otInpxDownload;
       Require(Wizard.SourcePageVisible,'Download navigation hides its own source page');

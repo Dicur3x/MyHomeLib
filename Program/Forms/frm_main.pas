@@ -1163,6 +1163,7 @@ type
     FBookDeleteCaption, FBookDeleteHint: string;
     FSelectorDeleteMenu, FSelectorDeleteSeparator: TMenuItem;
     FSelectorMergeMenu: TMenuItem;
+    FGenreCodesMenu: TMenuItem;
 
     FFileOpMode: (fmFb2Zip, fmFb2);
 
@@ -1332,6 +1333,8 @@ type
     function AuthorBookFilter: TFilterValue;
     function SeriesBookFilter: TFilterValue;
     function IncludeNestedGenreBooks: Boolean;
+    procedure ToggleGenreCodes(Sender: TObject);
+    procedure RefreshGenrePresentation;
     procedure ReloadGenreSelector;
     procedure StartGenreCounts;
     procedure StopGenreCounts;
@@ -7197,6 +7200,12 @@ begin
   FSelectorMergeMenu:=TMenuItem.Create(Self); FSelectorMergeMenu.Name:='miMergeCatalogNames';
   FSelectorMergeMenu.Visible:=False; FSelectorMergeMenu.OnClick:=MergeSelectorNamesClick;
   pmAuthor.Items.Add(FSelectorMergeMenu);
+  FGenreCodesMenu:=TMenuItem.Create(Self);
+  FGenreCodesMenu.Name:='miShowGenreCodes';
+  FGenreCodesMenu.Caption:='Жанры одним списком с исходными кодами';
+  FGenreCodesMenu.Visible:=False;
+  FGenreCodesMenu.OnClick:=ToggleGenreCodes;
+  pmAuthor.Items.Add(FGenreCodesMenu);
   FSelectorDeleteSeparator:=TMenuItem.Create(Self); FSelectorDeleteSeparator.Caption:='-';
   pmAuthor.Items.Add(FSelectorDeleteSeparator);
   FSelectorDeleteMenu:=TMenuItem.Create(Self); FSelectorDeleteMenu.Name:='miDeleteSelectorBooks';
@@ -13076,10 +13085,8 @@ end;
 
 procedure TfrmMain.ImportBooksFromFiles(const FileNames: TArray<string>; CollectionID: Integer);
 var
-  Committed, KeepSource: Boolean;
+  Committed: Boolean;
   Dialog: TfrmBookImport;
-  SelectedFiles: TArray<string>;
-  FileNameMask: string;
 begin
   if CompressionBlocksCatalogChange then Exit;
   if not Assigned(FCollection) or (FCollection.CollectionID<>CollectionID) then Exit;
@@ -13091,22 +13098,15 @@ begin
   end;
   Dialog := TfrmBookImport.CreateForCollection(Self,
     FSystemData.GetCollectionInfo(CollectionID),FileNames);
-  try
-    if Dialog.ShowModal<>mrOk then Exit;
-    SelectedFiles := Dialog.SelectedFiles;
-    KeepSource := Dialog.KeepSource;
-    FileNameMask := Dialog.FileNameMask;
-  finally
-    Dialog.Free;
-  end;
-  if Length(SelectedFiles)=0 then Exit;
-
   FFormBusy := True;
   try
     UpdatePositions;
-    unit_Import.ImportSelectedBooks(CollectionID, SelectedFiles, Committed, KeepSource, FileNameMask);
+    Dialog.ShowModal;
+    // Closing the report via the window button also commits successful files.
+    Committed := Dialog.Committed;
   finally
     FFormBusy := False;
+    Dialog.Free;
   end;
   if Committed then
   begin
@@ -15070,6 +15070,9 @@ begin
     else FPersonalHideMenu.Caption:='Скрыть автора';
   end;
   miAddToSearch.Visible := ActiveView = AuthorsView;
+  FGenreCodesMenu.Visible:=Assigned(FCollection) and (ActiveView=GenresView);
+  FGenreCodesMenu.Enabled:=not FFormBusy and not FBookListLoading;
+  FGenreCodesMenu.Checked:=Settings.ShowGenreCodes;
   FSelectorMergeMenu.Visible:=Assigned(FCollection) and not IsOnline and
     (ActiveView in [AuthorsView,SeriesView,PublisherSeriesView,PublishersView]);
   if FSelectorMergeMenu.Visible then
@@ -15798,6 +15801,8 @@ procedure TfrmMain.ChangeSettingsExecute(Sender: TObject);
 var
   frmSettings: TfrmSettings;
 begin
+  var PreviousCodes := Settings.ShowGenreCodes;
+  var PreviousNested := Settings.ShowSubGenreBooks;
   SaveMainFormSettings;
 
   frmSettings := TfrmSettings.Create(Application);
@@ -15812,6 +15817,8 @@ begin
   end;
   ReadINIData;
   CreateScriptMenu;
+  if (PreviousCodes <> Settings.ShowGenreCodes) or
+    (PreviousNested <> Settings.ShowSubGenreBooks) then RefreshGenrePresentation;
 end;
 
 procedure TfrmMain.SetHeaderPopUp;
@@ -16736,11 +16743,34 @@ begin
   FreeAndNil(FGenreCountsWorker);
 end;
 
+procedure TfrmMain.ToggleGenreCodes(Sender: TObject);
+begin
+  if FFormBusy or FBookListLoading or (ActiveView <> GenresView) then Exit;
+  Settings.ShowGenreCodes := not Settings.ShowGenreCodes;
+  RefreshGenrePresentation;
+end;
+
+procedure TfrmMain.RefreshGenrePresentation;
+begin
+  StopGenreCounts;
+  FGenreCountsReady := False;
+  Include(FStaleSelectors, GenresView);
+  Exclude(FLoadedBookViews, GenresView);
+  if Assigned(FCollection) and (ActiveView = GenresView) then EnsureActiveBookViewLoaded;
+end;
+
 procedure TfrmMain.ReloadGenreSelector;
 begin
   StopGenreCounts;
   FGenreCountsReady := False;
-  FillGenresTree(tvGenres, FCollection.GetGenreIterator(gmInUse), False, FLastGenreCode);
+  var Mode := gmInUse;
+  if Settings.ShowGenreCodes then Mode := gmSourceCodes;
+  FillGenresTree(tvGenres, FCollection.GetGenreIterator(Mode), False, FLastGenreCode);
+  if Settings.ShowGenreCodes and (tvGenres.Header.SortColumn = NoColumn) then
+  begin
+    tvGenres.Header.SortColumn := 0;
+    tvGenres.Header.SortDirection := sdAscending;
+  end;
   if tvGenres.Header.SortColumn = 0 then
     tvGenres.SortTree(0, tvGenres.Header.SortDirection);
 end;
@@ -16764,7 +16794,7 @@ begin
   end;
   FGenreCountsWorker := TGenreCountsLoader.Create(
     FSystemData.GetCollectionInfo(FCollection.CollectionID).DBFileName, Settings.TempPath,
-    FCollection.GetHideDeleted, FCollection.GetShowLocalOnly, IncludeNestedGenreBooks);
+    FCollection.GetHideDeleted, FCollection.GetShowLocalOnly, IncludeNestedGenreBooks, Settings.ShowGenreCodes);
   FGenreCountsWorker.Start;
   FGenreCountsTimer.Enabled := True;
 end;

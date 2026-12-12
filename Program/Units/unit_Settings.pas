@@ -203,6 +203,7 @@ type
     FMinimizeToTray: Boolean;
     FAutoStartDwnld: Boolean;
     FShowSubGenreBooks: Boolean;
+    FShowGenreCodes: Boolean;
     FCollapseMultiSeriesSearchResults: Boolean;
     FAllowMixed: Boolean;
 
@@ -374,6 +375,7 @@ type
     property HideDeletedBooks: Boolean read FDoNotShowDeleted write FDoNotShowDeleted;
     property ShowLocalOnly: Boolean read FShowLocalOnly write FShowLocalOnly;
     property ShowSubGenreBooks: Boolean read FShowSubGenreBooks write FShowSubGenreBooks;
+    property ShowGenreCodes: Boolean read FShowGenreCodes write FShowGenreCodes;
     property CollapseMultiSeriesSearchResults: Boolean
       read FCollapseMultiSeriesSearchResults write FCollapseMultiSeriesSearchResults;
 
@@ -894,6 +896,7 @@ begin
     FShowLocalOnly := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowLocalOnly', False);
 
     FShowSubGenreBooks := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowSubGenreBooks', True);
+    FShowGenreCodes := iniFile.ReadBool(BEHAVIOR_SECTION, 'ShowGenreCodes', False);
     FCollapseMultiSeriesSearchResults := iniFile.ReadBool(
       BEHAVIOR_SECTION, 'CollapseMultiSeriesSearchResults', False);
     FMinimizeToTray := iniFile.ReadBool(BEHAVIOR_SECTION, 'MinimizeToTray', False);
@@ -1081,6 +1084,7 @@ begin
     iniFile.WriteBool(BEHAVIOR_SECTION, 'Fb2InfoPriority', FFb2InfoPriority);
 
     iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowSubGenreBooks', FShowSubGenreBooks);
+    iniFile.WriteBool(BEHAVIOR_SECTION, 'ShowGenreCodes', FShowGenreCodes);
     iniFile.WriteBool(BEHAVIOR_SECTION, 'CollapseMultiSeriesSearchResults',
       FCollapseMultiSeriesSearchResults);
     iniFile.WriteBool(BEHAVIOR_SECTION, 'MinimizeToTray', FMinimizeToTray);

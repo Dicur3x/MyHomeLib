@@ -344,7 +344,7 @@ const requiredViews = {
   "favorites-add": ["PASS adding a book before first group visit"],
   "author-link-export": ["PASS author link export uses the linked author"],
   "genre-link": ["PASS genre link restores"],
-  "source-genres": ["PASS imported source genre survives"],
+  "source-genres": ["PASS imported source genre survives", "PASS flat original genre codes and translated tree switch"],
   "adjacent-series": ["PASS adjacent series consistently select the first book"],
   "publisher-selection": ["PASS deferred publisher view restores"],
   "publisher-startup": ["PASS saved publisher page starts with visible cover and information panel", "PASS startup publisher view survives collection switches"],
@@ -421,6 +421,7 @@ function requiredPasses(executable, mode) {
     'PASS packing restart restores selected INPX and profile once and rejects changed inputs',
     'PASS packed INPX replaces authors genres and primary series for changed and retained payloads without duplicate memberships'];
   if (mode==='inpx-local-source') return [
+    'PASS INPX preserves known and unknown genre codes on one book without extra unsorted links',
     'PASS local INPX source without server selected download missing file and backwards navigation',
     'PASS actual local INPX wizard next back completed collection one book and unchanged inputs',
     'PASS local INPX wizard finds nested archives and imports version.inf',

@@ -60,7 +60,8 @@ type
   TGenreIteratorMode = (
     gmAll,
     gmByBook,
-    gmInUse
+    gmInUse,
+    gmSourceCodes
   );
 
   TSeriesIteratorMode = (
@@ -176,7 +177,7 @@ type
       const LiteralTitles: Boolean = False): string;
   end;
 
-  TGenreOrigin = (goCatalog, goFB2, goEpubSubject, goUser);
+  TGenreOrigin = (goCatalog, goFB2, goEpubSubject, goUser, goInpx, goMetabib);
   PGenreData = ^TGenreData;
   TGenreData = record
     GenreCode: string;
@@ -200,6 +201,8 @@ type
       const GenreFb2Code: string
     );
 
+    class procedure AddSource(var Genres: TBookGenres; const Value: string;
+      Kind: TGenresType; Origin: TGenreOrigin);
     class function GetList(const Genres: TBookGenres): string;
     class function GetLinkList(const Genres: TBookGenres): string;
   end;
@@ -1157,6 +1160,16 @@ begin
   Genres[i].ParentCode := '';
   Genres[i].FB2GenreCode := GenreFb2Code;
   Genres[i].GenreAlias := Alias;
+end;
+
+class procedure TGenresHelper.AddSource(var Genres: TBookGenres; const Value: string;
+  Kind: TGenresType; Origin: TGenreOrigin);
+begin
+  var Code := Trim(Value);
+  if Code = '' then Exit;
+  if Kind = gtFb2 then Add(Genres, '', Code, Code)
+  else Add(Genres, Code, Code, '');
+  Genres[High(Genres)].Origin := Origin;
 end;
 
 class function TGenresHelper.GetList(const Genres: TBookGenres): string;

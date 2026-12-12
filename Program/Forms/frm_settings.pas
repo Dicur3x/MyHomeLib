@@ -75,6 +75,7 @@ type
     cbDefaultAction: TComboBox;
     tsBehavour: TTabSheet;
     cbShowSubGenreBooks: TCheckBox;
+    cbShowGenreCodes: TCheckBox;
     cbMinimizeToTray: TCheckBox;
     cbAutoStartDwnld: TCheckBox;
     cbAllowMixedCollections: TCheckBox;
@@ -892,6 +893,7 @@ begin
   cbDefaultAction.ItemIndex := Settings.DefaultScript;
 
   cbShowSubGenreBooks.Checked := Settings.ShowSubGenreBooks;
+  cbShowGenreCodes.Checked := Settings.ShowGenreCodes;
   cbMinimizeToTray.Checked := Settings.MinimizeToTray;
   FRestoreBookViews.ItemIndex := Ord(Settings.RestoreBookViews);
   cbAutoStartDwnld.Checked := Settings.AutoStartDwnld;
@@ -1033,6 +1035,7 @@ begin
   Settings.UpdateDir := edUpdateDir.Text;
 
   Settings.ShowSubGenreBooks := cbShowSubGenreBooks.Checked;
+  Settings.ShowGenreCodes := cbShowGenreCodes.Checked;
   Settings.MinimizeToTray := cbMinimizeToTray.Checked;
   if FRestoreBookViews.ItemIndex in [0..2] then
     Settings.RestoreBookViews := TRestoreBookViews(FRestoreBookViews.ItemIndex);

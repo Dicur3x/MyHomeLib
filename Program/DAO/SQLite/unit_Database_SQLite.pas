@@ -160,7 +160,7 @@ type
       FCollection: TBookCollection_SQLite;
       FSystemData: ISystemData;
       FGenres: TSQLiteQuery;
-      FOpened: Boolean;
+      FOpened, FSourceCodes: Boolean;
       FCount: TSQLiteQuery;
       FCollectionID: Integer; // Active collection's ID at the time the iterator was created
 
@@ -2022,6 +2022,15 @@ begin
   begin
     GenreCode := FGenres.FieldAsString(0);
     FCollection.GetGenre(GenreCode, GenreData);
+    // Flat mode is a projection for navigation only. Keep the cached name
+    // and parent intact for editors, exports and the regular hierarchy.
+    if FSourceCodes then
+    begin
+      GenreData.ParentCode := '0';
+      var Code := GenreData.FB2GenreCode;
+      if (Code <> '') and not Code.StartsWith('homelibre_epub_') and
+        not Code.StartsWith('homelibre_custom_') then GenreData.GenreAlias := Code;
+    end;
     if FGenres.ColCount > 1 then
     begin
       GenreData.HasSubgenres := FGenres.FieldAsInt(1) <> 0;
@@ -2051,8 +2060,9 @@ begin
       SQLCount := 'SELECT COUNT(*) FROM Genres';
     end;
 
-    gmInUse:
+    gmInUse, gmSourceCodes:
     begin
+      FSourceCodes := Mode = gmSourceCodes;
       BookJoin := '';
       Visibility := '';
       if FCollection.GetHideDeleted or FCollection.GetShowLocalOnly then
@@ -2065,12 +2075,15 @@ begin
       // without requiring a particular index name from older catalogues.
       VisibleGenresSQL := 'WITH RECURSIVE visible(GenreCode) AS (' +
         'SELECT g.GenreCode FROM Genres g WHERE EXISTS (SELECT 1 FROM Genre_List gl' +
-        BookJoin + ' WHERE unlikely(gl.GenreCode = g.GenreCode)' + Visibility + ') ' +
-        'UNION SELECT g.ParentCode FROM Genres g JOIN visible v ON v.GenreCode = g.GenreCode ' +
-        'WHERE g.ParentCode <> ''0'') ';
-      SQLRows := VisibleGenresSQL + 'SELECT v.GenreCode, EXISTS (SELECT 1 FROM Genres child ' +
-        'WHERE child.ParentCode = v.GenreCode) FROM visible v ORDER BY (v.GenreCode = ' +
-        QuotedStr(UNKNOWN_GENRE_CODE) + '), v.GenreCode';
+        BookJoin + ' WHERE unlikely(gl.GenreCode = g.GenreCode)' + Visibility + ') ';
+      if not FSourceCodes then
+        VisibleGenresSQL := VisibleGenresSQL +
+          'UNION SELECT g.ParentCode FROM Genres g JOIN visible v ON v.GenreCode = g.GenreCode ' +
+          'WHERE g.ParentCode <> ''0''';
+      VisibleGenresSQL := VisibleGenresSQL + ') ';
+      SQLRows := VisibleGenresSQL + 'SELECT v.GenreCode, ' +
+        IfThen(FSourceCodes, '0', 'EXISTS (SELECT 1 FROM Genres child WHERE child.ParentCode = v.GenreCode)') +
+        ' FROM visible v ORDER BY (v.GenreCode = ' + QuotedStr(UNKNOWN_GENRE_CODE) + '), v.GenreCode';
       SQLCount := VisibleGenresSQL + 'SELECT COUNT(*) FROM visible';
     end;
 
@@ -3179,11 +3192,20 @@ var
   Code, Category: string;
 begin
   case Genre.Origin of
-    goFB2:
+    goFB2, goInpx, goMetabib:
       begin
         Code := Genre.FB2GenreCode;
+        if Code = '' then
+        begin
+          // Older non-FB2 indexes address the configured list by its internal ID.
+          Code := Genre.GenreCode;
+          if FGenreCache.TryGetValue(Code, Result) then Exit;
+        end;
         if FGenreCache.TryGetByFB2Code(Code, Result) then Exit;
-        Category := 'Жанры из FB2';
+        case Genre.Origin of
+          goInpx: Category := 'Жанры из INPX';
+          goMetabib: Category := 'Жанры из Metabib';
+        else Category := 'Жанры из FB2'; end;
       end;
     goEpubSubject:
       begin
@@ -4456,7 +4478,9 @@ begin
     if not FPreserveSeriesOnUpdate then
     for i := 0 to BookRecord.GenreCount - 1 do
     begin
-      if BookRecord.Genres[i].FB2GenreCode <> '' then
+      if BookRecord.Genres[i].Origin <> goCatalog then
+        BookRecord.Genres[i] := ResolveGenreDraft(BookRecord.Genres[i])
+      else if BookRecord.Genres[i].FB2GenreCode <> '' then
         BookRecord.Genres[i] := FGenreCache.ByFB2Code[BookRecord.Genres[i].FB2GenreCode]
       else
         BookRecord.Genres[i] := FGenreCache[BookRecord.Genres[i].GenreCode];

@@ -106,10 +106,8 @@ begin
         MB.Genres[i].Description, MB.Genres[i].Category);
       TGenresHelper.Add(R.Genres, Genre.GenreCode, Genre.GenreAlias, Genre.FB2GenreCode);
     end
-    else if FGenresType = gtFb2 then
-      TGenresHelper.Add(R.Genres, '', '', MB.Genres[i].Code)
     else
-      TGenresHelper.Add(R.Genres, MB.Genres[i].Code, '', '');
+      TGenresHelper.AddSource(R.Genres, MB.Genres[i].Code, FGenresType, goMetabib);
 
   if MB.SeriesName <> '' then
   begin

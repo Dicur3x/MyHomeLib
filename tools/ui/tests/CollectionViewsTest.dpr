@@ -7419,6 +7419,32 @@ begin
   Writeln('PASS Unsorted is last, first genre is default, explicit selection and fallback work');
 end;
 
+procedure TestSourceCodeView(const Expected: TGenreData);
+begin
+  ShowPage(PAGE_GENRES);
+  var Toggle := frmMain.FindComponent('miShowGenreCodes') as TMenuItem;
+  frmMain.pmAuthorPopup(frmMain.pmAuthor);
+  Require(Assigned(Toggle) and Toggle.Visible and Toggle.Enabled and not Toggle.Checked,
+    'Source code switch missing from genres');
+  Toggle.Click;
+  Require(Settings.ShowGenreCodes,'Source genre switch was ignored');
+  var Found := False;
+  var Node := frmMain.tvGenres.GetFirst;
+  while Assigned(Node) do
+  begin
+    var Item: PGenreData := frmMain.tvGenres.GetNodeData(Node);
+    Require((Node^.ChildCount=0) and not Item.HasSubgenres and (Item.GenreCode<>Expected.ParentCode),
+      'An empty navigation category survived in the flat list');
+    if Item.GenreCode=Expected.GenreCode then
+      Found:=Item.GenreAlias=Expected.FB2GenreCode;
+    Node:=frmMain.tvGenres.GetNext(Node);
+  end;
+  Require(Found, 'Original code not shown for a translated genre');
+  Toggle.Click;
+  Require(not Settings.ShowGenreCodes,'Could not return to translated genres');
+  Writeln('PASS flat original genre codes and translated tree switch without changing catalogue genres');
+end;
+
 procedure TestSourceGenrePreservation(const Collection: IBookCollection; const Expected: TGenreData);
 var
   Node: PVirtualNode;
@@ -8772,6 +8798,8 @@ begin
         TestOnlinePlain(Online, DirectBookID)
       else if ParamStr(1) = 'source-genres' then
       begin
+        TestSourceGenrePreservation(One, ImportedGenre);
+        TestSourceCodeView(ImportedGenre);
         TestSourceGenrePreservation(One, ImportedGenre);
         ChangeCollection(TwoID);
         ChangeCollection(OneID);
