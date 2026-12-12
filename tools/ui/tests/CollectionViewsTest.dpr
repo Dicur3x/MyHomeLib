@@ -169,14 +169,14 @@ var DB: TSQLiteDatabase;
 begin
   DB:=TSQLiteDatabase.Create(Settings.AppPath+'sqlite-runtime-probe.db');
   try
-    Require(DB.QuerySingleString('SELECT sqlite_version()')='3.54.1','Unexpected packaged SQLite runtime');
+    Require(DB.QuerySingleString('SELECT sqlite_version()')='3.55.0','Unexpected packaged SQLite runtime');
     Require(DB.QuerySingleString('SELECT sqlite_source_id()')=
-      '2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76','SQLite source differs from pinned release');
+      '2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985','SQLite source differs from pinned release');
     DB.ExecSQL('CREATE VIRTUAL TABLE RuntimeSearch USING fts5(Text)');
     DB.ExecSQL('INSERT INTO RuntimeSearch VALUES (''книга поиск''),(''другой документ'')');
     Require(DB.QuerySingleInt('SELECT COUNT(*) FROM RuntimeSearch WHERE RuntimeSearch MATCH ''поиск''')=1,'Packaged FTS5 Unicode search failed');
     Require(DB.QuerySingleString('PRAGMA integrity_check')='ok','SQLite runtime fixture integrity failed');
-    Writeln('PASS packaged SQLite 3.54.1 source identity, FTS5 Unicode search and integrity');
+    Writeln('PASS packaged SQLite 3.55.0 source identity, FTS5 Unicode search and integrity');
   finally DB.Free; end;
 end;
 

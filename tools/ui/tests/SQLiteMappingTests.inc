@@ -1,6 +1,7 @@
 ﻿procedure TestSQLiteMapping;
 const Count = 260; LabelText = 'Книга Ёжик — 日本語';
-var DB, Writer: TSQLiteDatabase; Query: TSQLiteQuery;
+var LastDone: Integer; Retried: Boolean;
+  DB, Writer: TSQLiteDatabase; Query: TSQLiteQuery;
   FileName, BackupFile: string; Seen: Integer; LargeSize: Int64; Started: UInt64;
 begin
   RequireIsolatedRegression;
@@ -50,12 +51,13 @@ begin
     DB.BackupTo(BackupFile);
     Writeln('PROFILE SQLite backup ms=',GetTickCount64-Started); Flush(Output);
     DB.ExecSQL('DELETE FROM MappingProbe WHERE ID>1');
+    var OriginalMap:=DB.QuerySingleInt('PRAGMA mmap_size');
     var Cancelled:=False;
     try
       DB.RestoreFrom(BackupFile,procedure(Done,Total:Integer)
         begin if (Done>0) and (Done<Total) then Abort; end);
     except on E:EAbort do Cancelled:=True; end;
-    Require(Cancelled and not DB.InTransaction and
+    Require(Cancelled and not DB.InTransaction and (DB.QuerySingleInt('PRAGMA mmap_size')=OriginalMap) and
       (DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=1) and
       SameText(DB.QuerySingleString('PRAGMA journal_mode'),'wal'),
       'Interrupted restore changed rows, locked the database or lost WAL');
@@ -64,6 +66,7 @@ begin
     Writeln('TRACE restoring the large SQLite fixture'); Flush(Output);
     DB.RestoreFrom(BackupFile);
     Writeln('PROFILE SQLite restore ms=',GetTickCount64-Started); Flush(Output);
+    Require(DB.QuerySingleInt('PRAGMA mmap_size')=OriginalMap,'Restore changed read mapping');
     Require(SameText(DB.QuerySingleString('PRAGMA journal_mode'),'wal'),
       'Successful restore did not preserve WAL');
     Require((DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=Count) and
@@ -71,6 +74,26 @@ begin
       'Backup/restore changed mapped catalogue records');
     Require(DB.QuerySingleString('PRAGMA integrity_check')='ok','Mapped restore failed integrity check');
     DB.ExecSQL('DELETE FROM MappingProbe WHERE ID>1');
+{$IFDEF MHL_SQL_PROFILE}
+    LastDone:=0;
+    Retried:=False;
+    Cancelled:=False;
+    SQLiteTestSlowRestore:=True;
+    try
+      try
+        DB.RestoreFrom(BackupFile,procedure(Done,Total:Integer)
+          begin
+            if Done<LastDone then begin Retried:=True; Abort; end;
+            LastDone:=Done;
+          end);
+      except on E:EAbort do Cancelled:=True; end;
+    finally SQLiteTestSlowRestore:=False; end;
+    Require(Cancelled and Retried and not DB.InTransaction and (DB.QuerySingleInt('PRAGMA mmap_size')=OriginalMap) and
+      (DB.QuerySingleInt('SELECT COUNT(*) FROM MappingProbe')=1) and
+      SameText(DB.QuerySingleString('PRAGMA journal_mode'),'wal'),
+      'Cancelled slow WAL retry changed data or the journal mode');
+    Writeln('PASS cancelled slow WAL retry keeps the original catalogue');
+{$ENDIF}
     DB.CompactDatabase;
     Require(DB.QuerySingleInt('PRAGMA wal_checkpoint(TRUNCATE)')=0,'Mapped compaction checkpoint failed');
     Require((TFile.GetSize(FileName)<LargeSize div 4) and

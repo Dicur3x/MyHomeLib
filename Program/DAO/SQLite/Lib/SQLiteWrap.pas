@@ -270,6 +270,9 @@ resourcestring
 threadvar
   // The UI installs this only while preparing a cancellable book list.
   SQLiteCancelCallback: TSQLiteCancelCallback;
+{$IFDEF MHL_SQL_PROFILE}
+  SQLiteTestSlowRestore: Boolean;
+{$ENDIF}
 
 implementation
 
@@ -319,20 +322,40 @@ end;
 
 { TSQLiteDatabase }
 
-procedure CopyDatabase(Source, Target: TSQLiteDatabase; const Progress: TSQLiteBackupProgress = nil);
-var Backup: Pointer; Code, Finished: Integer; Started: UInt64;
+// False means a deliberately interrupted slow WAL copy, never an SQLite error.
+// backup_finish rolls back an unfinished copy before the caller can retry.
+function CopyDatabase(Source, Target: TSQLiteDatabase; const Progress: TSQLiteBackupProgress = nil;
+  WatchWAL: Boolean = False): Boolean;
+var Backup: Pointer; Code, Finished, SlowSteps: Integer; Started, StepStarted: UInt64;
 begin
+  Result := True;
+  SlowSteps := 0;
+  StepStarted := 0;
   Backup := SQLite3_Backup_Init(Target.DB, 'main', Source.DB, 'main');
   if not Assigned(Backup) then Target.RaiseError('Не удалось начать копирование каталога.', 'backup_init');
   Started := Winapi.Windows.GetTickCount64;
   try
     repeat
+      if WatchWAL then StepStarted := Winapi.Windows.GetTickCount64;
       Code := SQLite3_Backup_Step(Backup, 512);
+      // Time only the write itself. Exclude UI callbacks and lock waits.
+      if WatchWAL and (Code = SQLITE_OK) then
+      begin
+        if {$IFDEF MHL_SQL_PROFILE}SQLiteTestSlowRestore or {$ENDIF}
+          (Winapi.Windows.GetTickCount64 - StepStarted >= 250) then Inc(SlowSteps)
+        else SlowSteps := 0;
+      end;
       if Assigned(Progress) and (Code in [SQLITE_OK, SQLITE_DONE]) then
         Progress(SQLite3_Backup_PageCount(Backup) - SQLite3_Backup_Remaining(Backup),
           SQLite3_Backup_PageCount(Backup));
+      if (Code = SQLITE_OK) and (SlowSteps >= 3) then
+      begin
+        Result := False;
+        Break;
+      end;
       if Code in [SQLITE_BUSY, SQLITE_LOCKED] then
       begin
+        SlowSteps := 0;
         if Winapi.Windows.GetTickCount64 - Started > 30000 then Break;
         TThread.Sleep(10);
       end;
@@ -340,7 +363,7 @@ begin
   finally
     Finished := SQLite3_Backup_Finish(Backup);
   end;
-  if (Code <> SQLITE_DONE) or (Finished <> SQLITE_OK) then
+  if (Result and (Code <> SQLITE_DONE)) or (Finished <> SQLITE_OK) then
     Target.RaiseError('Не удалось завершить копирование каталога.', 'backup_step');
 end;
 
@@ -371,23 +394,35 @@ begin
 end;
 
 procedure TSQLiteDatabase.RestoreFrom(const FileName: string; const Progress: TSQLiteBackupProgress);
-var Source: TSQLiteDatabase; RestoreWAL: Boolean;
+var Source: TSQLiteDatabase; WatchWAL: Boolean;
 begin
   if InTransaction then raise ESQLiteException.Create('Перед восстановлением завершите транзакцию.');
   Source := TSQLiteDatabase.CreateReadOnly(FileName);
   try
-    // On Windows 3.55.0 can spend minutes growing the WAL one frame at a
-    // time. Use SQLite's rollback journal for this bulk write only. Switching
-    // requires an exclusive lock; fail before overwriting a busy catalogue.
-    RestoreWAL := (UTF8String(SQLite3_Version)='3.55.0') and
-      (Source.QuerySingleInt('PRAGMA page_count') * Int64(Source.QuerySingleInt('PRAGMA page_size')) >= 32*1024*1024) and
+    // On Windows with 3.55.0, reusing an existing WAL after a large
+    // checkpoint can take minutes. Have SQLite reopen the log BEFORE
+    // copying. Copying in DELETE mode instead would journal the whole
+    // old database and write it again. Other versions keep their log.
+    var Pages := Source.QuerySingleInt('PRAGMA page_count');
+    var PageSize := Source.QuerySingleInt('PRAGMA page_size');
+    WatchWAL := (Pages * PageSize >= 32*1024*1024) and
       SameText(QuerySingleString('PRAGMA main.journal_mode'),'wal');
-    if RestoreWAL and not SameText(QuerySingleString('PRAGMA main.journal_mode=DELETE'),'delete') then
+    if WatchWAL and (UTF8String(SQLite3_Version)='3.55.0') then
+    begin
+      if not SameText(QuerySingleString('PRAGMA main.journal_mode=DELETE'),'delete') then
+        raise ESQLiteException.Create('Не удалось подготовить каталог к восстановлению. Закройте другие подключения к нему.');
+      if not SameText(QuerySingleString('PRAGMA main.journal_mode=WAL'),'wal') then
+        raise ESQLiteException.Create('Не удалось вернуть режим WAL. Откройте каталог заново.');
+    end;
+    // Keep one bounded fallback on any release for genuinely slow writes.
+    // Exceptions (including cancellation) never initiate another attempt.
+    if CopyDatabase(Source, Self, Progress, WatchWAL) then Exit;
+    if InTransaction or not SameText(QuerySingleString('PRAGMA main.journal_mode=DELETE'),'delete') then
       raise ESQLiteException.Create('Не удалось подготовить каталог к восстановлению. Закройте другие подключения к нему.');
     try
       CopyDatabase(Source, Self, Progress);
     finally
-      if RestoreWAL and not SameText(QuerySingleString('PRAGMA main.journal_mode=WAL'),'wal') then
+      if not SameText(QuerySingleString('PRAGMA main.journal_mode=WAL'),'wal') then
         raise ESQLiteException.Create('Не удалось вернуть режим WAL. Откройте каталог заново.');
     end;
   finally Source.Free; end;

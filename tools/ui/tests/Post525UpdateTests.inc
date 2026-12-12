@@ -155,6 +155,17 @@ begin
       SetMHLTheme(Theme); Popup:=CreateTestProgramUpdate;
       try
         Popup.Show; Application.ProcessMessages;
+        // The real updater now discovers installed files after it opens.
+        var InventoryReady:=False;
+        Popup.PrepareApplicationCheck(False,procedure(Automatic: Boolean)
+          begin InventoryReady:=True; end);
+        var Started:=GetTickCount64;
+        while not InventoryReady do
+        begin
+          Application.ProcessMessages;
+          Sleep(1);
+          Require(GetTickCount64-Started<10000,'Local component inventory did not finish');
+        end;
         Notes:=nil; Selector:=nil;
         for var Index:=0 to Popup.ControlCount-1 do
         begin
@@ -162,7 +173,8 @@ begin
           if Popup.Controls[Index] is TListView then Selector:=TListView(Popup.Controls[Index]);
         end;
         Require(Assigned(Notes) and Assigned(Selector),'Updater controls absent');
-        Require(ComponentRow('SQLite').SubItems[0]='3.54.1','SQLite table still has file-version zeros');
+        Require(ComponentRow('SQLite').SubItems[0]=string(UTF8String(SQLite3_Version)),
+          'SQLite table differs from the loaded runtime version: '+ComponentRow('SQLite').SubItems[0]);
         Require(ComponentRow('SumatraPDF').SubItems[0]='3.6.1','Sumatra table still has file-version zeros');
         Require(ComponentRow('7-Zip').SubItems[0]='26.05','7-Zip table lost leading zero');
         Components:=Default(TComponentReleases); Components[3]:=Info;
