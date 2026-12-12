@@ -218,6 +218,7 @@ uses
   unit_Import in 'ImportImpl\unit_Import.pas',
   unit_BookImportScan in 'ImportImpl\unit_BookImportScan.pas',
   frm_BookImport in 'Forms\frm_BookImport.pas',
+  frm_ImportIssues in 'Forms\frm_ImportIssues.pas',
   frm_BaseProgressForm in 'ImportImpl\frm_BaseProgressForm.pas' {ProgressFormBase},
   frm_ImportProgressForm in 'ImportImpl\frm_ImportProgressForm.pas' {ImportProgressForm},
   unit_ImportFBDThread in 'ImportImpl\unit_ImportFBDThread.pas',

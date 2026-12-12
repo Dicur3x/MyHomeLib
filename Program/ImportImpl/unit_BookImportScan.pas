@@ -6,6 +6,7 @@ uses System.Classes, System.SysUtils, System.Generics.Collections, unit_Globals;
 
 type
   TImportFormatFilter = (iffAll, iffInclude, iffExclude);
+  TImportDuplicateMode = (idmPathAndContent, idmPathOnly, idmAddAll);
 
   TImportFileNamePattern = record
   private
@@ -19,13 +20,18 @@ type
   TBookImportOptions = record
     Sources, Extensions: TArray<string>;
     Filter: TImportFormatFilter;
+    DuplicateMode: TImportDuplicateMode;
     Recursive: Boolean;
+  end;
+
+  TImportIssue = record
+    Path, Reason: string;
   end;
 
   TBookImportFile = record
     Path: string;
     Size: Int64;
-    Duplicate: Boolean;
+    Duplicate, KnownPath: Boolean;
   end;
 
   TBookImportScan = class(TThread)
@@ -39,7 +45,7 @@ type
     FChecking: Integer;
     FDuplicates: Integer;
     FFiles: TArray<TBookImportFile>;
-    FWarnings: TStringList;
+    FWarnings: TList<TImportIssue>;
     FWarningCount: Integer;
     FError: string;
     function GetExamined: Integer;
@@ -65,7 +71,7 @@ type
     property Checking: Boolean read GetChecking;
     property Files: TArray<TBookImportFile> read FFiles;
     property Duplicates: Integer read FDuplicates;
-    property Warnings: TStringList read FWarnings;
+    property Warnings: TList<TImportIssue> read FWarnings;
     property WarningCount: Integer read FWarningCount;
     property ErrorMessage: string read FError;
   end;
@@ -174,7 +180,7 @@ begin
   inherited Create(True);
   FCollection := Collection;
   FOptions := Options;
-  FWarnings := TStringList.Create;
+  FWarnings := TList<TImportIssue>.Create;
 end;
 
 destructor TBookImportScan.Destroy;
@@ -215,8 +221,11 @@ end;
 
 procedure TBookImportScan.Warn(const Path, Reason: string);
 begin
-  Inc(FWarningCount);
-  if FWarnings.Count<30 then FWarnings.Add(Path+' — '+Reason);
+  var Issue: TImportIssue;
+  Issue.Path := Path;
+  Issue.Reason := Reason;
+  FWarnings.Add(Issue);
+  FWarningCount := FWarnings.Count;
 end;
 
 function ImportAccessProblem(Code: DWORD): string;
@@ -443,7 +452,8 @@ var
   end;
 
 begin
-  if Length(FFiles)=0 then Exit;
+  if (Length(FFiles)=0) or (FOptions.DuplicateMode=idmAddAll) then Exit;
+  var CompareBytes := FOptions.DuplicateMode=idmPathAndContent;
   TInterlocked.Exchange(FChecking,1);
   Paths := nil;
   Sizes := nil;
@@ -458,6 +468,7 @@ begin
     begin
       CheckCanceled;
       Paths.Add(ImportFileKey(FFiles[I].Path),I);
+      if not CompareBytes then Continue;
       var Count: Integer;
       Sizes.TryGetValue(FFiles[I].Size,Count);
       Sizes.AddOrSetValue(FFiles[I].Size,Count+1);
@@ -479,8 +490,11 @@ begin
           var Key := ImportFileKey(Path);
           var Index: Integer;
           if Paths.TryGetValue(Key,Index) then
+          begin
             FFiles[Index].Duplicate := True;
-          if Path.StartsWith(ManagedFolder,True) and Copies.TryAdd(Key,True) and
+            FFiles[Index].KnownPath := True;
+          end;
+          if CompareBytes and Path.StartsWith(ManagedFolder,True) and Copies.TryAdd(Key,True) and
             GetFileAttributesEx(PChar(DeletionNativePath(Path)),GetFileExInfoStandard,@Data) then
           begin
             var Size := (Int64(Data.nFileSizeHigh) shl 32) or Data.nFileSizeLow;
@@ -499,6 +513,13 @@ begin
       end;
     finally
       DB.Free;
+    end;
+    if not CompareBytes then
+    begin
+      for var Item in FFiles do
+        if Item.KnownPath then Inc(FDuplicates);
+      TInterlocked.Exchange(FCompared,Length(FFiles));
+      Exit;
     end;
     // Keep a file already in the catalogue ahead of any identical new source.
     for var Item in FFiles do

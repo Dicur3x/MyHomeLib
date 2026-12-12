@@ -29,7 +29,7 @@ uses
   unit_SystemDatabase_SQLite,
   unit_WorkerThread, unit_CollectionWorkerThread, unit_libupdateThread, unit_ImportFB2Thread, unit_LiveFolders, unit_LiveFolderScan, unit_CalibreLibrary,
   unit_ImportFBDThread, unit_ImportMetabibThread,
-  unit_BookImportScan, frm_BookImport, unit_BookCoverGrid, unit_BookFbdCopies,
+  unit_BookImportScan, frm_BookImport, frm_ImportIssues, unit_BookCoverGrid, unit_BookFbdCopies,
   unit_ReaderPalette, unit_ReaderRaster, unit_ReaderPDF, unit_ReaderLaunch, unit_ReaderDOC, unit_ReaderOffice, unit_ReaderKindle, unit_ReaderFormats, unit_ReaderLegacy, unit_ReaderSession, unit_ReaderSessionRunner, unit_ReaderRestartState,
   unit_MetadataSyncTypes, unit_CollectionMetadataSync, frm_BookMetadataFill, unit_NCWParams,
   unit_FB2PublisherMetadataReader, unit_PublisherSeriesSource, unit_SevenZipMetadata, unit_PackageBookMetadata, unit_ReaderAnnotations, unit_ReaderNoteBooks,

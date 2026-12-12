@@ -21,7 +21,7 @@ interface
 uses
   Windows, Messages, SysUtils, Variants, Classes, Graphics, Controls, Forms,
   Dialogs, unit_WorkerThread, frm_ImportProgressForm, StdCtrls, ComCtrls, unit_Globals,
-  ExtCtrls;
+  ExtCtrls, System.Generics.Collections, unit_BookImportScan;
 
 type
   TImportProgressFormEx = class(TImportProgressForm)
@@ -38,7 +38,9 @@ type
     FCloseOnTimer: boolean;
     FOfferUpdatedBooks: Boolean;
     FErrors: TStringList;
+    FIssues: TList<TImportIssue>;
     FFullErrorLogFileName: string;
+    procedure ShowIssues(Sender: TObject);
     procedure DoCloseForm(Sender: TObject);
 
   protected
@@ -58,7 +60,7 @@ var
 implementation
 
 uses
-  unit_Helpers, System.IOUtils, unit_CollectionWorkerThread;
+  unit_Helpers, System.IOUtils, unit_CollectionWorkerThread, unit_ImportFB2Thread, frm_ImportIssues;
 
 resourcestring
   rstrClose = 'Закрыть';
@@ -94,13 +96,23 @@ begin
       btnUpdatedBooks.Visible:=True;
     end;
   end;
-  Timer.Enabled := FCloseOnTimer;
+  if (FIssues.Count>0) and not FOfferUpdatedBooks then
+  begin
+    Constraints.MinWidth := ScaleValue(400);
+    if Width<Constraints.MinWidth then Width:=Constraints.MinWidth;
+    btnUpdatedBooks.ModalResult := mrNone;
+    btnUpdatedBooks.Caption := Format('Проблемы (%d)…',[FIssues.Count]);
+    btnUpdatedBooks.OnClick := ShowIssues;
+    btnUpdatedBooks.Visible := True;
+  end;
+  Timer.Enabled := FCloseOnTimer and (FIssues.Count=0);
 end;
 
 procedure TImportProgressFormEx.FormCreate(Sender: TObject);
 begin
   inherited;
   FErrors := TStringList.Create;
+  FIssues := TList<TImportIssue>.Create;
   errorLog.ShowColumnHeaders := False;
   errorLog.Clear;
   FCloseOnTimer := False;
@@ -108,6 +120,7 @@ end;
 
 procedure TImportProgressFormEx.FormDestroy(Sender: TObject);
 begin
+  FIssues.Free;
   FErrors.Free;
   inherited;
 end;
@@ -134,6 +147,11 @@ begin
   end;
 end;
 
+procedure TImportProgressFormEx.ShowIssues(Sender: TObject);
+begin
+  ShowImportIssues(Self,'BookImportIssueReport','Предупреждения и ошибки импорта',FIssues.ToArray);
+end;
+
 procedure TImportProgressFormEx.ShowTeletype(const Msg: string; Severity: TTeletypeSeverity);
 var
   item: TListItem;
@@ -147,7 +165,17 @@ begin
   end;
   item.SubItems.Add(Msg);
 
-  FErrors.Add(Msg);
+  var Issue: TImportIssue;
+  if (Severity in [tsError,tsWarning]) and (WorkerThread is TImportLocalBookThread) then
+    Issue.Path := TImportLocalBookThread(WorkerThread).CurrentSource;
+  if Issue.Path<>'' then
+  begin
+    Issue.Reason := Msg;
+    FIssues.Add(Issue);
+    FErrors.Add(Issue.Path+' — '+Msg);
+  end
+  else
+    FErrors.Add(Msg);
   errorLog.Perform(WM_KEYDOWN, VK_DOWN, 0);
 end;
 

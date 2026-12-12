@@ -53,6 +53,7 @@ type
   TImportLocalBookThread = class(TImportFB2Thread)
   private
     FSources: TArray<string>;
+    FCurrentSource: string;
     FKeepSource: Boolean;
     FFileNamePattern: TImportFileNamePattern;
     FCalibreRoot: string;
@@ -71,6 +72,8 @@ type
     procedure Uninitialize; override;
     procedure WorkFunction; override;
   public
+    // Available while the synchronized progress callback is running.
+    property CurrentSource: string read FCurrentSource;
     constructor Create(const CollectionID: Integer; const Sources: TArray<string>;
       const KeepSource: Boolean = False; const FileNameMask: string = '');
   end;
@@ -1163,8 +1166,8 @@ begin
     begin
       if Canceled then Break;
       try
-        var FullPath := TPath.GetFullPath(Source);
-        Inc(Added, ImportSource(FullPath,ImportBookOpf(FullPath),CalibreLibraryForBook(FullPath)));
+        FCurrentSource := TPath.GetFullPath(Source);
+        Inc(Added, ImportSource(FCurrentSource,ImportBookOpf(FCurrentSource),CalibreLibraryForBook(FCurrentSource)));
       except
         on E: Exception do
         begin
@@ -1177,9 +1180,11 @@ begin
           FImportCache := TImportCache.Create;
         end;
       end;
+      FCurrentSource := '';
       FProgressEngine.AddProgress;
     end;
   finally
+    FCurrentSource := '';
     FProgressEngine.EndOperation;
   end;
   FOperationSuccess := (Added>0) and not Canceled;

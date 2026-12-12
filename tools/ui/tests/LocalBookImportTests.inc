@@ -2,6 +2,7 @@
   TFileDropPromptProbe = class
   public
     ExpectedSources: TArray<string>;
+    BadSource, ImportIssues: string;
     Reply: Integer;
     PromptSeen, KeepSource, SkipDuplicates, StartedScan: Boolean;
     procedure Poll(Sender: TObject);
@@ -75,7 +76,20 @@ begin
   if Active is TImportProgressFormEx then
   begin
     if TImportProgressFormEx(Active).btnCancel.Caption = 'Закрыть' then
+    begin
+      var Button := TImportProgressFormEx(Active).btnUpdatedBooks;
+      if (BadSource<>'') and Button.Visible and (Button.ModalResult=mrNone) then
+      begin
+        Button.Click;
+        var Report := Active.FindComponent('BookImportIssueReport') as TImportIssuesForm;
+        if Assigned(Report) then
+        begin
+          ImportIssues := Report.ReportText(False);
+          Report.Hide;
+        end;
+      end;
       Active.ModalResult := mrOk;
+    end;
     Exit;
   end;
   if not (Active is TfrmBookImport) then Exit;
@@ -99,7 +113,17 @@ begin
     Require(string(Storage.Caption).Contains('только запись'),'Linked import did not explain deletion');
     KeepFile.Checked := KeepSource;
     Require(string(Storage.Caption).Contains('копия')=not KeepSource,'Import note did not follow the file choice');
-    (Active.FindComponent('SkipImportDuplicates') as TCheckBox).Checked := SkipDuplicates;
+    var Mode := Active.FindComponent('ImportDuplicateMode') as TComboBox;
+    Require(Assigned(Mode) and ((KeepSource and (Mode.ItemIndex=Ord(idmPathOnly))) or
+      (not KeepSource and (Mode.ItemIndex=Ord(idmPathAndContent)))), 'Incorrect duplicate default for linked/copy imports');
+    if not SkipDuplicates then
+    begin
+      Mode.ItemIndex := Ord(idmAddAll);
+      Mode.OnChange(Mode);
+      KeepFile.Checked := not KeepSource;
+      KeepFile.Checked := KeepSource;
+      Require(Mode.ItemIndex=Ord(idmAddAll),'Changing storage reset the explicit duplicate rule');
+    end;
     if Reply=mrYes then
     begin
       StartedScan := True;
@@ -270,7 +294,24 @@ begin
     var ArchiveHash := THashSHA2.GetHashStringFromFile(LinkedArchive);
     Probe.KeepSource := True;
     Probe.SkipDuplicates := False;
-    DropFiles([First, LinkedArchive],mrYes,True);
+    Probe.BadSource := TPath.Combine(Folder,'Ошибка — книга.fb2');
+    TFile.WriteAllText(Probe.BadSource,'<FictionBook><body>'+#0+'</body>',TEncoding.UTF8);
+    DropFiles([First, LinkedArchive, Probe.BadSource],mrYes,True);
+    Require(Probe.ImportIssues.Contains(Probe.BadSource) and not Probe.ImportIssues.Contains(LinkedArchive),
+      'The import log did not associate a failed file with its own full path: '+Probe.ImportIssues);
+    Probe.BadSource := '';
+    var Recheck := Default(TBookImportOptions);
+    Recheck.Sources := [First,Second,LinkedArchive];
+    Recheck.DuplicateMode := idmPathOnly;
+    var LinkedScan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Recheck);
+    try
+      LinkedScan.Start;
+      LinkedScan.WaitFor;
+      Require((LinkedScan.Found=3) and (LinkedScan.Duplicates=2) and (LinkedScan.ErrorMessage=''),
+        'Known paths must cover both the linked file and the ZIP but not an earlier managed copy');
+      for var Item in LinkedScan.Files do
+        Require(Item.KnownPath<>SameFileName(Item.Path,Second),'Wrong source skipped in linked folder');
+    finally LinkedScan.Free; end;
     var LinkedCount := 0;
     for var Entry in Catalog.CaptureLocalBooks do
       if Entry.Book.IsLinkedSource then
@@ -586,9 +627,9 @@ begin
       Scan.WaitFor;
       Require((Scan.ErrorMessage='') and (Scan.Found=1) and SameFileName(Scan.Files[0].Path,GoodPath),
         'One inaccessible file aborted the whole preview: '+Scan.ErrorMessage);
-      Require((Scan.WarningCount=37) and (Scan.Warnings.Count=30) and Scan.Warnings[0].Contains(Unknown) and
-        Scan.Warnings[0].Contains('занят') and Scan.Warnings[1].Contains(GoodPath+'.missing') and
-        Scan.Warnings[1].Contains('не найдены') and Scan.Warnings[2].Contains('пуст'),
+      Require((Scan.WarningCount=37) and (Scan.Warnings.Count=37) and SameFileName(Scan.Warnings[0].Path,Unknown) and
+        Scan.Warnings[0].Reason.Contains('занят') and SameFileName(Scan.Warnings[1].Path,GoodPath+'.missing') and
+        Scan.Warnings[1].Reason.Contains('не найдены') and Scan.Warnings[2].Reason.Contains('пуст'),
         'Preview did not report separate causes for unreadable, missing and empty files');
     finally Scan.Free; end;
     var Form:=TfrmBookImport.CreateForCollection(nil,SystemDB.GetCollectionInfo(Catalog.CollectionID),Options.Sources);
@@ -606,12 +647,25 @@ begin
       Require((Length(Selection)=1) and SameFileName(Selection[0],GoodPath),
         'A warning disabled selection of the good file');
       Problems.OnClick(Problems);
-      var Report:=Form.FindComponent('BookImportScanReport') as TForm;
-      Require(Assigned(Report) and Report.Visible and Assigned(Report.FindComponent('CopyBookDeletionReport')),
+      var Report:=Form.FindComponent('BookImportScanReport') as TImportIssuesForm;
+      Require(Assigned(Report) and Report.Visible and Assigned(Report.FindComponent('CopyImportReport')),
         'The preview report was not available for copying');
-      var Details:=(Report.FindComponent('BookDeletionReportText') as TMemo).Text;
-      Require((Pos('37',Details)>0) and (Pos('первые 30',Details)>0) and (Pos(Unknown,Details)>0),
-        'Truncation or reason missing from the preview report');
+      var Details:=Report.ReportText(False);
+      var Rows:=Report.FindComponent('ImportIssueList') as TListView;
+      Require((Rows.Items.Count=37) and Details.Contains(Unknown) and Details.Contains(EmptyPath) and
+        Details.Contains('занят') and Details.Contains('пуст'),'The import report was truncated or lost the reason');
+      Rows.Items[0].Selected:=True;
+      Rows.Items[36].Selected:=True;
+      Report.Perform(CM_UPDATEACTIONS,0,0);
+      Require(Report.ReportText(True)=Unknown+sLineBreak+EmptyPath+sLineBreak,
+        'Selected paths include unrelated files: '+Report.ReportText(True)+' expected '+Unknown+' and '+EmptyPath);
+      Require(not (Report.FindComponent('ShowImportSource') as TButton).Enabled,
+        Format('Multiple rows offered single-file reveal. Count=%d, panel=%s',
+          [Rows.SelCount,(Report.FindComponent('ImportIssueDetails') as TMemo).Text]));
+      Rows.Items[0].Selected:=False;
+      Report.Perform(CM_UPDATEACTIONS,0,0);
+      Require((Report.ReportText(True)=EmptyPath+sLineBreak) and
+        (Report.FindComponent('ShowImportSource') as TButton).Enabled,'Single-file reveal does not target the selected row');
       Start.OnClick(Start);
       Require(not Report.Visible,'A new scan kept a stale report open');
     finally Form.Free; end;
@@ -711,6 +765,28 @@ begin
     Scan.Free;
   end;
   Writeln('PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash');
+  var ManagedPath := Catalog.CaptureLocalBooks[0].Book.GetBookFileName;
+  for var Mode in [idmPathOnly,idmPathAndContent,idmAddAll] do
+  begin
+    Options := Default(TBookImportOptions);
+    Options.DuplicateMode := Mode;
+    Options.Sources := [First,Alias,Copied,ManagedPath,First];
+    Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+    try
+      Scan.Start;
+      Scan.WaitFor;
+      Require((Scan.ErrorMessage='') and (Scan.Found=4), 'The same input path must be enumerated once');
+      case Mode of
+        idmPathOnly: Require(Scan.Duplicates=1,'Path matching skipped an identical file in a different folder');
+        idmPathAndContent: Require(Scan.Duplicates=3,'Identical content no longer filtered on request');
+        idmAddAll: Require((Scan.Duplicates=0) and (Scan.CatalogRows=0),'Add all checked or excluded files');
+      end;
+      for var Item in Scan.Files do
+        Require(Item.KnownPath=((Mode<>idmAddAll) and SameFileName(Item.Path,ManagedPath)),
+          'The preview confuses matching paths with identical content');
+    finally Scan.Free; end;
+  end;
+  Writeln('PASS import distinguishes known paths, byte-identical copies and unfiltered selection');
   CheckLooseFileOpenErrors(First);
   CheckCalibreScanScope(Catalog,Root+'\scope\');
   CheckMixedImportFailures(Catalog,First);
@@ -1096,7 +1172,10 @@ const
     '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info>' +
     '<genre>prose_contemporary</genre><author><last-name>Сорокин</last-name></author>' +
     '<book-title>Моя книга</book-title><lang>ru</lang><sequence name="Основная серия" number="2"/>' +
-    '</title-info></description><body><section><p>Свой текст.</p></section></body></FictionBook>';
+    '<translator><first-name>Ирина</first-name><last-name>Белова</last-name></translator>'+
+    '<translator><nickname>Мастер</nickname></translator></title-info>'+
+    '<publish-info><publisher>Книги</publisher><city>Тула</city><year>1998</year><isbn>123-45</isbn></publish-info>'+
+    '</description><body><section><p>Свой текст.</p></section></body></FictionBook>';
   CalibreOPF = '<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata '+
     'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">'+
     '<dc:title>Название из calibre</dc:title><dc:creator opf:file-as="Пушкин, Александр">Александр Пушкин</dc:creator>'+
@@ -1326,6 +1405,9 @@ begin
   Book:=Snapshot[0].Book; LocalID:=Book.LibID; OldID:=Book.BookKey.BookID;
   Require(IsLocalBookID(LocalID),'Invalid local UUID');
   Require(Book.Title='Моя книга','The selected FB2 title was not imported');
+  Require((Book.Publisher='Книги') and (Book.City='Тула') and (Book.PubYear=1998) and
+    (Book.ISBN='123-45') and (Book.Translators='Белова Ирина; Мастер'),
+    'First FB2 import lost publication fields or translators: '+Book.Publisher+' / '+Book.Translators);
   Managed:=Book.GetBookFileName;
   Require(Managed.StartsWith(Root+'collection\') and (Managed<>Original),'The managed path is incorrect');
   Require(THashSHA2.GetHashStringFromFile(Original)=OriginalHash,'Import modified the selected file');
@@ -1351,6 +1433,9 @@ begin
     SourceZip.Add(TEncoding.UTF8.GetBytes('<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'+
       '<dc:title>Мой EPUB</dc:title><dc:creator>Александр Пушкин</dc:creator><dc:creator id="second">Ursula K. Le Guin</dc:creator>'+
       '<meta property="file-as" refines="#second">Le Guin, Ursula K.</meta><dc:language>ru</dc:language>'+
+      '<dc:publisher>Пример EPUB</dc:publisher><dc:date>2011-09-10</dc:date>'+
+      '<dc:identifier>urn:isbn:1234567890</dc:identifier><dc:description>Об издании</dc:description>'+
+      '<dc:contributor id="t">Светлана</dc:contributor><meta refines="#t" property="role">trl</meta>'+
       '<dc:subject>Теория цвета &amp; света</dc:subject><dc:subject>Теория цвета &amp; света</dc:subject>'+
       '<dc:subject>Математика / λ</dc:subject><dc:subject> </dc:subject></metadata>'+
       '<manifest><item id="text" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>'+
@@ -1401,6 +1486,9 @@ begin
     begin
       Require((Entry.Book.Title='Мой EPUB') and (Entry.Book.AuthorCount=2),
         'The EPUB title and authors were not extracted');
+      Require((Entry.Book.Publisher='Пример EPUB') and (Entry.Book.PubYear=2011) and
+        (Entry.Book.ISBN='1234567890') and (Entry.Book.Translators='Светлана') and
+        (Entry.Book.Annotation='Об издании'),'First EPUB import lost publication metadata');
       var PushkinFound:=False;
       var LeGuinFound:=False;
       for var Person in Entry.Book.Authors do

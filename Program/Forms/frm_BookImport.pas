@@ -12,16 +12,17 @@ type
     FSources: TListBox;
     FPreview: TListView;
     FAddFiles, FAddFolders, FRemove, FScanButton, FImportButton, FProblemButton: TButton;
-    FFilter: TComboBox;
+    FFilter, FDuplicateMode: TComboBox;
     FExtensions, FFileNameMask: TEdit;
-    FRecursive, FSkipDuplicates, FKeepSource: TCheckBox;
+    FRecursive, FKeepSource: TCheckBox;
     FStatus, FStorageNote: TLabel;
     FTimer: TTimer;
     FScan: TBookImportScan;
     FFiles: TArray<TBookImportFile>;
-    FWarnings: TStringList;
+    FWarnings: TArray<TImportIssue>;
     FDuplicateCount, FExaminedCount, FWarningCount: Integer;
-    FCanceled, FScanned: Boolean;
+    FCanceled, FScanned, FModeChosen: Boolean;
+    procedure DuplicateModeChanged(Sender: TObject);
     procedure ChooseSources(Sender: TObject);
     procedure RemoveSource(Sender: TObject);
     procedure OptionsChanged(Sender: TObject);
@@ -47,7 +48,7 @@ type
 implementation
 
 uses System.SysUtils, System.Generics.Collections, Vcl.Controls, Vcl.Dialogs,
-  unit_MHLTheme, unit_BookDeletionDialog;
+  unit_MHLTheme, frm_ImportIssues;
 
 const ImportScanReport = 'BookImportScanReport';
 
@@ -83,7 +84,6 @@ var
 begin
   inherited CreateNew(Owner);
   FCollection := Collection;
-  FWarnings := TStringList.Create;
   Caption := 'Добавить книги — '+Collection.DisplayName;
   Position := poMainFormCenter;
   Font.Name := 'Segoe UI';
@@ -132,18 +132,26 @@ begin
   FScanButton := AddButton(Options,'Сканировать',0,159,142,StartOrCancel);
   FScanButton.Name := 'ScanImport';
   FScanButton.Default := True;
-  FSkipDuplicates := AddCheck(Options,'Пропускать дубли',151,161,154,True,RefreshControls);
-  FSkipDuplicates.Name := 'SkipImportDuplicates';
-  FSkipDuplicates.ShowHint := True;
-  FSkipDuplicates.Hint := 'Пропускает уже добавленные пути и одинаковые файлы в выборке или в папке копий HomeLibre.';
+  FDuplicateMode := TComboBox.Create(Self);
+  FDuplicateMode.Name := 'ImportDuplicateMode';
+  FDuplicateMode.Parent := Options;
+  FDuplicateMode.Style := csDropDownList;
+  FDuplicateMode.SetBounds(151,160,215,25);
+  FDuplicateMode.Items.AddStrings(['Пропускать пути и копии','Пропускать знакомые пути','Добавлять все файлы']);
+  FDuplicateMode.ItemIndex := Ord(idmPathAndContent);
+  FDuplicateMode.ShowHint := True;
+  FDuplicateMode.Hint := 'Знакомый путь — файл или архив, который уже есть в каталоге.'+sLineBreak+
+    'В режиме «Пропускать пути и копии» также сравнивается содержимое файлов в выборке и в папке копий HomeLibre.'+sLineBreak+
+    'Чтобы учесть одинаковые файлы из разных папок, выберите «Пропускать знакомые пути».';
+  FDuplicateMode.OnChange := DuplicateModeChanged;
   LabelControl := TLabel.Create(Self);
   LabelControl.Parent := Options;
   LabelControl.Caption := 'Данные из имени';
-  LabelControl.SetBounds(314,165,120,18);
+  LabelControl.SetBounds(376,165,108,18);
   FFileNameMask := TEdit.Create(Self);
   FFileNameMask.Name := 'ImportFileNameMask';
   FFileNameMask.Parent := Options;
-  FFileNameMask.SetBounds(440,160,Options.ClientWidth-440,25);
+  FFileNameMask.SetBounds(485,160,Options.ClientWidth-485,25);
   FFileNameMask.Anchors := [akLeft,akTop,akRight];
   FFileNameMask.Text := '';
   FFileNameMask.TextHint := '{author} — {title} (необязательно)';
@@ -224,7 +232,6 @@ begin
     FScan.Terminate;
     FScan.Free;
   end;
-  FWarnings.Free;
   inherited;
 end;
 
@@ -275,14 +282,20 @@ procedure TfrmBookImport.OptionsChanged(Sender: TObject);
 begin
   FScanned := False;
   FPreview.Items.Count := 0;
-  FWarnings.Clear;
+  FWarnings := nil;
   FWarningCount := 0;
-  var Report := FindComponent(ImportScanReport) as TForm;
-  if Assigned(Report) then Report.Hide;
+  var Report := FindComponent(ImportScanReport) as TImportIssuesForm;
+  if Assigned(Report) then Report.Reset;
   FFiles := nil;
   FExaminedCount := 0;
   FStatus.Caption := 'Выберите файлы или папки и нажмите «Сканировать».';
   RefreshControls(Sender);
+end;
+
+procedure TfrmBookImport.DuplicateModeChanged(Sender: TObject);
+begin
+  FModeChosen := True;
+  OptionsChanged(Sender);
 end;
 
 procedure TfrmBookImport.StorageChanged(Sender: TObject);
@@ -291,6 +304,13 @@ begin
     FStorageNote.Caption := 'Добавится ссылка. Удалить можно только запись.'
   else
     FStorageNote.Caption := 'В папке коллекции появится копия файла.';
+  // An explicit choice takes precedence over the storage default.
+  if not FModeChosen then
+  begin
+    if FKeepSource.Checked then FDuplicateMode.ItemIndex := Ord(idmPathOnly)
+    else FDuplicateMode.ItemIndex := Ord(idmPathAndContent);
+    if FScanned then OptionsChanged(Sender);
+  end;
 end;
 
 procedure TfrmBookImport.RefreshControls(Sender: TObject);
@@ -301,6 +321,8 @@ begin
   FRemove.Enabled := not Scanning and (FSources.ItemIndex>=0);
   FRecursive.Enabled := not Scanning;
   FFilter.Enabled := not Scanning;
+  FKeepSource.Enabled := not Scanning;
+  FDuplicateMode.Enabled := not Scanning;
   FExtensions.Enabled := not Scanning and (FFilter.ItemIndex<>Ord(iffAll));
   FFileNameMask.Enabled := not Scanning;
   FProblemButton.Visible := not Scanning and (FWarningCount>0);
@@ -310,23 +332,20 @@ begin
   FImportButton.Enabled := False;
   if not FScanned then Exit;
   var AddCount := Length(FFiles);
-  if FSkipDuplicates.Checked then Dec(AddCount,FDuplicateCount);
+  Dec(AddCount,FDuplicateCount);
   FImportButton.Enabled := AddCount>0;
   if Length(FFiles)=0 then
     FStatus.Caption := Format('Просмотрено файлов: %d. Подходящих файлов не найдено.'+sLineBreak+
       'Проверьте папки и фильтр форматов.',[FExaminedCount])
   else
-    FStatus.Caption := Format('Просмотрено файлов: %d · Подходит: %d · Дубли: %d · К добавлению: %d'+sLineBreak+
+    FStatus.Caption := Format('Просмотрено файлов: %d · Подходит: %d · Пропустить: %d · К добавлению: %d'+sLineBreak+
       'В архиве может быть несколько книг.',[FExaminedCount,Length(FFiles),FDuplicateCount,AddCount]);
   FPreview.Invalidate;
 end;
 
 procedure TfrmBookImport.ShowProblems(Sender: TObject);
 begin
-  var Summary := Format('Пропущено файлов и папок: %d.',[FWarningCount]);
-  if FWarningCount>FWarnings.Count then
-    Summary := Summary+Format(' Показаны первые %d.',[FWarnings.Count]);
-  ShowOperationReport(Self,'Пропуски при сканировании',ImportScanReport,Summary,FWarnings.Text);
+  ShowImportIssues(Self,ImportScanReport,'Пропуски при сканировании',FWarnings);
 end;
 
 procedure TfrmBookImport.ConfirmImport(Sender: TObject);
@@ -357,6 +376,7 @@ begin
   end;
   Options.Sources := FSources.Items.ToStringArray;
   Options.Recursive := FRecursive.Checked;
+  Options.DuplicateMode := TImportDuplicateMode(FDuplicateMode.ItemIndex);
   Options.Filter := TImportFormatFilter(FFilter.ItemIndex);
   try
     if Options.Filter<>iffAll then Options.Extensions := ParseImportExtensions(FExtensions.Text);
@@ -405,7 +425,7 @@ begin
     FDuplicateCount := FScan.Duplicates;
     FExaminedCount := FScan.Examined;
     FWarningCount := FScan.WarningCount;
-    FWarnings.Assign(FScan.Warnings);
+    FWarnings := FScan.Warnings.ToArray;
     FPreview.Items.Count := Length(FFiles);
   end
   else if FCanceled then
@@ -424,10 +444,10 @@ begin
   var FileInfo := FFiles[Item.Index];
   Item.Caption := ExtractFileName(FileInfo.Path);
   Item.SubItems.Clear;
-  if FileInfo.Duplicate and FSkipDuplicates.Checked then
-    Item.SubItems.Add('Дубль · пропустить')
+  if FileInfo.KnownPath then
+    Item.SubItems.Add('Путь уже в каталоге')
   else if FileInfo.Duplicate then
-    Item.SubItems.Add('Дубль · добавить')
+    Item.SubItems.Add('Совпадает содержимое')
   else
     Item.SubItems.Add('Добавить');
   Item.SubItems.Add(ExtractFileDir(FileInfo.Path));
@@ -437,11 +457,11 @@ function TfrmBookImport.SelectedFiles: TArray<string>;
 begin
   if not FScanned then Exit(nil);
   var Count := Length(FFiles);
-  if FSkipDuplicates.Checked then Dec(Count,FDuplicateCount);
+  Dec(Count,FDuplicateCount);
   SetLength(Result,Count);
   Count := 0;
   for var Item in FFiles do
-    if not FSkipDuplicates.Checked or not Item.Duplicate then
+    if not Item.Duplicate then
     begin
       Result[Count] := Item.Path;
       Inc(Count);

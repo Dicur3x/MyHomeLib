@@ -173,10 +173,30 @@ begin
       HasCustomGenres := True;
     end;
 
-  // TODO : создать в unit_FB2Utils ф-ию для получения инф-ии о книге из файла и заменить этот метод
-  //
+  // Use the already parsed document. Keep the same fields, year range and
+  // translator spelling as the catalogue's metadata refresh.
+  with book.Description.Publishinfo do
+  begin
+    R.Publisher := Trim(Publisher.Text);
+    R.City := Trim(City.Text);
+    R.ISBN := Trim(Isbn.Text);
+    var PublicationYear := StrToIntDef(Trim(Year), 0);
+    if (PublicationYear > 0) and (PublicationYear <= 9999) then
+      R.PubYear := PublicationYear;
+  end;
+
   with book.Description.Titleinfo do
   begin
+    for i := 0 to Translator.Count - 1 do
+    begin
+      var Person := Translator[i];
+      var Name := FormatName(Trim(Person.LastName.Text), Trim(Person.FirstName.Text),
+        Trim(Person.MiddleName.Text), Trim(Person.Nickname.Text)).Trim;
+      if Name = '' then Continue;
+      if R.Translators <> '' then R.Translators := R.Translators + '; ';
+      R.Translators := R.Translators + Name;
+    end;
+
     for i := 0 to Author.Count - 1 do
       TAuthorsHelper.Add(R.Authors, Author[i].Lastname.Text, Author[i].Firstname.Text, Author[i].MiddleName.Text);
 
@@ -216,9 +236,7 @@ begin
       end;
     end;
 
-    for i := 0 to Annotation.P.Count - 1 do
-      if Annotation.P.Items[i].IsTextElement then
-        R.Annotation := R.Annotation + CRLF + Annotation.P.Items[i].OnlyText;
+    R.Annotation := Trim(GetBookAnnotation(book));
 
     if R.GenreCount > 0 then
       R.RootGenre.GenreAlias := Trim(FCollection.GetTopGenreAlias(R.Genres[0].FB2GenreCode));
