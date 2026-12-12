@@ -22,7 +22,11 @@ def prepare(packages, profile, platform, components):
                 or asset['size'] != source.stat().st_size):
             raise ValueError('Component fixture differs from tested archive: ' + name)
         with zipfile.ZipFile(source) as archive:
-            manifest = json.loads(archive.read('HomeLibRu.update.json'))
+            manifests = [name for name in archive.namelist()
+                         if name in ('HomeLibre.update.json', 'HomeLibRu.update.json')]
+            if len(manifests) != 1:
+                raise ValueError('Expected exactly one component manifest: ' + name)
+            manifest = json.loads(archive.read(manifests[0]))
             if manifest['component'] != component or manifest['platform'] != platform:
                 raise ValueError('Component fixture identity mismatch')
             for item in manifest['files']:

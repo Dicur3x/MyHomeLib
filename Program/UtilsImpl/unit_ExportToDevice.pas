@@ -63,7 +63,8 @@ procedure ExportToDevice(
   const Grayscale: Boolean = False;
   const StopOnDamage: Boolean = False;
   const FillCatalogueMetadata: Boolean = False;
-  const ExternalConverter: PExternalBookConverter = nil
+  const ExternalConverter: PExternalBookConverter = nil;
+  const TemplateContext: PBookTemplateContext = nil
   ); overload;
 
 procedure DownloadBooks(const IdList: TBookIdList);
@@ -134,7 +135,8 @@ procedure ExportToDevice(
   const OnMissingComponents: TProc<TArray<string>>;
   const NameCollision: TBookNameCollision;
   const Grayscale, StopOnDamage, FillCatalogueMetadata: Boolean;
-  const ExternalConverter: PExternalBookConverter
+  const ExternalConverter: PExternalBookConverter;
+  const TemplateContext: PBookTemplateContext
   );
 var
   worker: TExportToDeviceThread;
@@ -160,6 +162,7 @@ begin
 
   worker := TExportToDeviceThread.Create;
   try
+    if Assigned(TemplateContext) then worker.TemplateContext:=TemplateContext^;
     worker.DeviceDir := DeviceDir;
     worker.BookIdList := IdList;
     worker.ExportMode := Mode;

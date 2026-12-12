@@ -25,6 +25,8 @@ begin
   end;
   if SourceFile='' then
   begin
+    Options.TemplateContext.CollectionID:=1;
+    Options.TemplateContext.AuthorID:=17;
     SetLength(Books,2);
     for var I:=0 to High(Books) do
     begin
@@ -180,6 +182,8 @@ begin
   Require((Length(Plan.Books)=2) and (Plan.Books[1].ExpectedLibID='lib-Ё-1') and
     (Plan.Books[1].BookKey.BookID=102) and Plan.Books[1].HasExpectedIdentity,
     'Save restart lost the remaining books or their identities');
+  Require((Plan.Options.TemplateContext.CollectionID=1) and (Plan.Options.TemplateContext.AuthorID=17),
+    'Save restart lost the originally selected author');
   Require(Plan.Options.KeepFB2EPUB and Plan.Options.ZipEachBook and (Plan.Options.NameCollision=bncReplace) and
     (Plan.Options.Mode=emEpub) and (Plan.Options.FolderTemplate='%f\[%s]') and
     (Plan.Options.ImageQuality='maximum|auto|except=1,9-10') and Plan.Options.Grayscale and
@@ -618,7 +622,9 @@ begin
       'Compact prompt downloaded without a click or offers no action');
     Require(Pos('сохранения',TMemo(Small.FindComponent('ComponentPromptReason')).Text)>0,
       'Compact prompt lost the reason for the module');
-    Require(Pos('DocSharp — модуль чтения DOC',TMemo(Small.FindComponent('ComponentPromptReason')).Text)>0,
+    var ReasonText: string := TMemo(Small.FindComponent('ComponentPromptReason')).Text;
+    Require((Pos('DocSharp',ReasonText)>0) and (Pos('DOC',ReasonText)>0) and
+      (Pos('PPT',ReasonText)>0) and (Pos('XLS',ReasonText)>0),
       'Compact prompt omits the named source reader engine');
     Require(Assigned(Small.FindComponent('ComponentPromptBytes')) and
       (string(TLabel(Small.FindComponent('ComponentPromptBytes')).Caption)<>''),'Compact prompt omits download size');

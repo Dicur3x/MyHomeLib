@@ -7966,6 +7966,7 @@ end;
 {$I SqlCatalogueTests.inc}
 {$I DiagnosticsCacheTests.inc}
 {$I UnifiedBookSendTests.inc}
+{$I AuthorLinkExportTests.inc}
 {$I MinimumBookSaveTests.inc}
 {$I BookSavePlanningTests.inc}
 {$I SaveSettingsSyncTests.inc}
@@ -8549,6 +8550,8 @@ begin
         TestLanguageIsolation
       else if ParamStr(1) = 'favorites-add' then
         TestAddBeforeFirstGroupVisit
+      else if ParamStr(1) = 'author-link-export' then
+        TestAuthorLinkExport
       else if ParamStr(1) = 'genre-link' then
         TestGenreLink
       else if ParamStr(1) = 'genre-order' then
@@ -8627,7 +8630,7 @@ begin
       end
       else if ParamStr(1) = 'reader-portable' then TestReaderPortableStartup
       else if ParamStr(1) = 'save-module-restart' then TestSaveModuleRestart
-      else if ParamStr(1) = 'unified-send' then TestUnifiedBookSending
+      else if (ParamStr(1) = 'unified-send') or (ParamStr(1) = 'send-files') then TestUnifiedBookSending
       else if ParamStr(1) = 'image-quality-dialog' then
         TestImageQualityDialog
       else if ParamStr(1) = 'list-performance' then

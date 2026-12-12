@@ -8,6 +8,7 @@ uses System.Classes, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Me
 
 type
   TBookSendOptions = record
+    TemplateContext: TBookTemplateContext;
     Folder: string;
     ShellItem: IShellItem;
     UseMTP, ExplicitFormat, KeepSourceFormat, KeepFB2EPUB, ZipEachBook, Grayscale, StopOnDamage: Boolean;
@@ -24,6 +25,7 @@ type
 
   TBookSendOptionsForm = class(TForm)
   private
+    FTemplateContext: TBookTemplateContext;
     FShellItem: IShellItem;
     FDestination, FNameMask, FFolderMask, FExcept: TEdit;
     FFormat, FImages, FScans, FCollision: TComboBox;
@@ -48,6 +50,7 @@ type
     FItems, FInitialItems: TBookSaveEstimateItems;
     FEstimate: TBookSendEstimateThread;
     FRevision, FPreviewIndex, FPrimaryChoiceCount: Integer;
+    FPreviewRevision: Cardinal;
     FRequiredComponent, FEstimateTime, FSingleBookTitle: string;
     FClosing, FReflowing, FInitializing, FHasEstimateAttempt, FShowMaskHelp, FHasCatalogue: Boolean;
     procedure Browse(Sender: TObject);
@@ -95,11 +98,12 @@ function ChooseBookSendOptions(BookCount: Integer; const InitialFolder: string;
   DefaultMode: TExportMode; out Options: TBookSendOptions;
   AllowScripts: Boolean = True; const Books: TArray<TBookRecord> = nil;
   InitialOptions: PBookSendOptions = nil; const SingleBookTitle: string = '';
-  const SourceDisplayName: string = ''; HasCatalogue: Boolean = False): Boolean;
+  const SourceDisplayName: string = ''; HasCatalogue: Boolean = False;
+  TemplateContext: PBookTemplateContext = nil): Boolean;
 
 implementation
 
-uses System.SysUtils, System.StrUtils, System.IOUtils, System.Math, System.Types, Winapi.Windows, Winapi.Messages, Winapi.ActiveX,
+uses System.SysUtils, System.StrUtils, System.IOUtils, System.Math, System.Types, Winapi.Windows, Winapi.Messages, Winapi.ActiveX, Winapi.CommCtrl,
   Vcl.Controls, Vcl.Dialogs, Vcl.Graphics, unit_Helpers, unit_MHLTheme, dm_user,
   unit_Templater, unit_BookConversion, unit_BookEstimateReport, unit_EpubPdfRuntime,
   unit_BookConversionRequirements, unit_ReaderCache, unit_HelpTopics, frm_ExternalBookConverters;
@@ -121,6 +125,8 @@ type
   TSaveScrollBox = class(TScrollBox)
   private
     FForwardingWheel: Boolean;
+    procedure WMNotify(var Message: TWMNotify); message WM_NOTIFY;
+    procedure WMCommand(var Message: TWMCommand); message WM_COMMAND;
   protected
     function DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean; override;
   end;
@@ -130,6 +136,42 @@ begin
   // Let the native list retain fractional deltas and the system's line/page
   // preference. VCL otherwise bubbles the event to the surrounding scrollbox.
   DefaultHandler(Message);
+end;
+
+procedure TSaveScrollBox.WMCommand(var Message: TWMCommand);
+begin
+  if (Message.NotifyCode<>EN_CHANGE) or (Message.Ctl=0) or not (Owner is TBookSendOptionsForm) or
+    (csDestroying in ComponentState) then
+  begin inherited; Exit; end;
+  var Form:=TBookSendOptionsForm(Owner);
+  var Before:=Form.FPreviewRevision;
+  inherited;
+  // Some styles consume the reflected command. Do not refresh twice if
+  // OnChange already updated the example for this edit.
+  if Form.FInitializing or Form.FClosing or (Form.FPreviewRevision<>Before) then Exit;
+  for var Edit in TArray<TEdit>.Create(Form.FDestination,Form.FNameMask,Form.FFolderMask) do
+    if Assigned(Edit) and Edit.HandleAllocated and (Edit.Handle=Message.Ctl) then
+    begin
+      if Edit=Form.FDestination then Form.DestinationChanged(Edit) else Form.Changed(Edit);
+      Exit;
+    end;
+end;
+
+procedure TSaveScrollBox.WMNotify(var Message: TWMNotify);
+begin
+  inherited;
+  // Some VCL styles do not reflect virtual list selections to OnSelectItem.
+  // Read the native row before another OnData call reuses the list item.
+  if (csDestroying in ComponentState) or not (Owner is TBookSendOptionsForm) or
+    not Assigned(Message.NMHdr) or (Message.NMHdr.code<>LVN_ITEMCHANGED) then Exit;
+  var Form:=TBookSendOptionsForm(Owner);
+  if Form.FInitializing or Form.FClosing or not Assigned(Form.FList) or
+    not Form.FList.HandleAllocated or (Message.NMHdr.hwndFrom<>Form.FList.Handle) then Exit;
+  with PNMListView(Message.NMHdr)^ do
+    if ((uChanged and LVIF_STATE)<>0) and ((uNewState and LVIS_SELECTED)<>0) and
+      ((uOldState and LVIS_SELECTED)=0) and (iItem>=0) and (iItem<Form.FList.Items.Count) and
+      (Form.FPreviewIndex<>iItem) then
+      Form.SelectPreviewBook(Form.FList,Form.FList.Items[iItem],True);
 end;
 
 function TSaveScrollBox.DoMouseWheel(Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint): Boolean;
@@ -588,9 +630,11 @@ end;
 procedure TBookSendOptionsForm.UpdatePreview;
 var Templater: TTemplater; Book: TBookRecord; Ext, FileName, RelativeFolder, RelativeName, Prefix: string;
 begin
+  Inc(FPreviewRevision);
   FPreview.Hint:='';
   Templater:=TTemplater.Create;
   try
+    Templater.Context:=FTemplateContext;
     if (Trim(FNameMask.Text)='') or (Templater.SetTemplate(FNameMask.Text,TpFile)<>ErFine) then
     begin FPreview.Caption:=rstrSaveNameMaskHint; Exit; end;
     Book:=Default(TBookRecord); Book.Title:='Название книги';
@@ -1047,6 +1091,7 @@ begin
   begin MessageDlg('Укажите полный путь к папке или нажмите «Выбрать…».',mtInformation,[mbOK],0); FDestination.SetFocus; Exit; end;
   Templater:=TTemplater.Create;
   try
+    Templater.Context:=FTemplateContext;
     if (Trim(FNameMask.Text)='') or (Templater.SetTemplate(FNameMask.Text,TpFile)<>ErFine) then
     begin MessageDlg(rstrSaveNameMaskHint,mtInformation,[mbOK],0); FocusOption(FNameMask,True); Exit; end;
     if FSubfolders.Checked and ((Trim(FFolderMask.Text)='') or
@@ -1065,7 +1110,8 @@ end;
 function ChooseBookSendOptions(BookCount: Integer; const InitialFolder: string;
   DefaultMode: TExportMode; out Options: TBookSendOptions; AllowScripts: Boolean;
   const Books: TArray<TBookRecord>; InitialOptions: PBookSendOptions;
-  const SingleBookTitle, SourceDisplayName: string; HasCatalogue: Boolean): Boolean;
+  const SingleBookTitle, SourceDisplayName: string; HasCatalogue: Boolean;
+  TemplateContext: PBookTemplateContext): Boolean;
 var Dialog: TBookSendOptionsForm; Selected: TBookSaveChoice; Revision: string;
 begin
   Result:=False; Options:=Default(TBookSendOptions);
@@ -1090,6 +1136,8 @@ begin
       end;
     end;
     Dialog.FHasCatalogue:=HasCatalogue;
+    if Assigned(InitialOptions) then Dialog.FTemplateContext:=InitialOptions.TemplateContext
+    else if Assigned(TemplateContext) then Dialog.FTemplateContext:=TemplateContext^;
     try
       Dialog.FExternalConverters:=LoadExternalBookConverters(Settings.DataPath+ExternalConvertersFileName,Revision);
     except
@@ -1157,6 +1205,7 @@ begin
     Dialog.Changed(nil);
     var Answer:=Dialog.ShowModal;
     if not (Answer in [mrOk,mrRetry]) then Exit;
+    Options.TemplateContext:=Dialog.FTemplateContext;
     Options.Folder:=Dialog.FDestination.Text; Options.ShellItem:=Dialog.FShellItem;
     Options.UseMTP:=Dialog.ShellDestination; Selected:=Dialog.Choice;
     Options.KeepSourceFormat:=Selected.KeepOriginal; Options.KeepFB2EPUB:=Selected.KeepFB2EPUB;

@@ -177,6 +177,13 @@ begin
       Root.AddPair('fillCatalogueMetadata',TJSONBool.Create(Options.FillCatalogueMetadata));
       if Options.ExternalConverter.ID<>'' then Root.AddPair('external_converter',Options.ExternalConverter.ID);
       Root.AddPair('subfolders',Options.FolderTemplate);
+      if Options.TemplateContext.AuthorID>0 then
+      begin
+        Root.AddPair('author_collection',TJSONNumber.Create(Options.TemplateContext.CollectionID));
+        Root.AddPair('author_id',TJSONNumber.Create(Options.TemplateContext.AuthorID));
+      end;
+      if Options.TemplateContext.GroupName<>'' then
+        Root.AddPair('group_name',Options.TemplateContext.GroupName);
       WriteLine(Root);
     finally Root.Free; end;
     for var Entry in Remaining do
@@ -273,6 +280,13 @@ begin
         if Root.GetValue('external_converter')<>nil then
           Value.Options.ExternalConverter.ID:=Text(Root,'external_converter',64);
         Value.Options.FolderTemplate:=Text(Root,'subfolders',2048,True);
+        if Root.GetValue('author_id')<>nil then
+        begin
+          Value.Options.TemplateContext.CollectionID:=Number(Root,'author_collection',1,MaxInt);
+          Value.Options.TemplateContext.AuthorID:=Number(Root,'author_id',1,MaxInt);
+        end;
+        if Root.GetValue('group_name')<>nil then
+          Value.Options.TemplateContext.GroupName:=Text(Root,'group_name',4096);
         Value.Options.ExplicitFormat:=not Value.Options.KeepSourceFormat;
         Value.Options.UseMTP:=IsShellPath(Value.Options.Folder); CheckOptions(Value.Options);
         // Even a smallest valid row needs more than 64 bytes. Bound the

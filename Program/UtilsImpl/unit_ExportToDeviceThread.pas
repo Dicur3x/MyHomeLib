@@ -117,6 +117,7 @@ type
     procedure WorkFunction; override;
 
   public
+    TemplateContext: TBookTemplateContext;
     constructor Create;
 
     property BookIdList: TBookIdList read FBookIdList write SetBookIdList;
@@ -625,7 +626,7 @@ begin
           FFileOprecord.Stream.Free;
           FFileOprecord.Stream := Writable;
         end;
-        WriteFb2InfoToStream(R, FFileOprecord.Stream);
+        WriteFb2InfoToStream(R, FFileOprecord.Stream, @TemplateContext);
       end;
 
     end;
@@ -1374,6 +1375,7 @@ begin
     Assert(Assigned(FSystemData));
   end;
   FTemplater := TTemplater.Create;
+  FTemplater.Context := TemplateContext;
 
   if FUseMTP and Assigned(FMarshalStream) then
   begin

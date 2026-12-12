@@ -241,11 +241,14 @@ begin
         Require(not Files.HideSelection,'Editing a save mask hides the book used for its preview');
         for var Index in TArray<Integer>.Create(Files.Items.Count-1,0) do
         begin
-          var Entry:=Files.Items[Index]; Files.Selected:=Entry; Files.OnData(Files,Entry);
+          // Owner-data list items share one VCL object. Reacquire by index
+          // after callbacks which can redraw other virtual rows.
+          Files.Selected:=Files.Items[Index];
+          var Entry:=Files.Items[Index]; Files.OnData(Files,Entry);
           var Position:=Format('(%d из %d): ',[Index+1,Files.Items.Count]);
           var Suffix:='.'+LowerCase(Entry.SubItems[0]).Replace(' в zip','.zip');
           Require(string(Preview.Caption).Contains(Position) and string(Preview.Caption).EndsWith(Suffix),
-            'Selected mixed book does not preview its own position and target extension');
+            'Wrong mixed preview: '+string(Preview.Caption)+' expected '+Position+Suffix);
           var Mask:=TEdit(Dialog.FindComponent('SaveNameTemplate')); var SavedMask:=Mask.Text;
           try
             Mask.Text:='проба-'+SavedMask;
@@ -256,7 +259,7 @@ begin
         end;
       end;
       if CancelOptions then Dialog.ModalResult:=mrCancel
-      else TButton(Dialog.FindComponent('SendBooks')).Perform(BM_CLICK,0,0);
+      else TButton(Dialog.FindComponent('SendBooks')).Click;
       Exit;
     end;
     if (Dialog.Caption='Частичный экспорт') and (PartialDecision in [mrOk,mrCancel]) then
@@ -281,7 +284,7 @@ begin
         if Component is TCheckBox then TCheckBox(Component).Checked:=True;
       end;
       for var Component in Dialog do if (Component is TButton) and (TButton(Component).Caption='Сохранить книгу') then
-      begin TButton(Component).Perform(BM_CLICK,0,0); Exit; end;
+      begin TButton(Component).Click; Exit; end;
     end;
   end;
 end;
@@ -357,10 +360,12 @@ begin
         var EpubIndex:=PreviewFormats.Items.IndexOf('Преобразовать в EPUB');
         Require(EpubIndex>=0,'Layout fixture has no EPUB preview choice');
         PreviewFormats.ItemIndex:=EpubIndex; PreviewFormats.OnChange(PreviewFormats);
-        Destination.Text:=Settings.TempPath+'выбранная папка'; Mask.Text:='копия %t';
+        Destination.Text:=Settings.TempPath+'выбранная папка';
+        Mask.Text:='копия %t';
         var Preview:=TLabel(Dialog.FindComponent('SaveNamePreview'));
         Require(string(Preview.Caption).Contains('копия Название книги.epub') and
-          string(Preview.Hint).Contains(Destination.Text),'Changing the filename mask/path does not update the actual EPUB name');
+          string(Preview.Hint).Contains(Destination.Text),'Changing the filename mask/path does not update the actual EPUB name: '+
+          string(Preview.Caption)+' ('+string(Preview.Hint)+'), destination='+Destination.Text);
         for var IncompletePath in ['C:','\Books','bad<path','"quoted"'] do
         begin
           Destination.Text:=IncompletePath;
@@ -383,9 +388,9 @@ begin
 end;
 
 procedure TestUnifiedSendWheel;
-var Dialog: TBookSendOptionsForm; SavedDark: Boolean;
+var Dialog: TBookSendOptionsForm; SavedDark: Boolean; SavedLayout: Integer;
 begin
-  SavedDark:=MHLThemeDark;
+  SavedDark:=MHLThemeDark; SavedLayout:=Settings.SaveAsLayout; Settings.SaveAsLayout:=0;
   try
     for var Dark in [False,True] do for var PPI in [96,144,192] do
     begin
@@ -396,21 +401,32 @@ begin
         var Destination:=TEdit(Dialog.FindComponent('SendDestination'));
         var Books:=TListView(Dialog.FindComponent('SaveBookSizes'));
         var Content:=TScrollBox(Books.Parent);
-        // The wheel must target the hovered list without moving keyboard focus.
+        // Expand real controls so that scrolling the form causes the same
+        // layout recalculation as it does when using the dialog.
+        TButton(Dialog.FindComponent('ToggleSaveNaming')).Click;
+        TButton(Dialog.FindComponent('ToggleSaveMaskHelp')).Click;
+        Destination.SetFocus; Application.ProcessMessages;
         Books.OnData:=nil; Books.Items.Count:=80; Books.Visible:=True;
         Books.SetBounds(MulDiv(20,PPI,96),MulDiv(220,PPI,96),
           Content.ClientWidth-MulDiv(40,PPI,96),MulDiv(108,PPI,96));
-        Content.VertScrollBar.Range:=Content.ClientHeight+MulDiv(600,PPI,96);
-        Destination.SetFocus; Application.ProcessMessages;
+        // The fixture places this list over the settings in a small form.
+        // Match the real dialog where other controls never cover the list.
+        Books.BringToFront;
         var FocusBefore:=GetFocus; var ScrollBefore:=Content.VertScrollBar.Position;
+        Require(Content.VertScrollBar.Range>Content.ClientHeight+ScrollBefore,
+          'Save As fixture needs scrollable settings');
         var AtList:=Books.ClientToScreen(Point(Books.ClientWidth div 2,Books.ClientHeight div 2));
+        Require(Books.Showing and
+          (Content.ControlAtPos(Content.ScreenToClient(AtList),False,True)=Books),
+          'Save As fixture does not have a visible list at the wheel position');
         var WheelLines: UINT;
         Require(SystemParametersInfo(SPI_GETWHEELSCROLLLINES,0,@WheelLines,0),
           'Cannot read the system wheel preference');
         for var I:=1 to 4 do Destination.Perform(WM_MOUSEWHEEL,
           MakeWParam(0,Word(-WHEEL_DELTA)),MakeLParam(AtList.X,AtList.Y));
         Require((WheelLines=0) or (ListView_GetTopIndex(Books.Handle)>0),
-          'Wheel over Save As books does not scroll the list while a text field has focus');
+          Format('Save As list wheel failed dark=%d ppi=%d lines=%d items=%d visible=%d outer=%d->%d',
+            [Ord(Dark),PPI,WheelLines,Books.Items.Count,ListView_GetCountPerPage(Books.Handle),ScrollBefore,Content.VertScrollBar.Position]));
         Require((Content.VertScrollBar.Position=ScrollBefore) and (GetFocus=FocusBefore),
           'Wheel over books moves the outer form or steals keyboard focus');
         Books.Items[0].MakeVisible(False);
@@ -431,12 +447,14 @@ begin
         Destination.Perform(WM_MOUSEWHEEL,MakeWParam(0,Word(-WHEEL_DELTA)),
           MakeLParam(OutsideList.X,OutsideList.Y));
         Require(Content.VertScrollBar.Position>ScrollBefore,
-          'Wheel outside the list no longer scrolls the Save As settings');
+          Format('Wheel outside list: scroll=%d->%d height=%d range=%d list=%d dest=%d',
+            [ScrollBefore,Content.VertScrollBar.Position,Content.ClientHeight,Content.VertScrollBar.Range,
+             AtList.Y,OutsideList.Y]));
         Writeln('PASS unified save wheel dark=',Ord(Dark),' ppi=',PPI,
           ' system_lines=',WheelLines,' hover/direct/fractional/focus/outer-scroll'); Flush(Output);
       finally Dialog.Free; end;
     end;
-  finally SetMHLTheme(SavedDark); end;
+  finally Settings.SaveAsLayout:=SavedLayout; SetMHLTheme(SavedDark); end;
 end;
 
 procedure TestUnifiedTXT(const Root: string);
@@ -630,8 +648,14 @@ var Root, SourceFB2, SourceEPUB, ImageFile, XML, SavedFolder, SavedFile, SavedDe
     begin
       Require((SuccessfulBookExportCount(Probe.Results)=1) and (Length(TDirectory.GetFiles(Probe.Destination,'*'))=1),
         'Failed conversion acknowledged or published a missing/wrong-format book');
+      var FoundFailure:=False;
       for var Item in Probe.Results do if Item.Book.BookKey.BookID=FailedID then
-        Require((Item.State=besFailed) and Item.ErrorText.Contains(ErrorFragment),'The failed format did not explain its restriction');
+      begin
+        FoundFailure:=True;
+        Require((Item.State=besFailed) and Item.ErrorText.Contains(ErrorFragment),
+          'The failed format did not explain its restriction: '+Item.ErrorText);
+      end;
+      Require(FoundFailure,'Missing result for the rejected book');
       Kept:=0; Cleared:=0; Node:=frmMain.tvBooksSR.GetFirst;
       while Assigned(Node) do
       begin
@@ -664,7 +688,7 @@ var Root, SourceFB2, SourceEPUB, ImageFile, XML, SavedFolder, SavedFile, SavedDe
       Collection.UpdateBook(SavedBook);
       TFile.WriteAllText(SourceFB2,SavedXML.Replace('<p>'+Text+'</p>',''),TEncoding.UTF8);
       var ScanHash:=UpdateSHA256(SourceFB2); Start('no-images-no-text-failure',0);
-      Partial(Books[0].BookKey.BookID,'нет отдельного текста');
+      Partial(Books[0].BookKey.BookID,'изображения содержат сами страницы');
       Require(UpdateSHA256(SourceFB2)=ScanHash,'Failed removal of scanned pages changed the original FB2');
       Writeln('PASS unified send original TXT stays byte-exact, original PNG stays byte-exact, scan-only textless copy is rejected'); Flush(Output);
     finally
@@ -674,7 +698,9 @@ var Root, SourceFB2, SourceEPUB, ImageFile, XML, SavedFolder, SavedFile, SavedDe
   end;
 
 begin
-  RequireIsolatedRegression; TestUnifiedSendLayout; TestUnifiedSendWheel; PreviousCID:=Settings.ActiveCollection;
+  RequireIsolatedRegression;
+  if ParamStr(1)<>'send-files' then begin TestUnifiedSendWheel; TestUnifiedSendLayout; end;
+  PreviousCID:=Settings.ActiveCollection;
   SavedDevice:=Settings.DeviceDir; SavedSync:=Settings.SyncExportDir; SavedFolder:=Settings.FolderTemplate; SavedFile:=Settings.FileNameTemplate;
   SavedSelected:=Settings.SelectedIsChecked; SavedRewrite:=Settings.OverwriteFB2Info;
   SavedPrompt:=Settings.PromptDevicePath; SavedMode:=Settings.ExportMode; SavedEncoding:=Settings.TXTEncoding; SavedScript:=Settings.DefaultScript; ScriptCount:=Settings.Scripts.Count;

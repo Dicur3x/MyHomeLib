@@ -135,7 +135,6 @@ function TfrmCreateMask.GetTestData: TBookRecord;
 var
   R: TBookRecord;
 begin
-  CurrentSelectedAuthor := '';
   if CheckBox2.Checked then
     R.Title := Edit7.Text;
   if CheckBox3.Checked then

@@ -85,6 +85,14 @@ type
     function IsSameAs(const other: TBookKey): Boolean; inline;
   end;
 
+  // Snapshot of the selector at the start of one export. Never shared by
+  // unrelated previews, reader windows or background imports.
+  TBookTemplateContext = record
+    CollectionID, AuthorID: Integer;
+    GroupName: string;
+  end;
+  PBookTemplateContext = ^TBookTemplateContext;
+
   TBookIdStruct = record
     BookKey: TBookKey;
     Res: Boolean;
@@ -462,11 +470,6 @@ type
 
   function CleanExtension(const Ext: string): string;
   function c_GetTempPath: String;
-
-
-var
-  CurrentSelectedAuthor: string; //Текущий выбранный автор для передачи в парсер экспорта
-  CurrentSelectedGroup: string;  //Текущая выбранная группа для передачи в парсер экспорта
 
 implementation
 

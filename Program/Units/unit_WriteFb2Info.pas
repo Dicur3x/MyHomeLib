@@ -24,7 +24,8 @@ uses
   unit_Globals, System.Classes;
 
 function WriteFb2InfoToFile(const BookRecord: TBookRecord; const FileName: string): Boolean;
-function WriteFb2InfoToStream(const BookRecord: TBookRecord; Stream: TStream): Boolean;
+function WriteFb2InfoToStream(const BookRecord: TBookRecord; Stream: TStream;
+  TemplateContext: PBookTemplateContext = nil): Boolean;
 
 implementation
 
@@ -41,7 +42,8 @@ uses
 resourcestring
   rstrCheckTemplateValidity = 'Что-то пошло не так. Проверьте правильность шаблона';
 
-function WriteFb2InfoToStream(const BookRecord: TBookRecord; Stream: TStream): Boolean;
+function WriteFb2InfoToStream(const BookRecord: TBookRecord; Stream: TStream;
+  TemplateContext: PBookTemplateContext): Boolean;
 var
   book: IXMLFictionBook;
   i: Integer;
@@ -67,6 +69,7 @@ begin
 
     Templater := TTemplater.Create;
     try
+      if Assigned(TemplateContext) then Templater.Context := TemplateContext^;
       if Templater.SetTemplate(Settings.BookHeaderTemplate, TpText) = ErFine then
         TitleBook := Templater.ParseString(BookRecord, TpText)
       else

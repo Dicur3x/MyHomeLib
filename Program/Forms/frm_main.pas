@@ -896,8 +896,8 @@ type
     function GetViewTree(view: TView): TBookTree;
     procedure GetActiveTree(var Tree: TBookTree);
     procedure Selection(SelState: Boolean);
-    procedure LocateAuthor(const Text: string);
-    procedure LocateSeries(const Text: string);
+    function LocateAuthor(const Text: string; TargetID: Integer = 0): Boolean;
+    function LocateSeries(const Text: string; TargetID: Integer = 0): Boolean;
     procedure CreateSelectorNavigation;
     procedure CreateBookModeBar;
     procedure UpdateBookModeBar;
@@ -1105,7 +1105,7 @@ type
     procedure SetBookListTotals(Tree: TBookTree; VisibleCount, TotalCount: Integer);
 
     function LocateBook(const Text: string; MoveForward: Boolean): Boolean;
-    procedure LocateAuthorAndBook(const FullAuthorName: string; const BookKey: TBookKey);
+    procedure LocateAuthorAndBook(const FullAuthorName: string; const BookKey: TBookKey; AuthorID: Integer = 0);
 
     procedure SetFormState;
 
@@ -3282,6 +3282,8 @@ begin
     FPendingAuthorBookID := 0;
     FPendingSeriesBookID := 0;
 
+    tmrSearchA.Enabled := False;
+    tmrSearchS.Enabled := False;
     SetTextNoChange(edLocateAuthor, '');
     SetTextNoChange(edLocateSeries, '');
 
@@ -3719,20 +3721,20 @@ begin
     WasInvisible := FInvisible;
     FInvisible := True;
     try
-    FLastSeriesID := seriesID;
-
-    Button := GetFilterButton(FSerieBars, seriesTitle);
-    if Assigned(Button) and (Button <> FLastLetterS) then
-    begin
-      InternalSetSeriesFilter(Button);
-    end;
-    LocateSeries(seriesTitle);
-
-
-    FLastSeriesBookID := bookKey;
-    Exclude(FLoadedBookViews, SeriesView);
-
-    ActivateView(SeriesView);
+      tmrSearchS.Enabled := False;
+      Button := GetFilterButton(FSerieBars, seriesTitle);
+      if Assigned(Button) and ((Button <> FLastLetterS) or (SeriesView in FStaleSelectors)) then
+      begin
+        InternalSetSeriesFilter(Button);
+        Exclude(FStaleSelectors, SeriesView);
+      end;
+      if not LocateSeries(seriesTitle, seriesID) then Exit;
+      FLastSeriesID := seriesID;
+      FLastSeriesStr := seriesTitle;
+      SetTextNoChange(edLocateSeries, seriesTitle);
+      FLastSeriesBookID := bookKey;
+      Exclude(FLoadedBookViews, SeriesView);
+      ActivateView(SeriesView);
     finally
       FInvisible := WasInvisible;
     end;
@@ -3854,7 +3856,7 @@ begin
   end;
 
   if authorFullName <> '' then
-    LocateAuthorAndBook(authorFullName, bookKey);
+    LocateAuthorAndBook(authorFullName, bookKey, authorID);
 end;
 
 procedure TfrmMain.CreateCollectionMenu;
@@ -7655,9 +7657,8 @@ begin
     else
       FLastAuthorID := MHL_INVALID_ID;
     FLastAuthorBookID.Clear;
-  end
-  else
-    FLastAuthorStr := AuthorData^.GetFullName;
+  end;
+  if Assigned(AuthorData) then FLastAuthorStr := AuthorData^.GetFullName;
 
   SerieData := tvSeries.GetNodeData(tvSeries.GetFirstSelected);
   if not Assigned(SerieData) or (FLastSeriesID <> SerieData^.SeriesID) then
@@ -7667,9 +7668,8 @@ begin
     else
       FLastSeriesID := MHL_INVALID_ID;
     FLastSeriesBookID.Clear;
-  end
-  else
-    FLastseriesStr:= SerieData^.SeriesTitle;
+  end;
+  if Assigned(SerieData) then FLastSeriesStr := SerieData^.SeriesTitle;
 
   GenreData := tvGenres.GetNodeData(tvGenres.GetFirstSelected);
   if not Assigned(GenreData) or (FLastGenreCode <> GenreData^.GenreCode) then
@@ -8056,13 +8056,10 @@ begin
       try
         if not Assigned(FFavoriteStore) or not FFavoriteStore.IsFavorite(Data^) then FOnlyNewFavoriteBooks := False;
       except on E: EAuthorFavorites do FOnlyNewFavoriteBooks := False; end;
-    if FLastAuthorID <> Data^.AuthorID then
-    begin
-      lblAuthor.Caption := Data^.GetFullName;
-      FLastAuthorID := Data^.AuthorID;
-      FLastAuthorStr:= Data^.GetFullName;
-      FLastAuthorBookID.Clear;
-    end;
+    if FLastAuthorID <> Data^.AuthorID then FLastAuthorBookID.Clear;
+    FLastAuthorID := Data^.AuthorID;
+    FLastAuthorStr := Data^.GetFullName;
+    lblAuthor.Caption := FLastAuthorStr;
 
     if Assigned(FCollection) then FillCurrentAuthorBooks;
     UpdateFavoriteControls;
@@ -8127,13 +8124,10 @@ begin
       Exit;
     end;
 
-    if FLastSeriesID <> Data^.SeriesID then
-    begin
-      lblSeries.Caption := Data^.SeriesTitle;
-      FLastSeriesID := Data^.SeriesID;
-      FLastSeriesStr := Data^.SeriesTitle;
-      FLastSeriesBookID.Clear;
-    end;
+    if FLastSeriesID <> Data^.SeriesID then FLastSeriesBookID.Clear;
+    FLastSeriesID := Data^.SeriesID;
+    FLastSeriesStr := Data^.SeriesTitle;
+    lblSeries.Caption := FLastSeriesStr;
 
     FilterValue := SeriesBookFilter;
     if Assigned(FCollection) then
@@ -8272,9 +8266,9 @@ begin
       Exit;
     end;
 
+    lblGroups.Caption := Data^.Text;
     if FLastGroupID <> Data^.GroupID then
     begin
-      lblGroups.Caption := FSystemData.GetGroup(Data^.GroupID).Text;
       FLastGroupID := Data^.GroupID;
       FLastGroupBookID.Clear;
     end;
@@ -8818,6 +8812,8 @@ var
   UseMTP: Boolean;
   DeviceShellItem: IShellItem;
   GroupData: PGroupData;
+  AuthorData: PAuthorData;
+  TemplateContext: TBookTemplateContext;
 begin
   ScriptID := (Sender as TComponent).Tag - 901;
   if (ScriptID >= 0) and (ScriptID < Settings.Scripts.Count) and Settings.Scripts[ScriptID].Standalone then
@@ -8835,21 +8831,23 @@ begin
 
   UseMTP := False;
 
-  if pgControl.ActivePage = tsByAuthor then
-    CurrentSelectedAuthor := lblAuthor.Caption
-  else
-    CurrentSelectedAuthor := '';
-
-  if ActiveView = FavoritesView then
+  TemplateContext := Default(TBookTemplateContext);
+  if FResumingSave then
+    TemplateContext := FSaveContinuation.Options.TemplateContext
+  else if ActiveView = AuthorsView then
+  begin
+    AuthorData := tvAuthors.GetNodeData(tvAuthors.GetFirstSelected);
+    if Assigned(AuthorData) then
+    begin
+      TemplateContext.CollectionID := FCollection.CollectionID;
+      TemplateContext.AuthorID := AuthorData^.AuthorID;
+    end;
+  end
+  else if ActiveView = FavoritesView then
   begin
     GroupData := tvGroups.GetNodeData(tvGroups.GetFirstSelected);
-    if Assigned(GroupData) then
-      CurrentSelectedGroup := GroupData^.Text
-    else
-      CurrentSelectedGroup := '';
-  end
-  else
-    CurrentSelectedGroup := '';
+    if Assigned(GroupData) then TemplateContext.GroupName := GroupData^.Text;
+  end;
 
   if Length(BookIDList) = 0 then
   begin
@@ -8895,7 +8893,7 @@ begin
     end;
     var Initial: PBookSendOptions:=nil;
     if FResumingSave then Initial:=@FSaveContinuation.Options;
-    if not ChooseBookSendOptions(Length(BookIDList),AFolder,Settings.ExportMode,SendOptions,True,SaveBooks,Initial,'','',True) then
+    if not ChooseBookSendOptions(Length(BookIDList),AFolder,Settings.ExportMode,SendOptions,True,SaveBooks,Initial,'','',True,@TemplateContext) then
     begin
       if SendOptions.RequiredComponent<>'' then
       begin
@@ -8963,7 +8961,8 @@ begin
     begin
       unit_ExportToDevice.ExportToDevice(AFolder, BookIDList, ExportMode, True,
         Files, Results, DeviceShellItem, UseMTP,False,
-        procedure(ID: string) begin RequestOptionalComponent(ID); end);
+        procedure(ID: string) begin RequestOptionalComponent(ID); end,
+        'ask',False,False,False,nil,bncKeepBoth,False,False,False,nil,@TemplateContext);
       if not AllBooksPreparedForScript(Results) then
       begin
         StatusMessage := 'Инструмент не запущен: подготовлены не все книги. Отметки сохранены.';
@@ -8983,7 +8982,7 @@ begin
         KeepSourceFormat, KeepFB2EPUB, ZipEachBook,
         procedure(IDs:TArray<string>) begin RequiredIDs:=IDs; if Length(IDs)>0 then Required:=IDs[0]; end,
         NameCollision,SendOptions.Grayscale,SendOptions.StopOnDamage,SendOptions.FillCatalogueMetadata,
-        @SendOptions.ExternalConverter);
+        @SendOptions.ExternalConverter,@TemplateContext);
       StatusMessage := Format('Экспортировано книг: %d из %d. Остальные отметки сохранены.',
         [SuccessfulBookExportCount(Results), Length(BookIDList)]);
     end;
@@ -9934,6 +9933,7 @@ begin
     AFilter := InternalSetAuthorFilter(Button);
 
     Assert(Length(AFilter) < 2);
+    tmrSearchA.Enabled := False;
     SetTextNoChange(edLocateAuthor, AFilter);
     if AFilter <> '' then
     begin
@@ -9992,6 +9992,7 @@ begin
     AFilter := InternalSetSeriesFilter(Button);
 
     Assert(Length(AFilter) < 2);
+    tmrSearchS.Enabled := False;
     SetTextNoChange(edLocateSeries, AFilter);
     if AFilter <> '' then
     begin
@@ -10292,14 +10293,14 @@ begin
       if View = AuthorsView then
       begin
         FillAuthorTree(tvAuthors, AuthorSelectorIterator, FLastAuthorID);
-        if FLastAuthorStr <> '' then LocateAuthor(FLastAuthorStr);
+        if (FLastAuthorID <= 0) and (FLastAuthorStr <> '') then LocateAuthor(FLastAuthorStr);
         if (tvAuthors.GetFirstSelected = nil) and Assigned(tvAuthors.FocusedNode) then
           tvAuthors.Selected[tvAuthors.FocusedNode] := True;
       end
       else if View = SeriesView then
       begin
         FillSeriesTree(tvSeries, FCollection.GetSeriesIterator(smFullFilter), FLastSeriesID);
-        if FLastSeriesStr <> '' then LocateSeries(FLastSeriesStr);
+        if (FLastSeriesID <= 0) and (FLastSeriesStr <> '') then LocateSeries(FLastSeriesStr);
         if (tvSeries.GetFirstSelected = nil) and Assigned(tvSeries.FocusedNode) then
           tvSeries.Selected[tvSeries.FocusedNode] := True;
       end
@@ -14463,49 +14464,55 @@ begin
   end;
 end;
 
-procedure TfrmMain.LocateAuthor(const Text: string);
+function TfrmMain.LocateAuthor(const Text: string; TargetID: Integer): Boolean;
 var
   Node: PVirtualNode;
   Data: PAuthorData;
 begin
-  tvAuthors.ClearSelection;
+  Result := False;
+  if TargetID <= 0 then tvAuthors.ClearSelection;
   Node := tvAuthors.GetFirst;
 
   while Assigned(Node) do
   begin
     Data := tvAuthors.GetNodeData(Node);
     Assert(Assigned(Data));
-    if StartsText(Text, Data^.GetFullName) then
+    if ((TargetID > 0) and (Data^.AuthorID = TargetID)) or
+       ((TargetID <= 0) and StartsText(Text, Data^.GetFullName)) then
     begin
+      if TargetID > 0 then tvAuthors.ClearSelection;
       tvAuthors.Selected[Node] := True;
       tvAuthors.FocusedNode := Node;
       tvAuthors.TopNode := Node;
       tvAuthorsChange(tvAuthors, Node);
-      Exit;
+      Exit(True);
     end;
     Node := tvAuthors.GetNext(Node);
   end;
 end;
 
-procedure TfrmMain.LocateSeries(const Text: string);
+function TfrmMain.LocateSeries(const Text: string; TargetID: Integer): Boolean;
 var
   Node: PVirtualNode;
   Data: PSeriesData;
 begin
-  tvSeries.ClearSelection;
+  Result := False;
+  if TargetID <= 0 then tvSeries.ClearSelection;
   Node := tvSeries.GetFirst;
 
   while Assigned(Node) do
   begin
     Data := tvSeries.GetNodeData(Node);
     Assert(Assigned(Data));
-    if StartsText(Text, Data^.SeriesTitle) then
+    if ((TargetID > 0) and (Data^.SeriesID = TargetID)) or
+       ((TargetID <= 0) and StartsText(Text, Data^.SeriesTitle)) then
     begin
+      if TargetID > 0 then tvSeries.ClearSelection;
       tvSeries.Selected[Node] := True;
       tvSeries.FocusedNode := Node;
       tvSeries.TopNode := Node;
       tvSeriesChange(tvSeries, Node);
-      Exit;
+      Exit(True);
     end;
     Node := tvSeries.GetNext(Node);
   end;
@@ -14545,15 +14552,14 @@ begin
   until Node=Start;
 end;
 
-procedure TfrmMain.LocateAuthorAndBook(const FullAuthorName: string; const BookKey: TBookKey);
+procedure TfrmMain.LocateAuthorAndBook(const FullAuthorName: string; const BookKey: TBookKey; AuthorID: Integer);
 var
-  authorData: PAuthorData;
-  savedCursor: TCursor;
-  Button : TToolButton;
-
+  AuthorData: PAuthorData;
+  SavedCursor: TCursor;
+  Button: TToolButton;
+  WasInvisible: Boolean;
 begin
-  if Assigned(FFavoriteListCheck) then FFavoriteListCheck.Checked := False;
-  savedCursor := Screen.Cursor;
+  SavedCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
   try
     if BookKey.DatabaseID <> FCollection.CollectionID then
@@ -14562,31 +14568,37 @@ begin
       InitCollection;
     end;
 
-
-    Button := GetFilterButton(FAuthorBars, FullAuthorName);
-    if Assigned(Button) and (Button <> FLastLetterA) then
-    begin
-      FIgnoreAuthorChange := True;
-      InternalSetAuthorFilter(Button);
+    // Select the link target before loading its books. Do not let a pending
+    // prefix search or the first row of a rebuilt selector override the link.
+    WasInvisible := FInvisible;
+    FInvisible := True;
+    try
+      tmrSearchA.Enabled := False;
+      if Assigned(FFavoriteListCheck) then FFavoriteListCheck.Checked := False;
+      FOnlyNewFavoriteBooks := False;
+      Button := GetFilterButton(FAuthorBars, FullAuthorName);
+      if Assigned(Button) and ((Button <> FLastLetterA) or (AuthorsView in FStaleSelectors)) then
+      begin
+        InternalSetAuthorFilter(Button);
+        Exclude(FStaleSelectors, AuthorsView);
+      end;
+      if not LocateAuthor(FullAuthorName, AuthorID) then Exit;
+      AuthorData := tvAuthors.GetNodeData(tvAuthors.GetFirstSelected);
+      if not Assigned(AuthorData) then Exit;
+      FLastAuthorID := AuthorData^.AuthorID;
+      FLastAuthorStr := AuthorData^.GetFullName;
+      SetTextNoChange(edLocateAuthor, FLastAuthorStr);
+      FLastAuthorBookID := BookKey;
+      Exclude(FLoadedBookViews, AuthorsView);
+      ActivateView(AuthorsView);
+    finally
+      FInvisible := WasInvisible;
     end;
-    FIgnoreAuthorChange := False;
-    LocateAuthor(FullAuthorName);
-
-    authorData := tvAuthors.GetNodeData(tvAuthors.FocusedNode);
-    FLastAuthorID := authorData.AuthorID;
-
-    FLastAuthorBookID := BookKey;
-    Exclude(FLoadedBookViews, AuthorsView);
-
-    ActivateView(AuthorsView);
     pgControlChange(nil);
-
-
   finally
-    Screen.Cursor := savedCursor;
+    Screen.Cursor := SavedCursor;
   end;
 end;
-
 
 procedure TfrmMain.edLocateAuthorKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
@@ -15176,7 +15188,7 @@ begin
   FullAuthorName := Data^.Authors[0].GetFullName;
   BookKey := Data^.BookKey;
 
-  LocateAuthorAndBook(FullAuthorName, BookKey);
+  LocateAuthorAndBook(FullAuthorName, BookKey, Data^.Authors[0].AuthorID);
 end;
 
 procedure TfrmMain.ShowCollectionStatisticsExecute(Sender: TObject);

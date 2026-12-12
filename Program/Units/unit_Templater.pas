@@ -41,6 +41,7 @@ type
     FBlocksMap: array[0..255] of TElement;
     ColElements: Integer;
   public
+    Context: TBookTemplateContext;
     constructor Create;
 
     function ValidateTemplate(const Template: string; TemplType: TTemplateType)
@@ -315,9 +316,9 @@ begin
 
   // %gr must precede %g, otherwise a textual replacement of %g corrupts %gr.
   MaskElements[3].templ := 'gr';
-  if CurrentSelectedGroup <> '' then
+  if Context.GroupName <> '' then
   begin
-    s := CurrentSelectedGroup;
+    s := Context.GroupName;
     if TemplType = TpPath then
       StrReplace('/', '\', s)
     else
@@ -368,22 +369,23 @@ begin
   else
     MaskElements[8].value := '';
 
-  MaskElements[9].templ := 'fc';
-  if CurrentSelectedAuthor <> ''  then
-    MaskElements[9].value := CurrentSelectedAuthor
-  else
-    // Повтор алгоритма из пункта 9
-  if R.AuthorCount > 0 then
-    MaskElements[9].value := Trim(CleanFileName(R.Authors[0].GetFullName))
-  else
-    MaskElements[9].value := '';
-
-  // Может поменять шаблон? т.к. при добавлении шаблонов на f приходится менять структуру.
   MaskElements[10].templ := 'f';
   if R.AuthorCount > 0 then
     MaskElements[10].value := Trim(CleanFileName(R.Authors[0].GetFullName))
   else
     MaskElements[10].value := '';
+
+  // %fc prefers the selected coauthor only on their own books. Resolve the
+  // actual name from this book, including after a rename or a resumed save.
+  MaskElements[9].templ := 'fc';
+  MaskElements[9].value := MaskElements[10].value;
+  if (Context.AuthorID > 0) and (Context.CollectionID = R.BookKey.DatabaseID) then
+    for i := 0 to High(R.Authors) do
+      if R.Authors[i].AuthorID = Context.AuthorID then
+      begin
+        MaskElements[9].value := Trim(CleanFileName(R.Authors[i].GetFullName));
+        Break;
+      end;
 
   MaskElements[11].templ := 's';
   MaskElements[11].value := Trim(CleanFileName(R.Series));
