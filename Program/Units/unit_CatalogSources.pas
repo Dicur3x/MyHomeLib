@@ -22,6 +22,8 @@ type
     FSuccess: Boolean;
   protected
     procedure WorkFunction; override;
+    function StoreImportedBook(const Book: TBookRecord; CheckFiles: Boolean;
+      const Collection: IBookCollection; Cache: TImportCache): Integer; override;
   public
     constructor Create(const Source: TCatalogSource);
     property Success: Boolean read FSuccess;
@@ -68,16 +70,26 @@ type
   TCatalogSnapshot = class(TBookCollection_SQLite, IBookImportedSourceKeyProvider)
   private
     FKeyTableChecked:Boolean;
-    FSourceKeyQuery:TSQLiteQuery;
+    FSourceKeyQuery,FSourceKeyWriter:TSQLiteQuery;
   public
     destructor Destroy; override;
     function TryImportedSourceKey(BookID:Integer; out SourceKey:string):Boolean;
+    procedure WriteImportedSourceKey(BookID:Integer; const SourceKey:string);
     function GetProperty(const PropID: TPropertyID): Variant; override;
     procedure SetProperty(const PropID: TPropertyID; const Value: Variant); override;
   end;
 
 destructor TCatalogSnapshot.Destroy;
-begin FSourceKeyQuery.Free; inherited; end;
+begin FSourceKeyWriter.Free; FSourceKeyQuery.Free; inherited; end;
+
+procedure TCatalogSnapshot.WriteImportedSourceKey(BookID:Integer; const SourceKey:string);
+begin
+  if FSourceKeyWriter=nil then FSourceKeyWriter:=ImportedSourceKeyWriter;
+  FSourceKeyWriter.Reset;
+  FSourceKeyWriter.SetParam(0,BookID);
+  FSourceKeyWriter.SetParam(1,SourceKey);
+  FSourceKeyWriter.ExecSQL;
+end;
 
 function TCatalogSnapshot.TryImportedSourceKey(BookID:Integer; out SourceKey:string):Boolean;
 begin
@@ -216,6 +228,26 @@ constructor TCatalogRefreshWorker.Create(const Source: TCatalogSource);
 begin
   inherited Create(MHL_INVALID_ID); FSource := Source;
   FGenresType := gtFb2; FKeepCollectionProps := True; FKeepIndexArchiveNames:=True;
+  // This snapshot serves books from the root chosen for the local INPX.
+  // Resolve extracted folders just like the new collection wizard.
+  FAllowExtractedFolders:=True;
+end;
+
+function TCatalogRefreshWorker.StoreImportedBook(const Book: TBookRecord; CheckFiles: Boolean;
+  const Collection: IBookCollection; Cache: TImportCache): Integer;
+var IndexedBook: TBookRecord; Source: TMergeSource; Key: string;
+begin
+  Result:=inherited;
+  if (Result=0) or (FOriginalExtractedArchive='') then Exit;
+  // A refresh must replace the old link even when only the physical
+  // location changed. Retain the identity of the original INPX entry.
+  IndexedBook:=Book;
+  IndexedBook.Folder:=FOriginalExtractedArchive;
+  Source:=Default(TMergeSource);
+  Source.ID:=FSource.ID;
+  Source.Root:=FSource.Root;
+  Key:=MergeSourceKeyAtLocation(Source,IndexedBook,TPath.Combine(Source.Root,IndexedBook.Folder));
+  (Collection as TCatalogSnapshot).WriteImportedSourceKey(Result,Key);
 end;
 
 procedure TCatalogRefreshWorker.WorkFunction;

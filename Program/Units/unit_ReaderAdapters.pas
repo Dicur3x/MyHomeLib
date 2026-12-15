@@ -13,9 +13,11 @@ function ReaderAdapterPackage(const ID: string; out Package: TReaderAdapterPacka
 function ReaderAdapterRequired(const AppPath, ID: string): Boolean;
 function ReaderAdapterURL(const Package: TReaderAdapterPackage): string;
 
+function ObsoleteDjVuAdapter(const FileName: string): Boolean;
+
 implementation
 
-uses System.SysUtils, System.IOUtils, unit_MHLExternalTools;
+uses System.SysUtils, System.IOUtils, System.Hash, unit_MHLExternalTools;
 
 {$I ReaderAdapterPackages.inc}
 
@@ -40,11 +42,19 @@ begin
   Result:=False;
 end;
 
+function ObsoleteDjVuAdapter(const FileName: string): Boolean;
+begin
+  Result:=FileExists(FileName) and SameText(THashSHA2.GetHashStringFromFile(FileName),
+    '68b8c5f03944f5457e2447bdf8397704902fb5d5dc4e92c15f7a2ad199c2c6a0');
+end;
+
 function ReaderAdapterRequired(const AppPath, ID: string): Boolean;
 begin
   Result:=False;
   for var Name in ReaderAdapterFiles(ID) do
     if not FileExists(RuntimeFilePath(TPath.Combine(AppPath,Name))) then Exit(True);
+  if ID='DjVuLibre' then
+    Result:=ObsoleteDjVuAdapter(RuntimeFilePath(TPath.Combine(AppPath,'tools/djvu/HomeLibDjvu.exe')));
 end;
 
 function ReaderAdapterURL(const Package: TReaderAdapterPackage): string;

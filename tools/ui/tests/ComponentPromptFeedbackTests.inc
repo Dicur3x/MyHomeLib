@@ -319,7 +319,7 @@ end;
 
 procedure TestDjvuFirstUseFeedback;
 var Dialog:TReaderModuleForm; Prompt:TForm; Started:UInt64;
-  Size,ExpectedSize,Adapter,Archive,Hash,Job,Target:string;
+  Size,ExpectedSize,Archive,Hash,Job,Target:string;
   Server:TRepairServer; Worker:TRepairWorker; Info:TProgramRelease;
   procedure CheckExistingExtractor;
   var Root,App,Global:string; Variables,Saved:TArray<string>;
@@ -348,9 +348,7 @@ var Dialog:TReaderModuleForm; Prompt:TForm; Started:UInt64;
 begin
   RequireIsolatedRegression;
   CheckExistingExtractor;
-  Adapter:=GetEnvironmentVariable('HLRU_DJVU_READY_ADAPTER');
-  Require(FileExists(Adapter),'Specify the pinned DjVu adapter ZIP');
-  ExpectedSize:=Format('Нужно скачать: %.1f КБ',[(128+TFile.GetSize(Adapter))/1024]);
+  ExpectedSize:='Нужно скачать: 128 Б';
   Require(ComponentNeedsRepair(Settings.AppPath,'7-Zip'),'First-use fixture unexpectedly includes a private 7-Zip');
   Dialog:=TReaderModuleForm.Create(nil); Dialog.RequestedID:='DjVuLibre';
   try
@@ -381,8 +379,6 @@ begin
   Server:=TRepairServer.Create; Worker:=nil;
   try
     Server.URLs.Add(Info.DownloadURL); Server.Files.Add(Archive);
-    Server.URLs.Add('https://github.com/Dicur3x/MyHomeLib/releases/download/'+ALREADER_FIXED_TAG+'/HomeLibRu-DjVu-adapter-1.zip');
-    Server.Files.Add(Adapter);
     Worker:=TRepairWorker.Create(0,Info,Job,Server); Worker.RuntimePath:=Target;
     Worker.Start; Started:=GetTickCount64;
     while not Worker.Finished do
@@ -392,7 +388,7 @@ begin
     end;
     Worker.WaitFor;
     Require(Worker.Successful,'Ready DjVu download and adapter verification failed: '+Worker.ErrorText);
-    Require((Server.Requests=2) and (Server.Failure=''),'Ready DjVu requested unrelated components');
+    Require((Server.Requests=1) and (Server.Failure=''),'Ready DjVu requested a second download');
   finally
     if Assigned(Worker) then begin Worker.Terminate; Worker.WaitFor; Worker.Free; end;
     Server.Free;

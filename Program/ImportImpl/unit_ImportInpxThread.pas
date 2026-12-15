@@ -68,6 +68,7 @@ type
     FParsedSeries: TInpxSeriesItems;
     FUseStoredFolder: Boolean;
     FAllowExtractedFolders, FExactFileName: Boolean;
+    FOriginalExtractedArchive: string;
     // False (по умолчанию) — collection.info из архива применяется к коллекции.
     // True — свойства коллекции не изменяются: файл может быть чужим, и его
     // URL со скриптом подключения стер бы настройки пользователя.
@@ -244,6 +245,7 @@ var
 begin
   R.Clear;
   FExactFileName:=False;
+  FOriginalExtractedArchive:='';
   SetLength(FParsedSeries, 0);
   SeriesTitles := '';
   SeriesNumbers := '';
@@ -713,6 +715,7 @@ begin
               end;
               if (ExtractedFolder<>'') and FExactFileName and CanBindExtractedBook(R) then
               begin
+                FOriginalExtractedArchive:=R.Folder;
                 R.Folder:=ExtractedFolder;
                 R.InsideNo:=0;
               end;

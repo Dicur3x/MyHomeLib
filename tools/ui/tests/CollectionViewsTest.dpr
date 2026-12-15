@@ -4769,6 +4769,16 @@ begin
     Sources[I].INPXFile := Settings.AppPath + 'source-' + IntToStr(I) + '.inpx';
     Sources[I].CollectionID := INVALID_COLLECTION_ID;
     IndexFile(Sources[I].INPXFile, 'Source title ' + IntToStr(I));
+    if I=0 then
+    begin
+      var Extracted := TPath.Combine(Sources[I].Root,'books');
+      ForceDirectories(Extracted);
+      TFile.WriteAllText(TPath.Combine(Extracted,'1.fb2'),
+        '<?xml version="1.0" encoding="UTF-8"?>'+
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'+
+        '<description><title-info><book-title>Source title 0</book-title></title-info></description>'+
+        '<body><section><p>Unchanged local book.</p></section></body></FictionBook>',TEncoding.UTF8);
+    end;
     Refresh := TCatalogRefreshWorker.Create(Sources[I]);
     try Refresh.Start; Refresh.WaitFor;
       Require(Refresh.Success and not Assigned(Refresh.FatalException),'Snapshot refresh failed: ' + Refresh.Error);
@@ -4790,6 +4800,15 @@ begin
   while Iterator.Next(Book) do
   begin
     Require(Book.GetBookContainer.Contains('source-books-' + IntToStr(Count)), 'Source root was lost');
+    if Count=0 then
+    begin
+      Require(SameFileName(Book.GetBookFileName,TPath.Combine(Sources[0].Root,'books\1.fb2')),
+        'Merged local INPX still points to a missing ZIP instead of the extracted book');
+      var Stream:=Book.GetBookDescriptorStream(False);
+      try Require(Assigned(Stream) and (Stream.Size>0),'Extracted book cannot be read from merged catalogue');
+      finally Stream.Free; end;
+      Writeln('PASS book metadata opens from an extracted INPX source after merging');
+    end;
     Inc(Count);
   end;
   Require(Count=2,'Multi-source collection lost books'); Iterator := nil;
@@ -6727,6 +6746,32 @@ begin
   Writeln('PASS adding a book before first group visit preserves its language filter');
 end;
 
+type
+  TCoverContextProbe = class
+    Trimmed: Boolean;
+    procedure CheckGraphic(Scaled: Vcl.Graphics.TBitmap; Image: TGraphic);
+    procedure Decoding(Sender: TObject; Stage: TProgressStage; PercentDone: Byte;
+      RedrawNow: Boolean; const R: TRect; const Msg: string);
+  end;
+
+procedure TCoverContextProbe.CheckGraphic(Scaled: Vcl.Graphics.TBitmap; Image: TGraphic);
+begin
+  SetStretchBltMode(Scaled.Canvas.Handle,COLORONCOLOR);
+  DrawSmoothBookImage(Scaled.Canvas,Rect(0,0,24,24),Image);
+  var Level := GetRValue(ColorToRGB(Scaled.Canvas.Pixels[12,12]));
+  Require((Level>90) and (Level<165), 'Cover downsampling discarded fine detail instead of averaging it');
+  Require(GetStretchBltMode(Scaled.Canvas.Handle)=COLORONCOLOR,
+    'Cover paint changed the destination stretch mode');
+end;
+
+procedure TCoverContextProbe.Decoding(Sender: TObject; Stage: TProgressStage;
+  PercentDone: Byte; RedrawNow: Boolean; const R: TRect; const Msg: string);
+begin
+  if (Stage <> psStarting) or Trimmed then Exit;
+  Trimmed := True;
+  TThread.Synchronize(nil, procedure begin FreeMemoryContexts; end);
+end;
+
 procedure TestCoverGridAndGroupMarks(const Catalog: IBookCollection);
 var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: Integer;
   SizePicker, SortPicker: TComboBox; Direction, GroupButton: TButton;
@@ -6981,23 +7026,92 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
     Writeln('PASS recovered FB2 pair leads covers and table by catalogue time after SQLite readback');
   end;
 
-  procedure CheckCoverResampling;
-  var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage;
+  procedure CheckStreamedCovers;
+  var Host: TForm; TestTree: TBookTree; TestGrid: TBookCoverGrid;
+    Node: PVirtualNode; Data: PBookRecord; Preview: Vcl.Graphics.TBitmap;
+    Before, During: TColor;
+  begin
+    Host := TForm.Create(nil);
+    try
+      Host.SetBounds(20, 20, 660, 580);
+      TestTree := TBookTree.Create(Host);
+      TestTree.Parent := Host;
+      TestTree.NodeDataSize := SizeOf(TBookRecord);
+      TestGrid := TBookCoverGrid.Create(Host);
+      TestGrid.Parent := Host;
+      Host.Show;
+      TestGrid.Attach(TestTree);
+      Node := TestTree.AddChild(nil);
+      Data := TestTree.GetNodeData(Node);
+      Data^.NodeType := ntBookInfo;
+      Data^.Title := 'Первая книга';
+      TestTree.FocusedNode := Node;
+      TestGrid.PreviewRows(TestTree, True);
+      Preview := Vcl.Graphics.TBitmap.Create;
+      try
+        Preview.SetSize(TestGrid.Width,TestGrid.Height);
+        TestGrid.PaintTo(Preview.Canvas.Handle,0,0);
+        Before := ColorToRGB(Preview.Canvas.Pixels[5,5]);
+        Require(Before=ColorToRGB(MHLThemeSelection),'First result did not paint during loading');
+        TestTree.BeginUpdate;
+        try
+          var Added := TestTree.AddChild(nil);
+          Data := TestTree.GetNodeData(Added);
+          Data^.NodeType := ntBookInfo;
+          Data^.Title := 'Вторая книга';
+          TestGrid.PaintTo(Preview.Canvas.Handle,0,0);
+          During := ColorToRGB(Preview.Canvas.Pixels[5,5]);
+          Require(During=Before,'Previously visible tile disappeared before publishing the next batch');
+        finally TestTree.EndUpdate; end;
+        TestGrid.PreviewRows(TestTree, False);
+        TestGrid.FinishPreview(TestTree);
+        TestGrid.Perform(WM_KEYDOWN,VK_RIGHT,0);
+        Require(TestTree.FocusedNode=TestTree.GetLast,'Newly published book was not selectable');
+      finally Preview.Free; end;
+      TestGrid.Attach(nil);
+    finally Host.Free; end;
+    Writeln('PASS streaming keeps the first visible cover while the next batch is being built');
+  end;
 
-    procedure CheckGraphic(Image: TGraphic);
+  procedure CheckCoverResampling;
+  var Source, Scaled: Vcl.Graphics.TBitmap; JPEG: TJPEGImage; Probe: TCoverContextProbe;
+
+    procedure CheckWorkerJPEG;
+    var Encoded: TMemoryStream; Job: TThread;
     begin
-      SetStretchBltMode(Scaled.Canvas.Handle,COLORONCOLOR);
-      DrawSmoothBookImage(Scaled.Canvas,Rect(0,0,24,24),Image);
-      var Level := GetRValue(ColorToRGB(Scaled.Canvas.Pixels[12,12]));
-      Require((Level>90) and (Level<165), 'Cover downsampling discarded fine detail instead of averaging it');
-      Require(GetStretchBltMode(Scaled.Canvas.Handle)=COLORONCOLOR,
-        'Cover paint changed the destination stretch mode');
+      Encoded := TMemoryStream.Create;
+      Probe.Trimmed := False;
+      try
+        JPEG.SaveToStream(Encoded);
+        Encoded.Position := 0;
+        Job := TThread.CreateAnonymousThread(
+          procedure
+          var Image: TJPEGImage;
+          begin
+            Image := TJPEGImage.Create;
+            try
+              Image.LoadFromStream(Encoded);
+              Image.OnProgress := Probe.Decoding;
+              Probe.CheckGraphic(Scaled,Image);
+            finally Image.Free; end;
+          end);
+        Job.FreeOnTerminate := False;
+        try
+          Job.Start;
+          Job.WaitFor;
+          if Assigned(Job.FatalException) then
+            raise Exception.Create(Exception(Job.FatalException).Message);
+          Require(Probe.Trimmed, 'The JPEG was not decoded during the thumbnail draw');
+        finally Job.Free; end;
+      finally Encoded.Free; end;
     end;
+
 
   begin
     Source := Vcl.Graphics.TBitmap.Create;
     Scaled := Vcl.Graphics.TBitmap.Create;
     JPEG := TJPEGImage.Create;
+    Probe := TCoverContextProbe.Create;
     try
       Source.PixelFormat := pf24bit;
       Source.SetSize(96,96);
@@ -7008,18 +7122,20 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
           if (X+Y) mod 2=0 then Source.Canvas.Pixels[X,Y] := clBlack;
       Scaled.PixelFormat := pf24bit;
       Scaled.SetSize(24,24);
-      CheckGraphic(Source);
+      Probe.CheckGraphic(Scaled,Source);
       JPEG.Assign(Source);
-      CheckGraphic(JPEG);
+      Probe.CheckGraphic(Scaled,JPEG);
+      CheckWorkerJPEG;
       var PNG:=TPngImage.Create;
       try
         PNG.Assign(Source);
-        CheckGraphic(PNG);
+        Probe.CheckGraphic(Scaled,PNG);
       finally PNG.Free; end;
       Writeln('PASS bitmap and JPEG cover reduction preserves subpixel detail');
       Require((CoverCacheCapacity(100,150,144)>=144) and
         (CoverCacheCapacity(524,786,6)<=21), 'Grid cache evicts visible cells or retains too many large bitmaps');
     finally
+      Probe.Free;
       JPEG.Free;
       Scaled.Free;
       Source.Free;
@@ -7028,6 +7144,7 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
 
 begin
   CheckCoverResampling;
+  CheckStreamedCovers;
   ShowPage(PAGE_AUTHORS);
   frmMain.Show;
   Require(not TPanel(frmMain.FindComponent('BookViewModeBar')).ShowCaption,

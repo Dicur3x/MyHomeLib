@@ -211,9 +211,11 @@ begin
   if (Info.ReaderAdapterSize<0) or (Info.ReaderAdapterSize>Info.Size) then
     raise EArgumentException.Create('Некорректный размер вспомогательного модуля.');
   Dec(Info.Size,Info.ReaderAdapterSize); Info.ReaderAdapterSize:=0;
-  // HomeLibre's DocSharp archives already contain the matching helper and licences.
-  // Only the upstream NuGet packages need a separate adapter.
-  if (Info.ComponentID='DocSharp') and not Info.OfficialComponent then Exit;
+  // Current HomeLibre packages contain their adapters. The legacy DjVu ZIP
+  // still needs one for clients without a usable adapter.
+  if not Info.OfficialComponent and ((Info.ComponentID='DocSharp') or
+    ((Info.ComponentID='DjVuLibre') and Info.DownloadURL.EndsWith('/'+
+      ComponentVersionedArchiveName(Info.ComponentID,Info.ComponentVersion,ProgramUpdatePlatform)))) then Exit;
   if (Info.DownloadURL<>'') and not Info.CheckOnly and (Info.Size>0) and
     ReaderAdapterPackage(Info.ComponentID,Package) and ReaderAdapterRequired(AppPath,Info.ComponentID) then
   begin Info.ReaderAdapterSize:=Package.Size; Inc(Info.Size,Package.Size); end;
@@ -1214,11 +1216,9 @@ begin
           begin
             if UPDATE_COMPONENTS[I].ID='DjVuLibre' then
             begin
-              if FPreferReadyDjvu then
+              var ReadyPackage:TProgramRelease;
+              if FPreferReadyDjvu and FetchMirrorRelease('DjVuLibre','',ReadyPackage) then
               begin
-                var ReadyPackage:TProgramRelease;
-                if not FetchMirrorRelease('DjVuLibre','',ReadyPackage) then
-                  raise Exception.Create('Не найден проверенный готовый ZIP библиотеки DjVuLibre. Повторите проверку.');
                 FReleases[I]:=ReadyPackage;
                 FReleases[I].ComponentWarning:='Готовый пакет DjVuLibre с зеркала HomeLibre на GitHub. '+
                   'Дополнительная установка 7-Zip не требуется; лицензии и исходники включены.';

@@ -105,34 +105,43 @@ begin
   if not Assigned(Image) or Image.Empty or Bounds.IsEmpty then Exit;
   if (Bounds.Width=Image.Width) and (Bounds.Height=Image.Height) then
   begin
-    Canvas.Draw(Bounds.Left,Bounds.Top,Image);
+    Canvas.Lock;
+    try Canvas.Draw(Bounds.Left,Bounds.Top,Image);
+    finally Canvas.Unlock; end;
     Exit;
   end;
   Bitmap:=nil;
   Decoded:=nil;
-  DC:=Canvas.Handle;
-  Saved:=SaveDC(DC);
+  Canvas.Lock;
   try
-    if Saved<>0 then
+    if Image is Graphics.TBitmap then Bitmap:=Graphics.TBitmap(Image)
+    else if (Image is TJPEGImage) or ((Image is TPngImage) and not Image.Transparent and
+      (Bounds.Width<Image.Width) and (Bounds.Height<Image.Height)) then
     begin
-      SetStretchBltMode(DC,HALFTONE);
-      SetBrushOrgEx(DC,0,0,nil);
-      if Image is Graphics.TBitmap then Bitmap:=Graphics.TBitmap(Image)
-      else if (Image is TJPEGImage) or ((Image is TPngImage) and not Image.Transparent and
-        (Bounds.Width<Image.Width) and (Bounds.Height<Image.Height)) then
-      begin
-        Decoded:=Graphics.TBitmap.Create;
-        Decoded.Assign(Image);
-        Bitmap:=Decoded;
-      end;
-      // VCL's bitmap Draw overrides HALFTONE with STRETCH_DELETESCANS.
-      if Assigned(Bitmap) and not Bitmap.Transparent and (Bitmap.AlphaFormat=afIgnored) and
-        StretchBlt(DC,Bounds.Left,Bounds.Top,Bounds.Width,Bounds.Height,
-          Bitmap.Canvas.Handle,0,0,Bitmap.Width,Bitmap.Height,SRCCOPY) then Exit;
+      Decoded:=Graphics.TBitmap.Create;
+      Decoded.Assign(Image);
+      Bitmap:=Decoded;
+    end;
+    // The VCL can free unlocked memory DCs while a worker is decoding.
+    // Keep both DCs valid through the blit and restoration of the DC state.
+    if Assigned(Bitmap) and not Bitmap.Transparent and (Bitmap.AlphaFormat=afIgnored) then
+    begin
+      Bitmap.Canvas.Lock;
+      try
+        DC:=Canvas.Handle;
+        Saved:=SaveDC(DC);
+        if Saved<>0 then
+        try
+          SetStretchBltMode(DC,HALFTONE);
+          SetBrushOrgEx(DC,0,0,nil);
+          if StretchBlt(DC,Bounds.Left,Bounds.Top,Bounds.Width,Bounds.Height,
+            Bitmap.Canvas.Handle,0,0,Bitmap.Width,Bitmap.Height,SRCCOPY) then Exit;
+        finally RestoreDC(DC,Saved); end;
+      finally Bitmap.Canvas.Unlock; end;
     end;
     Canvas.StretchDraw(Bounds,Image);
   finally
-    if Saved<>0 then RestoreDC(DC,Saved);
+    Canvas.Unlock;
     Decoded.Free;
   end;
 end;

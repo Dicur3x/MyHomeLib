@@ -1591,7 +1591,7 @@ function TfrmProgramUpdate.CreateComponentWorker(Window: HWND): TComponentUpdate
 begin
   Result := TComponentUpdateThread.Create(Window, CreateHTTPClientGlobal, PROGRAM_RELEASES_API, FCache);
   Result.PreferReadyDjvu:=(IndexText('DjVuLibre',FRequestedComponents)>=0) and
-    (InstalledVersion('DjVuLibre')='') and (FindFullSevenZip(Settings.AppPath)='');
+    ComponentNeedsRepair(Settings.AppPath,'DjVuLibre');
 end;
 
 function TfrmProgramUpdate.CreateDownloadWorker(Window: HWND; const ReleaseInfo: TProgramRelease;

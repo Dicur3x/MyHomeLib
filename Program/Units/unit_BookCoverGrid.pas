@@ -26,6 +26,7 @@ type
     FAnchor, FTileWidth, FWheelRemainder: Integer;
     FThumbWidth, FThumbHeight, FLoadingIndex: Integer;
     FOnRead, FOnDelete: TNotifyEvent;
+    procedure ResetOrder(KeepCovers: Boolean);
     procedure TrimCoverCache(First, Last: Integer);
     procedure ContinueSort;
     procedure Tick(Sender: TObject);
@@ -44,6 +45,7 @@ type
     procedure Attach(Tree: TBookTree);
     procedure RefreshOrder(Tree: TBookTree);
     procedure PreviewRows(Tree: TBookTree; First: Boolean);
+    procedure FinishPreview(Tree: TBookTree);
     procedure SetCoverSize(Size: Integer);
     procedure SetGridOrder(const Key: TBookSortKey; Compare: TCompareCoverBooks);
     procedure ShowFirstRow;
@@ -127,15 +129,22 @@ end;
 
 procedure TBookCoverGrid.RefreshOrder(Tree: TBookTree);
 begin
-  if FTree <> Tree then Exit;
-  if Assigned(FWorker) then FWorker.Terminate;
-  FLoading := nil;
+  if FTree = Tree then ResetOrder(False);
+end;
+
+procedure TBookCoverGrid.ResetOrder(KeepCovers: Boolean);
+begin
+  if not KeepCovers then
+  begin
+    if Assigned(FWorker) then FWorker.Terminate;
+    FLoading := nil;
+    FImages.Clear;
+    FQueue.Clear;
+  end;
+  FRunSize := 0;
   FSortSource := nil;
   FSortTarget := nil;
-  FRunSize := 0;
   FNodes.Clear;
-  FImages.Clear;
-  FQueue.Clear;
   FNextNode := nil;
   FReveal := nil;
   FIndexStarted := False;
@@ -282,7 +291,15 @@ begin
   end;
   FPreviewing := True;
   Tick(nil);
-  Update;
+end;
+
+procedure TBookCoverGrid.FinishPreview(Tree: TBookTree);
+begin
+  if (FTree <> Tree) or not FPreviewing then Exit;
+  // Final sorting can move books under earlier groups. Reindex those same
+  // nodes in their final order while retaining the decoded thumbnails.
+  ResetOrder(True);
+  Tick(nil);
 end;
 
 procedure TBookCoverGrid.UpdateGridSize;
@@ -306,9 +323,12 @@ begin
   end;
   Columns := Max(1, (ClientWidth - GetSystemMetrics(SM_CXVSCROLL)) div Width);
   if ColCount <> Columns then ColCount := Columns;
-  DefaultColWidth := Max(1, (ClientWidth - 2) div Columns);
-  DefaultRowHeight := MulDiv((FTileWidth * 3 div 2) + 35, CurrentPPI, 96);
-  RowCount := Max(1, (FNodes.Count + Columns - 1) div Columns);
+  var ColumnWidth := Max(1, (ClientWidth - 2) div Columns);
+  var TileHeight := MulDiv((FTileWidth * 3 div 2) + 35, CurrentPPI, 96);
+  var Rows := Max(1, (FNodes.Count + Columns - 1) div Columns);
+  if DefaultColWidth <> ColumnWidth then DefaultColWidth := ColumnWidth;
+  if DefaultRowHeight <> TileHeight then DefaultRowHeight := TileHeight;
+  if RowCount <> Rows then RowCount := Rows;
   if TopRow <> Min(RowCount - 1, PrevFirst div Columns) then
     TopRow := Min(RowCount - 1, PrevFirst div Columns);
 end;
@@ -378,7 +398,11 @@ var Started: UInt64; Index, First, Last, RevealIndex: Integer; Node: PVirtualNod
   Thumb: TBitmap;
 begin
   if not Assigned(FTree) or not Showing or not Enabled then Exit;
-  if FTree.DataVersion <> FVersion then RefreshOrder(FTree);
+  if FTree.DataVersion <> FVersion then
+  begin
+    if FPreviewing then Exit;
+    RefreshOrder(FTree);
+  end;
   if FIndexing then
   begin
     Started := GetTickCount64;
@@ -521,7 +545,10 @@ begin
   if Assigned(FTree) then Canvas.Brush.Color := FTree.Color;
   Canvas.FillRect(ARect);
   Index := ARow * ColCount + ACol;
-  if not Assigned(FTree) or (FVersion <> FTree.DataVersion) or (Index >= FNodes.Count) then Exit;
+  // Between streamed batches the tree only appends rows. Continue to
+  // paint the last published set while the next batch is being filled.
+  if not Assigned(FTree) or ((FVersion <> FTree.DataVersion) and not FPreviewing) or
+    (Index >= FNodes.Count) then Exit;
   Node := FNodes[Index];
   Book := FTree.GetNodeData(Node);
   if not Assigned(Book) then Exit;
@@ -581,7 +608,7 @@ end;
 procedure TBookCoverGrid.SelectBook(Index: Integer; Shift: TShiftState);
 var Node: PVirtualNode;
 begin
-  if not Assigned(FTree) or (FVersion <> FTree.DataVersion) or
+  if not Assigned(FTree) or ((FVersion <> FTree.DataVersion) and not FPreviewing) or
     (Index < 0) or (Index >= FNodes.Count) then Exit;
   FReveal := nil;
   FShowFirst := False;

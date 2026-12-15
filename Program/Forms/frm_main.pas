@@ -10777,10 +10777,12 @@ begin
       Iterator := TBookListLoader.Create(Factory);
       Iterator.Start;
       FillBooksTreeCore(Tree, LangSelector, Iterator, ShowAuth, ShowSer, SelectedID);
+      if Assigned(FCoverGrid) then FCoverGrid.FinishPreview(Tree);
     except
       on E: Exception do
       begin
         Tree.Clear;
+        if Assigned(FCoverGrid) then FCoverGrid.RefreshOrder(Tree);
         SetBookListTotals(Tree, 0, 0);
         Exclude(FLoadedBookViews, TView(Tree.Tag));
         if not FBookListCancelled then raise;

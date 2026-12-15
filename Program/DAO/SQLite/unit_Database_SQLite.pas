@@ -344,6 +344,7 @@ type
   protected
     procedure InsertGenreIfMissing(const GenreData: TGenreData); override;
     function ImportedSourceKeyQuery:TSQLiteQuery;
+    function ImportedSourceKeyWriter:TSQLiteQuery;
 
   private
     FMetadataRootGuard: IMetadataCollectionRootGuard;
@@ -5087,6 +5088,13 @@ begin
   Result:=nil;
   if FDatabase.QuerySingleInt('SELECT count(*) FROM sqlite_master WHERE type=''table'' AND name=''LibraryUpdateSourceKeys''')=1 then
     Result:=FDatabase.NewQuery('SELECT SourceKey FROM LibraryUpdateSourceKeys WHERE BookID=?');
+end;
+
+function TBookCollection_SQLite.ImportedSourceKeyWriter:TSQLiteQuery;
+begin
+  FDatabase.ExecSQL('CREATE TABLE IF NOT EXISTS LibraryUpdateSourceKeys('+
+    'BookID INTEGER PRIMARY KEY,SourceKey TEXT NOT NULL)');
+  Result:=FDatabase.NewQuery('INSERT INTO LibraryUpdateSourceKeys(BookID,SourceKey) VALUES(?,?)');
 end;
 
 function TBookCollection_SQLite.CheckDatabase: string;
