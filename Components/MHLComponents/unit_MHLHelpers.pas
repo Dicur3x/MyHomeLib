@@ -44,7 +44,7 @@ type
 
 function DetectStreamFormat(Stream: TStream): TStreamFormat;
 
-function GetFormattedSize(sizeInBytes: Integer; showBytes: Boolean = False): string;
+function GetFormattedSize(sizeInBytes: Int64; showBytes: Boolean = False): string;
 
 function GetFileVersion(const FilePath: string): string;
 
@@ -174,7 +174,7 @@ begin
   end;
 end;
 
-function GetFormattedSize(sizeInBytes: Integer; showBytes: Boolean = False): string;
+function GetFormattedSize(sizeInBytes: Int64; showBytes: Boolean = False): string;
 const
   KILOBYTE = 1024;
   MEGABYTE = KILOBYTE * KILOBYTE;

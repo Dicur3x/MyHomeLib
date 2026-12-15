@@ -180,7 +180,10 @@ begin
     Result.Book.CollectionRoot := Plan.CollectionRoot;
     Result.Book.LibID := S('lib'); Result.Book.Folder := S('folder');
     Result.Book.FileName := S('file'); Result.Book.FileExt := S('ext');
-    Result.Book.InsideNo := I('inside'); Result.Book.Size := I('size');
+    Result.Book.InsideNo := I('inside');
+    V := Obj.GetValue('size');
+    if not (V is TJSONNumber) or not TryStrToInt64(V.Value, Result.Book.Size) then
+      raise EReadError.Create('Некорректный размер книги в плане');
     Include(Result.Book.BookProps, bpIsLocal);
     Mask := I('fields');
     if (Mask < 0) or (Mask > 63) then raise EReadError.Create('Некорректный набор полей плана');

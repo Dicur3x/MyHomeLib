@@ -246,7 +246,7 @@ type
     Authors: TBookAuthors;
     CollectionName: string;
     Lang: string;
-    Size: Integer;
+    Size: Int64;
     Rate: Integer;
     SeqNumber: Integer;
     Progress: Integer;
@@ -307,7 +307,7 @@ type
   PFileData = ^TFileData;
   TFileData = record
     FullPath, FileName, Folder, Ext, Title: string;
-    Size: Integer;
+    Size: Int64;
     DataType: (dtFolder, dtFile);
     Date: TDateTime;
   end;
@@ -453,7 +453,7 @@ type
   function IncludeUrlSlash(const S: string): string;
 
   function PosChr(aCh: Char; const S: string): Integer;
-  function CompareInt(i1, i2: Integer): Integer; inline;
+  function CompareInt(i1, i2: Int64): Integer; inline;
   function CompareSeqNumber(i1, i2: Integer): Integer; inline;
   function BookAddedText(Value: TDateTime): string;
   function CompareDate(d1, d2: TDateTime): Integer; inline;
@@ -1680,7 +1680,7 @@ begin
     Result := 0;
 end;
 
-function CompareInt(i1, i2: Integer): Integer;
+function CompareInt(i1, i2: Int64): Integer;
 begin
   if i1 > i2 then
     Result := 1

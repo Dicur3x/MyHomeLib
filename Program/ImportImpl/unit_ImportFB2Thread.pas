@@ -59,7 +59,7 @@ type
     FCalibreRoot: string;
     FCalibreLibrary: TCalibreLibrary;
     procedure AddSelectedBook(const DisplayName, RelativeFolder, Name, Extension, LocalID: string;
-      const Size, ArchiveIndex: Integer; Input: TStream; const Metadata: TFB2CatalogMetadata;
+      const Size: Int64; const ArchiveIndex: Integer; Input: TStream; const Metadata: TFB2CatalogMetadata;
       const MetadataExtension: string = '');
   protected
     function ImportSource(const Source, OpfFile, CalibreRoot: string): Integer; overload;
@@ -377,10 +377,7 @@ begin
             function: Boolean begin Result := Canceled; end);
           Comic := Zip.IsImageOnlyComic;
           if Comic then
-          begin
             ArchiveSize := TFile.GetSize(FFiles[i]);
-            if ArchiveSize>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
-          end;
           EntryCount := Zip.FileCount;
         except
           on E: Exception do
@@ -405,7 +402,7 @@ begin
           R.FileName := ChangeFileExt(ArchiveName,'');
           R.Title := R.FileName;
           R.LibID := NewLocalBookID;
-          R.Size := Integer(ArchiveSize);
+          R.Size := ArchiveSize;
           R.Date := Now;
           Include(R.BookProps,bpIsLocal);
           Records := TBookRecordArray.Create(R);
@@ -865,7 +862,7 @@ begin
 end;
 
 procedure TImportLocalBookThread.AddSelectedBook(const DisplayName, RelativeFolder,
-  Name, Extension, LocalID: string; const Size, ArchiveIndex: Integer; Input: TStream;
+  Name, Extension, LocalID: string; const Size: Int64; const ArchiveIndex: Integer; Input: TStream;
   const Metadata: TFB2CatalogMetadata; const MetadataExtension: string);
 var
   Book: TBookRecord;
@@ -1011,8 +1008,7 @@ begin
           if not Retrying and Archive.IsImageOnlyComic then
           begin
             var ArchiveSize := TFile.GetSize(Path);
-            if ArchiveSize>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
-            AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Integer(ArchiveSize),0,nil,Metadata);
+            AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,ArchiveSize,0,nil,Metadata);
             Added := 1;
           end
           else
@@ -1101,8 +1097,7 @@ begin
         Input := TFileStream.Create(Path,fmOpenRead or fmShareDenyWrite);
         try
           if Input.Size=0 then raise EReadError.Create('Выбранный файл пуст.');
-          if Input.Size>MaxInt then raise EReadError.Create('Файл слишком велик для каталога.');
-          AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Integer(Input.Size),0,Input,
+          AddSelectedBook(Source,BookFolder,Name,StoredExtension,LocalID,Input.Size,0,Input,
             Metadata,Extension);
           Added := 1;
         finally

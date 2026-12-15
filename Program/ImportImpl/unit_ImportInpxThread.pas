@@ -343,7 +343,7 @@ begin
           end;
 
         flSize:
-          R.Size := StrToIntDef(Params[i], 0);
+          R.Size := StrToInt64Def(Params[i], 0);
 
         flLibID: R.LibID := Params[i];
 

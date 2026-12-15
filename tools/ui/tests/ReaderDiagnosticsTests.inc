@@ -120,11 +120,13 @@ begin
     (StripHotkey(Item.Parent.Caption)='Помощь'),'Reader help has no diagnostic menu entry');
   CheckDiagnosticsDialog(ParentForm,Item,CheckReadable);
   Report:=Settings.AppPath+'reader-diagnostics-'+TGUID.NewGuid.ToString+'.zip';
+  if not FileExists(DiagnosticLogFile) then
+    LogDiagnosticMessage('reader-diagnostics-test','Изолированная проверка отчёта');
   SaveDiagnosticReport(Report);
   Zip:=TZipFile.Create;
   try
     Zip.Open(Report,zmRead);
-    Require((Zip.IndexOf('HomeLibRu-info.txt')>=0) and (Zip.IndexOf('HomeLibRu-components.txt')>=0) and
+    Require((Zip.IndexOf('HomeLibre-info.txt')>=0) and (Zip.IndexOf('HomeLibre-components.txt')>=0) and
       (Zip.IndexOf(ExtractFileName(DiagnosticLogFile))>=0),'Reader report omitted versions or current log');
   finally Zip.Free; end;
   Writeln('PASS Reader help diagnostic menu current log copyable folder ZIP owner palette resize and 96/144/192 DPI'); Flush(Output);
@@ -139,7 +141,7 @@ begin
   Root:=Settings.AppPath+'diagnostic-display-temp'; ForceDirectories(Root);
   SetEnvironmentVariable('TEMP',PChar(Root)); SetEnvironmentVariable('TMP',PChar(Root));
   try
-    Require(SameFileName(DiagnosticLogDirectory,TPath.Combine(Root,'HomeLibRu-Logs')),
+    Require(SameFileName(DiagnosticLogDirectory,TPath.Combine(Root,'HomeLibre-Logs')),
       'Diagnostic viewer fixture escaped its temporary profile');
     ForceDirectories(DiagnosticLogDirectory);
     Log:=DiagnosticLogFile;

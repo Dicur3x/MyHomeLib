@@ -40,7 +40,7 @@ procedure SetTextNoChange(editControl: TCustomEdit; const newText: string);
 
 procedure LogWarning(const FormatString: string; const Args: array of const);
 
-function GetFileSize(const FileName: string): Integer;
+function GetFileSize(const FileName: string): Int64;
 
 function ExpandFileNameEx(const basePath: string; const path: string): string;
 
@@ -138,7 +138,7 @@ begin
   end;
 end;
 
-function GetFileSize(const FileName: string): Integer;
+function GetFileSize(const FileName: string): Int64;
 var
   hFile: THandle;
   FileSize: Int64;
@@ -149,9 +149,7 @@ begin
   try
     if not Windows.GetFileSizeEx(hFile, FileSize) then
       RaiseLastOSError;
-    if FileSize > MaxInt then
-      raise ERangeError.CreateFmt('File is too large: %s', [FileName]);
-    Result := Integer(FileSize);
+    Result := FileSize;
   finally
     SysUtils.FileClose(hFile);
   end;

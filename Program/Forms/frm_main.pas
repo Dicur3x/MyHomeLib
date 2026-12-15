@@ -12104,7 +12104,10 @@ begin
           DownloadData^.BookKey := BookData^.BookKey;
           DownloadData^.Author := TAuthorsHelper.GetList(BookData^.Authors);
           DownloadData^.Title := BookData^.Title;
-          DownloadData^.Size := BookData^.Size;
+          // The persisted download list still uses a 32-bit optional size.
+          if (BookData^.Size >= 0) and (BookData^.Size <= MaxInt) then
+            DownloadData^.Size := Integer(BookData^.Size)
+          else DownloadData^.Size := 0;
           DownloadData^.FileName := BookData^.GetBookFileName;
           DownloadData^.URL := Format(Settings.InpxURL + 'b/%s/get', [BookData^.LibID]);
           DownloadData^.State := dsWait;
@@ -16888,9 +16891,8 @@ begin
     procedure(NewSize: Int64)
     var Updated: TBookRecord;
     begin
-      if NewSize>MaxInt then raise ERangeError.Create('Размер книги превышает предел каталога.');
       Updated:=Edited;
-      Updated.Size:=Integer(NewSize);
+      Updated.Size:=NewSize;
       BookCollection.SaveCatalogMetadata(Original,Updated,Cycles,CyclesChanged);
     end;
   if SupportsArchivedBookMetadataEdit(Original) then

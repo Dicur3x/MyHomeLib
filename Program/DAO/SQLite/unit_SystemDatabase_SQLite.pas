@@ -1114,8 +1114,6 @@ begin
   Rows:=nil;
   try
     if Source.Size<=0 then raise EReadError.Create('Выбранный файл пуст.');
-    if not IsMember and (Source.Size>MaxInt) then
-      raise EReadError.Create('Выбранный файл слишком велик для каталога.');
     if IsMember then
     begin
       if not SameText(DetectReaderExtension(NewAccessPath),ExtractFileExt(NewPath)) then

@@ -694,6 +694,121 @@ begin
   Writeln('PASS import preview isolates a locked unknown input, lists causes and retries after release');
 end;
 
+procedure CheckLargeLinkedComics(const Catalog: IBookCollection; const Root: string);
+var
+  Image: Vcl.Graphics.TBitmap;
+  JPEG: TJPEGImage;
+  Page, ZipBytes: TMemoryStream;
+  Zip: TZipFile;
+  OriginalOffset, LargeDirectoryOffset: UInt32;
+  Files: TArray<string>;
+  Options: TBookImportOptions;
+  Scan: TBookImportScan;
+  Worker: TImportLocalBookThread;
+  Book: TBookRecord;
+  Count: Integer;
+  Session: TReaderSessionRequest;
+  Raster: TReaderRaster;
+begin
+  Page := TMemoryStream.Create;
+  ZipBytes := TMemoryStream.Create;
+  Image := Vcl.Graphics.TBitmap.Create;
+  JPEG := TJPEGImage.Create;
+  Zip := TZipFile.Create;
+  try
+    Image.SetSize(24,32);
+    Image.Canvas.Brush.Color := clBlue;
+    Image.Canvas.FillRect(Rect(0,0,24,32));
+    JPEG.Assign(Image);
+    JPEG.SaveToStream(Page);
+    Zip.Open(ZipBytes,zmWrite);
+    Page.Position := 0;
+    Zip.Add(Page,'01.jpg');
+    Page.Position := 0;
+    Zip.Add(Page,'02.jpg');
+    Zip.Close;
+
+    // Leave the image data in place and move the central directory beyond
+    // 2 GiB. The hole uses no disk space and the image entries stay small.
+    ZipBytes.Position := ZipBytes.Size-6;
+    ZipBytes.ReadBuffer(OriginalOffset,SizeOf(OriginalOffset));
+    ZipBytes.Position := ZipBytes.Size-6;
+    LargeDirectoryOffset := $80010000;
+    ZipBytes.WriteBuffer(LargeDirectoryOffset,SizeOf(LargeDirectoryOffset));
+    Files := [TPath.Combine(Root,'large comic.cbz'), TPath.Combine(Root,'large comic archive.zip')];
+    for var Path in Files do
+    begin
+      var FileStream := TFileStream.Create(Path,fmCreate);
+      try
+        var BytesReturned: DWORD;
+        Require(DeviceIoControl(FileStream.Handle,FSCTL_SET_SPARSE,nil,0,nil,0,BytesReturned,nil),
+          'The native test volume must support sparse files');
+        ZipBytes.Position := 0;
+        FileStream.CopyFrom(ZipBytes,OriginalOffset);
+        FileStream.Position := LargeDirectoryOffset;
+        FileStream.CopyFrom(ZipBytes,ZipBytes.Size-OriginalOffset);
+      finally FileStream.Free; end;
+    end;
+  finally
+    Zip.Free; JPEG.Free; Image.Free; ZipBytes.Free; Page.Free;
+  end;
+
+  Options := Default(TBookImportOptions);
+  Options.Sources := Files;
+  Options.DuplicateMode := idmPathOnly;
+  Scan := TBookImportScan.Create(SystemDB.GetCollectionInfo(Catalog.CollectionID),Options);
+  try
+    Scan.Start;
+    Scan.WaitFor;
+    Require((Scan.ErrorMessage='') and (Scan.Found=2), 'Large linked comics were omitted from the preview');
+  finally Scan.Free; end;
+
+  Worker := TImportLocalBookThread.Create(Catalog.CollectionID,Files,True);
+  try
+    TOORun(Worker);
+    Require(Worker.Success and Worker.CommittedChanges, 'Large linked comics were rejected during import');
+  finally Worker.Free; end;
+
+  Count := 0;
+  for var Entry in Catalog.CaptureLocalBooks do
+  begin
+    Book := Entry.Book;
+    for var Path in Files do
+      if SameFileName(Book.GetBookFileName,Path) then
+      begin
+        Inc(Count);
+        Require(Book.IsLinkedSource and (Book.GetBookFormat=bfRaw) and
+          (Book.Size=TFile.GetSize(Path)) and (Book.Size>MaxInt),
+          'A large comic lost its original link or exact 64-bit size');
+        if SameText(Book.FileExt,'.cbz') then
+        begin
+          Session := CreateReaderSession(TPath.Combine(Root,'large-comic-sessions'),Book,
+            'large-linked-comic',TPath.Combine(Root,'large-comic-reader.ini'));
+          try
+            Require((Session.Book.Size=Book.Size) and SameFileName(Session.SourceFile,Path),
+              'The reader session rejected or truncated the catalogue size');
+            var RequestJSON := TJSONObject.ParseJSONValue(TFile.ReadAllText(Session.RequestFile,TEncoding.UTF8));
+            try
+              var Locator := TJSONObject(RequestJSON).GetValue<TJSONObject>('book');
+              Require((Locator.GetValue<Integer>('size')=0) and (Locator.GetValue<Int64>('size64')=Book.Size),
+                'The reader request is incompatible with clients that require a 32-bit size');
+            finally RequestJSON.Free; end;
+            Require(SameFileName(PrepareReaderFile(Session.Book,True),Path),
+              'Opening the linked CBZ should use the original file');
+            Raster := TReaderRaster.Create(Path,200);
+            try
+              Require(Raster.PageCount=2, 'The large linked CBZ lost its pages');
+              Raster.PreparePage(1,False,200);
+              Require(Raster.PageSize(1).Y>0, 'The last page of the linked CBZ did not open');
+            finally Raster.Free; end;
+          finally RemoveReaderSessionFiles(Session); end;
+        end;
+      end;
+  end;
+  Require(Count=Length(Files), 'A large comic was omitted or imported more than once');
+  Writeln('PASS linked comics above 2 GiB retain their original paths and 64-bit sizes, and the CBZ opens in the reader');
+end;
+
 procedure TestUnifiedBookImport(const Catalog: IBookCollection);
 var
   Root, Nested, Other, First, Alias, Edition, PackedFile, Copied: string;
@@ -947,6 +1062,8 @@ begin
       'Partial 7z import changed the archive or retained an unreadable member');
     Writeln('PASS 7z import keeps the readable member and reopens its exact bytes');
   end;
+
+  CheckLargeLinkedComics(Catalog,Root);
 
   var RecoveryFixtures := GetEnvironmentVariable('HOMELIB_FB2_ZERO_FIXTURES');
   if RecoveryFixtures<>'' then

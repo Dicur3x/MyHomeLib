@@ -160,7 +160,8 @@ const requiredViews = {
     "PASS unified import handles overlapping folders, filter masks, copies, distinct content and calibre trash",
     "PASS locked and absent books have distinct diagnostics and a released book reopens",
     "PASS manual and live scans respect Calibre boundaries above, inside and below a library",
-    "PASS import preview isolates a locked unknown input, lists causes and retries after release"
+    "PASS import preview isolates a locked unknown input, lists causes and retries after release",
+    "PASS linked comics above 2 GiB retain their original paths and 64-bit sizes, and the CBZ opens in the reader"
   ],
   "cover-grid": [
     "PASS extra large cover setting, PNG reduction and wide grid retention",

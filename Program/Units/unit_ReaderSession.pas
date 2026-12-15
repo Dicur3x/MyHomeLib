@@ -157,7 +157,13 @@ begin
   Locator.AddPair('root',Request.Book.CollectionRoot); Locator.AddPair('folder',Request.Book.Folder);
   Locator.AddPair('file',Request.Book.FileName); Locator.AddPair('extension',Request.Book.FileExt);
   Locator.AddPair('inside',TJSONNumber.Create(Request.Book.InsideNo));
-  Locator.AddPair('size',TJSONNumber.Create(Request.Book.Size));
+  // Older stand-alone readers accept a 32-bit optional size.
+  if Request.Book.Size>MaxInt then
+  begin
+    Locator.AddPair('size',TJSONNumber.Create(0));
+    Locator.AddPair('size64',TJSONNumber.Create(Request.Book.Size));
+  end
+  else Locator.AddPair('size',TJSONNumber.Create(Request.Book.Size));
   Locator.AddPair('lib_id',Request.Book.LibID); Locator.AddPair('title',Request.Book.Title);
   Locator.AddPair('language',Request.Book.Lang);
   if Request.Book.ExportCatalogueMetadata<>'' then
@@ -229,6 +235,8 @@ begin
     Result.Book.FileExt:=Text(Locator,'extension',128,False);
     Result.Book.InsideNo:=Number(Locator,'inside',-1,MaxInt);
     Result.Book.Size:=Number(Locator,'size',0,MaxInt);
+    if Assigned(Locator.GetValue('size64')) then
+      Result.Book.Size:=Number(Locator,'size64',Int64(MaxInt)+1,High(Int64));
     Result.Book.LibID:=Text(Locator,'lib_id',8192,False);
     Result.Book.Title:=Text(Locator,'title',16384,False);
     Result.Book.Lang:=Text(Locator,'language',128,False);
