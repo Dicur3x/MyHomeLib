@@ -35,6 +35,7 @@ type
     procedure WMMouseWheel(var Message: TWMMouseWheel); message WM_MOUSEWHEEL;
   protected
     procedure Resize; override;
+    procedure Paint; override;
     procedure DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState); override;
     procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
     procedure DblClick; override;
@@ -70,6 +71,8 @@ begin
   Visible := False;
   Align := alClient;
   DefaultDrawing := False;
+  // Match the unused space beyond the last row and column to the cells.
+  StyleElements := StyleElements - [seClient];
   Options := [];
   ScrollBars := TScrollStyle.ssVertical;
   FixedCols := 0;
@@ -537,12 +540,17 @@ begin
     DT_CENTER or DT_VCENTER or DT_SINGLELINE or DT_NOPREFIX);
 end;
 
+procedure TBookCoverGrid.Paint;
+begin
+  if Assigned(FTree) then Color := FTree.Color;
+  inherited;
+end;
+
 procedure TBookCoverGrid.DrawCell(ACol, ARow: Longint; ARect: TRect; AState: TGridDrawState);
 var Index, Gap, TextHeight, W, H: Integer; Node: PVirtualNode; Book: PBookRecord;
   Thumb: TBitmap; Cover, Picture, Line: TRect; Selected: Boolean; Title, Subtitle, Extension: string;
 begin
   Canvas.Brush.Color := Color;
-  if Assigned(FTree) then Canvas.Brush.Color := FTree.Color;
   Canvas.FillRect(ARect);
   Index := ARow * ColCount + ACol;
   // Between streamed batches the tree only appends rows. Continue to

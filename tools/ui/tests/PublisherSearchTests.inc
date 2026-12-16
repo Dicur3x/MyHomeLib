@@ -79,6 +79,7 @@ var
 
   procedure CheckPublishersTab;
   var View: TPublisherSeriesView; List: TVirtualStringTree;
+    Status: TLabel;
     Deadline: UInt64;
   begin
     View := nil;
@@ -104,6 +105,8 @@ var
     Require(View.Search.HandleAllocated, 'Publisher search edit was not created');
     Require(Assigned(View.Search.OnChange), 'Publisher filter has no change handler');
     Require(View.PublisherList.Ready, 'Publisher filter suspended during tab activation');
+    Status := View.PublisherList.FindComponent('PublisherListStatus') as TLabel;
+    Require(not Status.Visible, 'Loaded publishers leave an empty status strip');
     View.Search.SetFocus;
     View.Search.SelectAll;
     for var C in string('еЖиК') do View.Search.Perform(WM_CHAR, Ord(C), 1);
@@ -134,6 +137,10 @@ var
     frmMain.pgControl.ActivePage := View.Tab;
     frmMain.pgControlChange(nil);
     ExpectTitles(View.Books, ['Publisher prefix TXT']);
+    View.Search.Text := 'no publisher with this name';
+    Require(Status.Visible and (Status.Caption <> ''), 'No-results status is hidden');
+    View.Search.Clear;
+    Require(not Status.Visible, 'Clearing the filter leaves an empty status strip');
     ShowPage(PAGE_SEARCH);
   end;
 

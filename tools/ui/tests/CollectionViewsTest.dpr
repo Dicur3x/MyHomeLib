@@ -7030,6 +7030,7 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
   var Host: TForm; TestTree: TBookTree; TestGrid: TBookCoverGrid;
     Node: PVirtualNode; Data: PBookRecord; Preview: Vcl.Graphics.TBitmap;
     Before, During: TColor;
+    SavedDark: Boolean;
   begin
     Host := TForm.Create(nil);
     try
@@ -7067,6 +7068,18 @@ var Grid: TBookCoverGrid; Tree: TBookTree; B: TRect; Node: PVirtualNode; Cell: I
         TestGrid.FinishPreview(TestTree);
         TestGrid.Perform(WM_KEYDOWN,VK_RIGHT,0);
         Require(TestTree.FocusedNode=TestTree.GetLast,'Newly published book was not selectable');
+        SavedDark := MHLThemeDark;
+        try
+          for var Dark in [True, False] do
+          begin
+            SetMHLTheme(Dark);
+            TestGrid.SetCoverSize(100);
+            Preview.SetSize(TestGrid.Width,TestGrid.Height);
+            TestGrid.PaintTo(Preview.Canvas.Handle,0,0);
+            Require(ColorToRGB(Preview.Canvas.Pixels[20,TestGrid.ClientHeight-9]) =
+              ColorToRGB(TestTree.Color),'Empty area below the covers uses a different background');
+          end;
+        finally SetMHLTheme(SavedDark); end;
       finally Preview.Free; end;
       TestGrid.Attach(nil);
     finally Host.Free; end;

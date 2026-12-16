@@ -52,6 +52,7 @@ type
     procedure FitColumns(Sender: TObject);
     procedure SortColumn(Sender: TVTHeader; HitInfo: TVTHeaderHitInfo);
     procedure FilterKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure SetStatus(const Text: string);
     function GetSelectedName: string;
   public
     constructor CreateIn(Owner: TComponent; Sidebar: TWinControl; Search: TEdit);
@@ -171,6 +172,7 @@ begin
   FStatus.Margins.SetBounds(6,5,6,5);
   FStatus.Align := alBottom;
   FStatus.WordWrap := True;
+  FStatus.Visible := False;
 
   // The native owner-data list exposes every offscreen row to UI Automation.
   // Use the same accessible virtual tree as the other catalogue selectors.
@@ -211,7 +213,7 @@ end;
 procedure TPublisherList.Load(const FileName: string; HideDeleted, LocalOnly: Boolean);
 begin
   if FReady or Assigned(FWorker) then Exit;
-  FStatus.Caption := 'Загрузка издательств…';
+  SetStatus('Загрузка издательств…');
   FWorker := TPublisherListWorker.Create(FileName, HideDeleted, LocalOnly);
   FWorker.Start;
   FTimer.Enabled := True;
@@ -227,7 +229,7 @@ begin
   FMatches := nil;
   FRows := nil;
   FByCount := nil;
-  FStatus.Caption := '';
+  SetStatus('');
 end;
 
 procedure TPublisherList.Reset;
@@ -257,7 +259,7 @@ begin
   FRows := FWorker.FRows;
   FByCount := FWorker.FByCount;
   FReady := FWorker.FError = '';
-  FStatus.Caption := FWorker.FError;
+  SetStatus(FWorker.FError);
   FreeAndNil(FWorker);
   FilterRows(FQuery);
 end;
@@ -311,11 +313,11 @@ begin
   else FList.Header.SortDirection := sdAscending;
   FList.Invalidate;
   if Length(FRows) = 0 then
-    FStatus.Caption := 'В коллекции нет издательств.'
+    SetStatus('В коллекции нет издательств.')
   else if Count = 0 then
-    FStatus.Caption := 'Издательства не найдены.'
+    SetStatus('Издательства не найдены.')
   else
-    FStatus.Caption := '';
+    SetStatus('');
   if Assigned(FOnSelectionChanged) then FOnSelectionChanged(Self);
 end;
 
@@ -391,6 +393,12 @@ begin
     FList.SetFocus;
     Key := 0;
   end;
+end;
+
+procedure TPublisherList.SetStatus(const Text: string);
+begin
+  FStatus.Caption := Text;
+  FStatus.Visible := Text <> '';
 end;
 
 end.

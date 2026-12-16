@@ -4,6 +4,14 @@
 
 [О программе](../../README.md) · [Сборка и проверки](../../BUILDING.md)
 
+- [HomeLibre 3.0 beta 29](RELEASE_NOTES_3.0.0_pre1.29.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.29)
+- [HomeLibre 3.0 beta 28](RELEASE_NOTES_3.0.0_pre1.28.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.28)
+- [HomeLibre 3.0 beta 27](RELEASE_NOTES_3.0.0_pre1.27.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.27)
+- [HomeLibre 3.0 beta 26](RELEASE_NOTES_3.0.0_pre1.26.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.26)
+- [HomeLibre 3.0 beta 25](RELEASE_NOTES_3.0.0_pre1.25.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.25)
+- [HomeLibre 3.0 beta 24](RELEASE_NOTES_3.0.0_pre1.24.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.24)
+- [HomeLibre 3.0 beta 23](RELEASE_NOTES_3.0.0_pre1.23.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.23)
+- [HomeLibre 3.0 beta 22](RELEASE_NOTES_3.0.0_pre1.22.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.22)
 - [HomeLibre 3.0 beta 21](RELEASE_NOTES_3.0.0_pre1.21.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.21)
 - [HomeLibre 3.0 beta 20](RELEASE_NOTES_3.0.0_pre1.20.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.20)
 - [HomeLibre 3.0 beta 19](RELEASE_NOTES_3.0.0_pre1.19.md) · [Скачать](https://github.com/Dicur3x/MyHomeLib/releases/tag/3.0.0_pre1.19)
