@@ -44,6 +44,7 @@ uses
   unit_BookEstimateReport in '..\..\..\Program\Units\unit_BookEstimateReport.pas',
   unit_BookSavePolicy in '..\..\..\Program\Units\unit_BookSavePolicy.pas',
   unit_BookSaveContinuation, unit_BookSendEstimates, unit_ReaderStartup, unit_BookOutput, unit_BookCollisionDialog,
+  unit_CollectionTextIndex,
   unit_EpubPdfRuntime,
   unit_FileBooks in '..\..\..\Program\Units\unit_FileBooks.pas',
   unit_AtomicIniFile in '..\..\..\Program\Units\unit_AtomicIniFile.pas',
@@ -8116,6 +8117,79 @@ end;
 {$I PackedSourceReviewTests.inc}
 {$I PackedPlaceholderIdsTests.inc}
 {$I FB2EncodingTests.inc}
+
+procedure TestCollectionTextMasks;
+var FileName, Revision: string; Index: TCollectionTextIndex; Hit: TCollectionTextHit;
+    Hits: TArray<TCollectionTextHit>;
+begin
+  FileName := TPath.Combine(Settings.TempDir,'fts-mask-'+TGUID.NewGuid.ToString+'.sqlite');
+  try
+    for var Layout in [ctlTerms,ctlPositions] do
+    begin
+      Revision := 'revision';
+      Index := TCollectionTextIndex.Create(FileName,False,Layout);
+      try
+        Index.ReplaceBook(1,Revision,'Быстрый переход, а дальше диалог.');
+        Index.ReplaceBook(2,Revision,'Переулок в конце. Здесь блог.');
+        Index.ReplaceBook(3,Revision,'Пере. Каталог открывает быстрый редактор.');
+      finally Index.Free; end;
+      Index := TCollectionTextIndex.Create(FileName,True);
+      try
+        Require(Length(Index.FindTermCandidates('ПЕРЕ*',10,0))=3,'Prefix, case or empty star failed');
+        Hits := Index.FindTermCandidates('*ЛОГ',2,1);
+        Require((Length(Hits)=2) and (Hits[0].BookID=2) and (Hits[1].BookID=3),'Suffix or page cursor failed');
+        Hits := Index.FindTermCandidates('П*ход быстрый',10,0);
+        Require((Length(Hits)=1) and (Hits[0].BookID=1),'Mixed exact word and infix mask failed');
+        Require(Length(Index.FindTermCandidates('*зззз',10,0))=0,'Missing suffix returned a book');
+        Hit := Default(TCollectionTextHit);
+        FillCollectionTextHit('Поход был хороший. Быстрый переход, а дальше диалог.','быстрый пере*',Hit);
+        Require(Hit.MatchText='Быстрый переход','Masked phrase excerpt lost the exact source text');
+        Hit := Default(TCollectionTextHit);
+        FillCollectionTextHit('Быстрый пере улок.','быстрый пере*лок',Hit);
+        Require(Hit.MatchText='','Asterisk matched across word boundaries');
+      finally Index.Free; end;
+      TFile.Delete(FileName);
+    end;
+  finally if TFile.Exists(FileName) then TFile.Delete(FileName); end;
+  Writeln('PASS prefix, suffix, infix, phrase and page cursor in both FTS layouts');
+end;
+
+procedure TestExportFB2MetadataEncoding(const FileName: string);
+const TestFB2 = '<?xml version="1.0" encoding="windows-1251"?>'+
+  '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info>'+
+  '<author><first-name>Автор</first-name></author><book-title>Проверяем кодировку книги</book-title>'+
+  '<lang>ru</lang></title-info></description><body><section><p id="p1">Дыхание Зоны.</p>'+
+  '<p><strong>Последний русский абзац</strong></p></section></body></FictionBook>';
+var Book: TBookRecord; Source: TMemoryStream; Bytes: TBytes; Xml: IXMLDocument;
+    FileBody, Rewritten, Title, Body: string;
+begin
+  Book.Clear;
+  Book.Title := 'Название из каталога';
+  Book.Series := NO_SERIES_TITLE;
+  Source := TMemoryStream.Create;
+  try
+    if FileName<>'' then Source.LoadFromFile(FileName)
+    else
+    begin
+      Bytes := TEncoding.UTF8.GetBytes(TestFB2);
+      Source.WriteBuffer(Bytes[0],Length(Bytes));
+    end;
+    Xml := LoadFictionBook(Source).OwnerDocument;
+    FileBody := Xml.DocumentElement.ChildNodes['body'].XML;
+    Source.Position := 0;
+    Require(WriteFb2InfoToStream(Book,Source),'FB2 export metadata stage failed');
+    SetLength(Bytes,Source.Size);
+    Source.ReadBuffer(Bytes[0],Length(Bytes));
+    Rewritten := TEncoding.UTF8.GetString(Bytes);
+    Require(Rewritten.Contains('Дыхание Зоны.'),'FB2 export metadata stage corrupted Cyrillic');
+    Source.Position := 0;
+    Xml := LoadFictionBook(Source).OwnerDocument;
+    Body := Xml.DocumentElement.ChildNodes['body'].XML;
+    Title := GetFictionBook(Xml).Description.Titleinfo.Booktitle.Text;
+    Require((FileBody=Body) and (Book.Title=Title),'FB2 metadata changed the original body or lost the catalogue title');
+  finally Source.Free; end;
+  Writeln('PASS FB2 export metadata keeps the exact Cyrillic body and markup');
+end;
 {$I LocalBookImportTests.inc}
 
 procedure CheckNewMixedCollection(CollectionID: Integer);
@@ -8729,6 +8803,8 @@ begin
       else if ParamStr(1) = 'flibrary-deletion' then TestBookDeletionSafety(bdsFLibrary)
       else if ParamStr(1) = 'flibrary-real-deletion' then TestBookDeletionSafety(bdsFLibraryReal)
       else if ParamStr(1) = 'fb2-encoding' then TestFB2Encoding
+      else if ParamStr(1) = 'fb2-export-metadata-encoding' then TestExportFB2MetadataEncoding(ParamStr(2))
+      else if ParamStr(1) = 'collection-text-masks' then TestCollectionTextMasks
       else if ParamStr(1) = 'local-book-import' then TestLocalBookImport
       else if ParamStr(1) = 'unified-book-import' then TestUnifiedBookImport(One)
       else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks(One)

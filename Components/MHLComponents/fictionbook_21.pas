@@ -1656,7 +1656,8 @@ function GetFictionBook(Doc: IXMLDocument): IXMLFictionBook;
 function NewFictionBook: IXMLFictionBook;
 function LoadFictionBook(const FileName: WideString): IXMLFictionBook; overload;
 function LoadFictionBook(const Stream: TStream): IXMLFictionBook; overload;
-function LoadFictionBook(const Stream: TStream; out DamagedBinaries: Integer): IXMLFictionBook; overload;
+function LoadFictionBook(const Stream: TStream; out DamagedBinaries: Integer;
+  RecoverMarkup: Boolean = True): IXMLFictionBook; overload;
 
 const
   TargetNamespace = 'http://www.gribuser.ru/xml/fictionbook/2.0';
@@ -1703,7 +1704,8 @@ begin
   Result := LoadFictionBook(Stream,DamagedBinaries);
 end;
 
-function LoadFictionBook(const Stream: TStream; out DamagedBinaries: Integer): IXMLFictionBook; overload;
+function LoadFictionBook(const Stream: TStream; out DamagedBinaries: Integer;
+  RecoverMarkup: Boolean): IXMLFictionBook; overload;
 var
   Doc: IXMLDocument;
   Probe, Bytes: TBytes;
@@ -1739,6 +1741,7 @@ begin
     except
       on E: EDOMParseError do
       begin
+        if not RecoverMarkup then raise;
         Repaired := RepairedFB2Stream(Input,Failure,DamagedBinaries);
         if not Assigned(Repaired) then
         begin

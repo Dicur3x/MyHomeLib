@@ -366,10 +366,12 @@ var
   Index: TCollectionTextIndex;
   Hits: TArray<TCollectionTextHit>;
   Book: TBookRecord; Hit: TCollectionTextHit;
-  Revision, Words: string;
+  Revision: string;
+  Terms: TArray<string>;
   Expression: TRegEx;
   Count, Consumed, Limit: Integer;
-  TermsOnly: Boolean;
+  CandidatesOnly, HasMask: Boolean;
+  Deadline: UInt64;
   SavedCancel: TSQLiteCancelCallback;
   CancelCheck: TFunc<Boolean>;
 
@@ -393,47 +395,50 @@ var
   end;
 
 begin
-  if not BuildReaderTextPhrase(QueryText,Words,Expression) then Exit;
   CancelCheck := function: Boolean begin Result := Terminated; end;
   SavedCancel := SQLiteCancelCallback;
   SQLiteCancelCallback := Canceled;
   try
     try
+      if not BuildCollectionTextPhrase(QueryText,Terms,Expression,HasMask) then Exit;
       Index := TCollectionTextIndex.Create(IndexPath, True);
       try
-        TermsOnly := Index.Layout=ctlTerms;
-        VerifyingPhrases := TermsOnly and Words.Contains(' ');
+        CandidatesOnly := (Index.Layout=ctlTerms) or HasMask;
+        VerifyingPhrases := HasMask or (CandidatesOnly and (Length(Terms)>1));
         Limit := PageSize;
         if VerifyingPhrases then Limit := CandidateLimit;
-        if TermsOnly then Hits := Index.FindTermCandidates(QueryText,Limit+1,Offset)
-        else Hits := Index.FindPhrase(QueryText,Limit+1,Offset);
+        SetLength(Rows, PageSize);
+        Count := 0;
+        NextCursor := Offset;
+        Deadline := GetTickCount64 + 1500;
+        repeat
+          if CandidatesOnly then Hits := Index.FindTermCandidates(QueryText,Limit+1,NextCursor)
+          else Hits := Index.FindPhrase(QueryText,Limit+1,NextCursor);
+          Consumed := 0;
+          for var I := 0 to Min(High(Hits),Limit-1) do
+          begin
+            if Terminated then Exit;
+            Hit := Hits[I];
+            Inc(Consumed);
+            if CandidatesOnly then NextCursor := Hit.BookID else Inc(NextCursor);
+            if not TryReadCollectionTextBook(Collection,Hit.BookID,Book) or
+              not TryCollectionTextRevision(Book,Revision) or (Revision<>Hit.SourceRevision) then Continue;
+            if VerifyingPhrases then
+            begin
+              Inc(Checked);
+              if not ConfirmPhrase(Book,Hit) then Continue;
+            end;
+            Rows[Count].Title := Book.Title;
+            Rows[Count].Hit := Hit;
+            Inc(Count);
+            if Count=PageSize then Break;
+          end;
+          HasMore := Consumed<Length(Hits);
+        until (Count>0) or not HasMore or (GetTickCount64>=Deadline) or Terminated;
+        SetLength(Rows,Count);
       finally
         Index.Free;
       end;
-      SetLength(Rows, Min(Length(Hits),PageSize));
-      Count := 0;
-      Consumed := 0;
-      NextCursor := Offset;
-      for var I := 0 to Min(High(Hits),Limit-1) do
-      begin
-        if Terminated then Exit;
-        Hit := Hits[I];
-        Inc(Consumed);
-        if TermsOnly then NextCursor := Hit.BookID else Inc(NextCursor);
-        if not TryReadCollectionTextBook(Collection,Hit.BookID,Book) or
-          not TryCollectionTextRevision(Book,Revision) or (Revision<>Hit.SourceRevision) then Continue;
-        if VerifyingPhrases then
-        begin
-          Inc(Checked);
-          if not ConfirmPhrase(Book,Hit) then Continue;
-        end;
-        Rows[Count].Title := Book.Title;
-        Rows[Count].Hit := Hit;
-        Inc(Count);
-        if Count=PageSize then Break;
-      end;
-      SetLength(Rows,Count);
-      HasMore := Consumed<Length(Hits);
     except
       on E: Exception do
         if not Terminated then ErrorMessage := E.Message;
@@ -486,7 +491,8 @@ begin
   FPhrase.Parent := TopPanel;
   FPhrase.Name := 'CollectionTextPhrase';
   FPhrase.Text := '';
-  FPhrase.TextHint := 'Введите слово или фразу';
+  FPhrase.TextHint := 'Слово, фраза или маска, например пере*';
+  FPhrase.MaxLength := 512;
   FPhrase.MaxLength := 256;
   FPhrase.SetBounds(12,12,620,27);
   FPhrase.Anchors := [akLeft,akTop,akRight];
@@ -1113,7 +1119,7 @@ begin
   if not FQueryWorker.Finished then
   begin
     if FQueryWorker.VerifyingPhrases and not FCancellingSearch then
-      FResultStatus.Caption := Format('Проверяем фразу в книгах · проверено %d',[FQueryWorker.Checked]);
+      FResultStatus.Caption := Format('Проверяем совпадения в книгах · проверено %d',[FQueryWorker.Checked]);
     Exit;
   end;
   Worker := FQueryWorker;

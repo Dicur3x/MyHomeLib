@@ -106,9 +106,11 @@ Beta 17 посвящена надёжности чтения и конверта
 
 ## HomeLibre Reader
 
-[Скачать HomeLibre Reader и компоненты](https://github.com/Dicur3x/MyHomeLib/releases/tag/optional-alreader-2.5.1009.25)
-Для отдельного запуска выберите `HomeLibreReader-…-Win64.zip`
-или `HomeLibreReader-…-Win32.zip`.
+Скачать HomeLibre Reader 3.0 beta 26 для отдельного запуска
+[Windows 64 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.26-Win64.zip) ·
+[Windows 32 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.26-Win32.zip)
+
+Распакуйте ZIP целиком в отдельную папку, затем запустите `HomeLibreReader.exe`.
 
 HomeLibre Reader можно запустить отдельно, чтобы читать свои файлы без
 каталогизатора и коллекции. Распакуйте архив, запустите **HomeLibreReader.exe**

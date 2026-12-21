@@ -35,6 +35,7 @@ uses
   unit_Consts,
   dm_user,
   XMLDoc,
+  Xml.XMLIntf,
   SysUtils,
   unit_Templater,
   Dialogs;
@@ -46,12 +47,12 @@ function WriteFb2InfoToStream(const BookRecord: TBookRecord; Stream: TStream;
   TemplateContext: PBookTemplateContext): Boolean;
 var
   book: IXMLFictionBook;
-  i: Integer;
+  i, DamagedBinaries: Integer;
 
   A: IXMLAuthorType;
   S: IXMLSequenceType;
 
-  XML: TXmlDocument;
+  XML: IXMLDocument;
 
   TitleBook: string;
 
@@ -59,13 +60,11 @@ var
 begin
   Result := False;
   try
-    XML := TXmlDocument.Create(Nil);
     Stream.Seek(0, soFromBeginning);
-    XML.LoadFromStream(Stream);
-
-
-    XML.Active := True;
-    book := GetFictionBook(XML);
+    // Use the reader's encoding detection before serializing new metadata.
+    // A wrong legacy declaration may produce valid XML with corrupted text.
+    book := LoadFictionBook(Stream,DamagedBinaries,False);
+    XML := book.OwnerDocument;
 
     Templater := TTemplater.Create;
     try
@@ -119,6 +118,7 @@ begin
     // old longer document tail survives a shorter metadata update.
     var Updated:=TMemoryStream.Create;
     try
+      XML.Encoding := 'UTF-8';
       XML.SaveToStream(Updated);
       Updated.Position:=0;
       Stream.Position:=0;
@@ -128,7 +128,7 @@ begin
     finally Updated.Free; end;
     Result := True;
   except
-
+    Stream.Position := 0;
   end;
 end;
 

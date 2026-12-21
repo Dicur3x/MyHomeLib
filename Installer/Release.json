@@ -1,9 +1,9 @@
 {
   "format": 1,
-  "release": "3.0.0_pre1.30",
-  "version": "3.0.0.30",
+  "release": "3.0.0_pre1.31",
+  "version": "3.0.0.31",
   "components_version": "3.0.0.5",
-  "display_version": "3.0 beta 30",
+  "display_version": "3.0 beta 31",
   "component_versions": {
     "HomeLibReader": "3.0.0.26",
     "BookProcessing": "3.0.0.26",

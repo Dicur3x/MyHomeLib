@@ -23,7 +23,9 @@ type
     FDatabase: TSQLiteDatabase;
     FStoresText: Boolean;
     FLayout: TCollectionTextLayout;
+    FSearchVocabulary: Boolean;
     procedure Initialize(Layout: TCollectionTextLayout);
+    function SearchTerm(const Term: string): string;
   public
     constructor Create(const FileName: string; ReadOnly: Boolean = False;
       Layout: TCollectionTextLayout = ctlTerms);
@@ -59,6 +61,7 @@ const
   PositionalSchemaVersion = 2;
   TermSchemaVersion = 3;
   SnippetContext = 85;
+  MaximumMaskWords = 256;
 
 constructor TCollectionTextIndex.Create(const FileName: string; ReadOnly: Boolean;
   Layout: TCollectionTextLayout);
@@ -301,18 +304,61 @@ begin
 end;
 
 procedure FillCollectionTextHit(const Text, Phrase: string; var Hit: TCollectionTextHit);
-var Words: string; Expression: TRegEx;
+var Terms: TArray<string>; Expression: TRegEx; HasMask: Boolean;
 begin
-  if BuildReaderTextPhrase(Phrase,Words,Expression) then TryFillCollectionTextHit(Text,Expression,Hit);
+  if BuildCollectionTextPhrase(Phrase,Terms,Expression,HasMask) then
+    TryFillCollectionTextHit(Text,Expression,Hit);
+end;
+
+function TCollectionTextIndex.SearchTerm(const Term: string): string;
+var Star, Count: Integer; Query: TSQLiteQuery;
+begin
+  Star := Term.IndexOf('*');
+  if Star<0 then Exit('"'+Term+'"');
+  if Star=Term.Length-1 then Exit('"'+Term.Substring(0,Star)+'"*');
+  if not FSearchVocabulary then
+  begin
+    // The main database is open read-only. Only the temporary FTS view needs DDL.
+    FDatabase.ExecSQL('PRAGMA query_only=OFF');
+    try
+      FDatabase.ExecSQL('CREATE VIRTUAL TABLE temp.SearchVocabulary USING fts5vocab(main,IndexedText,row)');
+      FSearchVocabulary := True;
+    finally FDatabase.ExecSQL('PRAGMA query_only=ON'); end;
+  end;
+  Result := '';
+  Count := 0;
+  Query := FDatabase.NewQuery('SELECT term FROM temp.SearchVocabulary WHERE term GLOB ? LIMIT ?',
+    [Term.ToLowerInvariant,MaximumMaskWords+1]);
+  try
+    Query.Open;
+    while not Query.Eof do
+    begin
+      if Count=MaximumMaskWords then
+        raise EArgumentException.Create('По маске найдено слишком много разных слов. Уточните запрос.');
+      if Count>0 then Result := Result + ' OR ';
+      Result := Result + '"'+Query.FieldAsString(0).Replace('"','""')+'"';
+      Inc(Count);
+      Query.Next;
+    end;
+  finally Query.Free; end;
+  if Result<>'' then Result := '('+Result+')';
 end;
 
 function TCollectionTextIndex.FindTermCandidates(const Phrase: string;
   const Limit, AfterBookID: Integer): TArray<TCollectionTextHit>;
-var Words, MatchQuery: string; Expression: TRegEx; Query: TSQLiteQuery; Count: Integer;
+var Terms: TArray<string>; MatchQuery, Condition: string; Expression: TRegEx;
+  Query: TSQLiteQuery; Count: Integer; HasMask: Boolean;
 begin
   Result := nil;
-  if (Limit<=0) or not BuildReaderTextPhrase(Phrase,Words,Expression) then Exit;
-  MatchQuery := '"' + Words.Replace(' ','" AND "') + '"';
+  if (Limit<=0) or not BuildCollectionTextPhrase(Phrase,Terms,Expression,HasMask) then Exit;
+  MatchQuery := '';
+  for var Term in Terms do
+  begin
+    Condition := SearchTerm(Term);
+    if Condition='' then Exit;
+    if MatchQuery<>'' then MatchQuery := MatchQuery + ' AND ';
+    MatchQuery := MatchQuery + Condition;
+  end;
   Query := FDatabase.NewQuery('SELECT b.BookID,b.SourceRevision '+
     'FROM IndexedText f JOIN IndexedBooks b ON b.BookID=f.rowid '+
     'WHERE IndexedText MATCH ? AND f.rowid>? AND b.Available=1 ORDER BY f.rowid LIMIT ?',
