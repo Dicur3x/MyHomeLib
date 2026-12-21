@@ -1340,6 +1340,7 @@ type
     function AuthorBookFilter: TFilterValue;
     function SeriesBookFilter: TFilterValue;
     function IncludeNestedGenreBooks: Boolean;
+    function SelectedGenreNode: PVirtualNode;
     procedure ToggleGenreCodes(Sender: TObject);
     procedure CreateGenreCommands;
     procedure EditCatalogGenresClick(Sender: TObject);
@@ -7682,6 +7683,7 @@ var
   AuthorData: PAuthorData;
   SerieData: PSeriesData;
   GenreData: PGenreData;
+  GenreNode: PVirtualNode;
   GroupData: PGroupData;
 begin
   AuthorData := tvAuthors.GetNodeData(tvAuthors.GetFirstSelected);
@@ -7706,14 +7708,15 @@ begin
   end;
   if Assigned(SerieData) then FLastSeriesStr := SerieData^.SeriesTitle;
 
-  GenreData := tvGenres.GetNodeData(tvGenres.GetFirstSelected);
+  GenreNode := SelectedGenreNode;
+  GenreData := tvGenres.GetNodeData(GenreNode);
   if not Assigned(GenreData) or (FLastGenreCode <> GenreData^.GenreCode) then
   begin
+    Exclude(FLoadedBookViews, GenresView);
     if Assigned(GenreData) then
     begin
       FLastGenreCode := GenreData^.GenreCode;
-      Assert(Assigned(tvGenres.GetFirstSelected()));
-      FLastGenreIsContainer := GenreData^.HasSubgenres or (tvGenres.GetFirstSelected^.ChildCount > 0);
+      FLastGenreIsContainer := GenreData^.HasSubgenres or (GenreNode^.ChildCount > 0);
       FLastGenreIsTopLevelContainer :=
         (GenreData^.ParentCode = '0') and FLastGenreIsContainer;
       FRootGenreBooksRequested := False;
@@ -8182,6 +8185,13 @@ begin
   end;
 end;
 
+function TfrmMain.SelectedGenreNode: PVirtualNode;
+begin
+  Result := tvGenres.FocusedNode;
+  if not Assigned(Result) or not tvGenres.Selected[Result] then
+    Result := tvGenres.GetFirstSelected;
+end;
+
 procedure TfrmMain.tvGenresChange(Sender: TBaseVirtualTree; Node: PVirtualNode);
 var
   SavedCursor: TCursor;
@@ -8204,13 +8214,18 @@ begin
   SavedCursor := Screen.Cursor;
   Screen.Cursor := crHourGlass;
   try
+    // Virtual Treeview reports nil for a batched change and can report a
+    // deselected node. The current selection determines the displayed genre.
+    Node := SelectedGenreNode;
     Data := tvGenres.GetNodeData(Node);
     if not Assigned(Data) then
     begin
+      Exclude(FLoadedBookViews, GenresView);
       FLastGenreCode := '';
       FLastGenreIsContainer := False;
       FLastGenreIsTopLevelContainer := False;
       FRootGenreBooksRequested := False;
+      FLastGenreBookID.Clear;
       btnShowGenreBooks.Visible := False;
       lblGenreTitle.Caption := '...';
       lblBooksTotalG.Caption := '(0)';
@@ -8223,8 +8238,11 @@ begin
     begin
       FLastGenreCode := Data^.GenreCode;
       FRootGenreBooksRequested := False;
+      Exclude(FLoadedBookViews, GenresView);
       FLastGenreBookID.Clear;
-    end;
+    end
+    else if GenresView in FLoadedBookViews then
+      Exit;
     lblGenreTitle.Caption := Data^.GenreAlias;
     FLastGenreIsContainer := Data^.HasSubgenres or (Node^.ChildCount > 0);
     FLastGenreIsTopLevelContainer := (Data^.ParentCode = '0') and FLastGenreIsContainer;

@@ -7586,6 +7586,78 @@ begin
   Writeln('PASS Unsorted is last, first genre is default, explicit selection and fallback work');
 end;
 
+procedure TestGenreSelectionAfterBatchChange(const Collection: IBookCollection);
+var Genres: TVirtualStringTree; Books: TBookTree; Language: TComboBox;
+  Subgenre: TGenreData; Node: PVirtualNode; Hit: TVTHeaderHitInfo;
+  LeftEdge, RightEdge: TDimension; Title: string;
+begin
+  Subgenre := Collection.EnsureGenre('fixture_stable_genre', 'Stable subgenre', 'Stable genre root');
+  Collection.SetBookGenres(AddBook(Collection,'Stable English','Tester','en','',''),
+    TBookGenres.Create(Subgenre),True);
+  Collection.SetBookGenres(AddBook(Collection,'Stable Russian','Tester','ru','',''),
+    TBookGenres.Create(Subgenre),True);
+  ShowPage(PAGE_GENRES);
+  // Open the current root first so the saved startup language is consumed.
+  RequestRootGenreBooks;
+  Genres := frmMain.tvGenres;
+  Books := frmMain.tvBooksG;
+  Language := frmMain.cbLangSelectG;
+  FillGenresTree(Genres,Collection.GetGenreIterator(gmInUse),False,Subgenre.GenreCode);
+  Node := Genres.GetFirstSelected;
+  Require(Assigned(Node) and (PGenreData(Genres.GetNodeData(Node))^.GenreCode=Subgenre.GenreCode),
+    'The fixture subgenre was not selected');
+  frmMain.tvGenresChange(Genres,Node);
+  if Settings.TreeModes[PAGE_GENRES]=tmTree then frmMain.btnSwitchTreeModeClick(nil);
+  Language.ItemIndex := 0;
+  Language.OnChange(Language);
+  ExpectTitles(Books,['Stable English','Stable Russian']);
+  Title := frmMain.lblGenreTitle.Caption;
+
+  // The tree emits OnChange with nil for a range or multi-node update.
+  // The focused subgenre still belongs to the selection in that notification.
+  Genres.SelectAll(False);
+  Require((Genres.FocusedNode=Node) and Genres.Selected[Node] and (Genres.SelectedCount>1),
+    'The actual batch event did not retain the selected subgenre');
+  Require(frmMain.lblGenreTitle.Caption=Title,'Batch notification cleared the visible subgenre');
+  ExpectTitles(Books,['Stable English','Stable Russian']);
+
+  Hit := Default(TVTHeaderHitInfo);
+  Hit.Button := mbLeft;
+  for var Column := 0 to Books.Header.Columns.Count-1 do
+    if Books.Header.Columns[Column].Tag in [COL_TITLE,COL_DATE] then
+    begin
+      Hit.Column := Column;
+      Books.Header.Columns.GetColumnBounds(Column,LeftEdge,RightEdge);
+      Hit.X := LeftEdge+1;
+      frmMain.tvBooksTreeHeaderClick(Books.Header,Hit);
+      Require(Books.Header.SortColumn=Column,'The requested book sort was not applied');
+      Require(frmMain.lblGenreTitle.Caption=Title,'Sorting changed the selected genre');
+    end;
+  Require(frmMain.lblBooksTotalG.Caption='(2)',
+    'Book count was lost while sorting');
+  var SelectedBook := Books.GetLast;
+  Require(Assigned(SelectedBook),'There is no book left to select');
+  Books.BeginSynch;
+  try
+    Books.ClearSelection;
+    Books.Selected[SelectedBook] := True;
+  finally Books.EndSynch; end;
+  Require(frmMain.lblGenreTitle.Caption=Title,'Focusing a book changed the genre');
+  Language.DroppedDown := True;
+  Language.DroppedDown := False;
+  Language.ItemIndex := Language.Items.IndexOf('ru');
+  Require(Language.ItemIndex>0,'The Russian option disappeared');
+  Language.OnChange(Language);
+  ExpectTitles(Books,['Stable Russian']);
+  Require(frmMain.lblGenreTitle.Caption=Title,'Changing language changed the selected genre');
+
+  Genres.BeginSynch;
+  try Genres.ClearSelection; finally Genres.EndSynch; end;
+  Require((frmMain.lblGenreTitle.Caption='...') and (Books.GetFirst=nil),
+    'Clearing the actual selection left stale genre books');
+  Writeln('PASS genre selection survives a native batch notification, sorting, book focus and the language selector');
+end;
+
 type
   TGenreDialogProbe = class
     Destination: string;
@@ -8963,6 +9035,8 @@ begin
         TestGenreLink
       else if ParamStr(1) = 'genre-order' then
         TestGenreOrder(One, UnknownBook)
+      else if ParamStr(1) = 'genre-selection-stability' then
+        TestGenreSelectionAfterBatchChange(One)
       else if ParamStr(1) = 'publisher-selection' then
         TestPublisherSelection(OneID, TwoID, LastBook)
       else if ParamStr(1) = 'publisher-links' then
