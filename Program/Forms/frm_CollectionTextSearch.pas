@@ -23,6 +23,18 @@ type
     public
       constructor Create(const Source: TCollectionInfo);
     end;
+    TIndexLookupThread = class(TThread)
+    private
+      Collection: TCollectionInfo;
+      Folder, ExtraFolder, SelectedFile, FoundFile, ErrorMessage: string;
+      Ambiguous: Boolean;
+    protected
+      procedure Execute; override;
+    public
+      constructor Create(const Source: TCollectionInfo;
+        const DefaultFolder, SavedFolder, ExistingFile: string);
+      destructor Destroy; override;
+    end;
     TExcerptThread = class(TThread)
     private
       Collection: TCollectionInfo;
@@ -71,12 +83,13 @@ type
     FWorker: TCollectionTextWorker;
     FQueryWorker: TSearchThread;
     FCountWorker: TCountThread;
+    FIndexLookup: TIndexLookupThread;
     FExcerptWorker: TExcerptThread;
     FMoveWorker: TMoveThread;
     FBookCount, FEstimateFree: Int64;
     FLayout: TCollectionTextLayout;
     FResults: TArray<TCollectionTextHit>;
-    FSearch, FIndex, FRebuild, FDelete, FMove, FPrevious, FNext, FOpen: TButton;
+    FSearch, FIndex, FRebuild, FDelete, FMove, FAttach, FPrevious, FNext, FOpen: TButton;
     FPhrase, FFolder: TEdit;
     FProgress, FResultStatus, FStorage, FSetupEstimate: TLabel;
     FSetupFastPhrases: TCheckBox;
@@ -85,7 +98,7 @@ type
     FSearchGuide: TContextToolGuide;
     FPageIndex, FNextOffset: Integer;
     FPageStarts: TArray<Integer>;
-    FPaused, FPausing, FPageAfter, FCancellingSearch: Boolean;
+    FPaused, FPausing, FPageAfter, FCancellingSearch, FTriedIndexLookup: Boolean;
     FOnOpenHit: TOpenCollectionTextHit;
     procedure CheckWorker(Sender: TObject);
     procedure CheckSearch;
@@ -99,8 +112,10 @@ type
     procedure ShowStorage(Bytes, FreeBytes: Int64);
     procedure MoveIndexClick(Sender: TObject);
     procedure CheckMove;
+    procedure AttachIndexClick(Sender: TObject);
+    procedure CheckIndexLookup;
     procedure LoadIndexFolder;
-    procedure SaveIndexFolder(const Folder: string);
+    procedure SaveIndexPath(const FileName: string);
     procedure ResetIndex;
     procedure IndexClick(Sender: TObject);
     procedure CloseClick(Sender: TObject);
@@ -199,6 +214,58 @@ procedure DeleteIndexFiles(const FileName: string);
 begin
   for var Suffix in TArray<string>.Create('', '-wal', '-shm', '-journal') do
     if TFile.Exists(FileName+Suffix) then TFile.Delete(FileName+Suffix);
+end;
+
+constructor TfrmCollectionTextSearch.TIndexLookupThread.Create(const Source: TCollectionInfo;
+  const DefaultFolder, SavedFolder, ExistingFile: string);
+begin
+  inherited Create(False);
+  Collection := Source;
+  Folder := DefaultFolder;
+  ExtraFolder := SavedFolder;
+  SelectedFile := ExistingFile;
+end;
+
+destructor TfrmCollectionTextSearch.TIndexLookupThread.Destroy;
+begin
+  ShutdownThread;
+  inherited;
+end;
+
+procedure TfrmCollectionTextSearch.TIndexLookupThread.Execute;
+  procedure FindIn(const Directory: string);
+  begin
+    if not TDirectory.Exists(Directory) then Exit;
+    for var FileName in TDirectory.GetFiles(Directory,'*.sqlite') do
+    begin
+      if Terminated then Exit;
+      try
+        if not ExistingCollectionTextIndexMatches(Collection,FileName) then Continue;
+      except
+        on E: Exception do Continue; // Other databases, damaged or inaccessible files.
+      end;
+      if FoundFile<>'' then
+      begin
+        FoundFile := '';
+        Ambiguous := True;
+        Exit;
+      end;
+      FoundFile := FileName;
+    end;
+  end;
+begin
+  try
+    if SelectedFile<>'' then
+    begin
+      if ExistingCollectionTextIndexMatches(Collection,SelectedFile) then FoundFile := SelectedFile;
+      Exit;
+    end;
+    FindIn(Folder);
+    if not Terminated and not Ambiguous and (ExtraFolder<>'') and not SameFileName(Folder,ExtraFolder) then
+      FindIn(ExtraFolder);
+  except on E: Exception do
+    if SelectedFile<>'' then ErrorMessage := E.Message;
+  end;
 end;
 
 function SelectIndexFolder(Owner: TWinControl; var Folder: string): Boolean;
@@ -370,7 +437,7 @@ var
   Terms: TArray<string>;
   Expression: TRegEx;
   Count, Consumed, Limit: Integer;
-  CandidatesOnly, HasMask: Boolean;
+  CandidatesOnly, HasMask, Relocated: Boolean;
   Deadline: UInt64;
   SavedCancel: TSQLiteCancelCallback;
   CancelCheck: TFunc<Boolean>;
@@ -422,8 +489,11 @@ begin
             Inc(Consumed);
             if CandidatesOnly then NextCursor := Hit.BookID else Inc(NextCursor);
             if not TryReadCollectionTextBook(Collection,Hit.BookID,Book) or
-              not TryCollectionTextRevision(Book,Revision) or (Revision<>Hit.SourceRevision) then Continue;
-            if VerifyingPhrases then
+              not TryCollectionTextRevision(Book,Revision) or
+              not CollectionTextRevisionMatches(Book,Hit.SourceRevision,Revision) then Continue;
+            Relocated := Revision<>Hit.SourceRevision;
+            Hit.SourceRevision := Revision;
+            if VerifyingPhrases or Relocated then
             begin
               Inc(Checked);
               if not ConfirmPhrase(Book,Hit) then Continue;
@@ -519,9 +589,11 @@ begin
   FFolder.Parent := TopPanel;
   FFolder.Name := 'CollectionTextFolder';
   FFolder.ReadOnly := True;
-  FFolder.SetBounds(114,84,653,25);
+  FFolder.SetBounds(114,84,472,25);
   FFolder.Anchors := [akLeft,akTop,akRight];
   FFolder.Text := ExtractFileDir(FIndexPath);
+  FAttach := Button(TopPanel,'CollectionTextAttach','Подключить индекс…',595,83,172,AttachIndexClick);
+  FAttach.Anchors := [akTop,akRight];
   FStorage := TLabel.Create(Self);
   FStorage.Parent := TopPanel;
   FStorage.AutoSize := False;
@@ -584,6 +656,7 @@ begin
   if Assigned(FTimer) then FTimer.Enabled := False;
   if Assigned(FCountWorker) then FCountWorker.Terminate;
   if Assigned(FExcerptWorker) then FExcerptWorker.Terminate;
+  FIndexLookup.Free;
   FCountWorker.Free;
   FExcerptWorker.Free;
   FMoveWorker.Free;
@@ -602,6 +675,13 @@ begin
   if FPhrase.CanFocus then FPhrase.SetFocus;
   if not TFile.Exists(FIndexPath) and (FBookCount<0) and not Assigned(FCountWorker) then
     FCountWorker := TCountThread.Create(FCollection);
+  if not FTriedIndexLookup and not TFile.Exists(FIndexPath) then
+  begin
+    FTriedIndexLookup := True;
+    FProgress.Caption := 'Ищем существующий индекс…';
+    FIndexLookup := TIndexLookupThread.Create(FCollection,ExtractFileDir(FDefaultIndexPath),
+      ExtractFileDir(FIndexPath),'');
+  end;
   RefreshStorage;
   RefreshButtons;
   FSearchGuide.FirstUse;
@@ -635,35 +715,96 @@ begin
 end;
 
 procedure TfrmCollectionTextSearch.LoadIndexFolder;
-var Ini: TMemIniFile; Folder: string;
+var Ini: TMemIniFile; Folder, FileName, Key: string;
 begin
   FIndexPath := FDefaultIndexPath;
   if not TFile.Exists(FSettingsFile) then Exit;
   Ini := TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
   try
-    Folder := Ini.ReadString('Folders',ExtractFileName(FDefaultIndexPath),'');
-    if (Folder<>'') and TPath.IsPathRooted(Folder) then
-      FIndexPath := TPath.Combine(Folder,ExtractFileName(FDefaultIndexPath));
+    Key := ExtractFileName(FDefaultIndexPath);
+    FileName := Ini.ReadString('Files',Key,'');
+    if FileName<>'' then FIndexPath := TPath.Combine(ExtractFileDir(FSettingsFile),FileName)
+    else
+    begin
+      Folder := Ini.ReadString('Folders',Key,'');
+      if (Folder<>'') and TPath.IsPathRooted(Folder) then
+        FIndexPath := TPath.Combine(Folder,Key);
+    end;
   finally
     Ini.Free;
   end;
 end;
 
-procedure TfrmCollectionTextSearch.SaveIndexFolder(const Folder: string);
-var Ini: TMemIniFile; Key: string;
+procedure TfrmCollectionTextSearch.SaveIndexPath(const FileName: string);
+var Ini: TMemIniFile; Key, Stored, Profile: string;
 begin
-  if SameFileName(Folder,ExtractFileDir(FIndexPath)) then Exit;
+  if SameFileName(FileName,FIndexPath) then Exit;
   Key := ExtractFileName(FDefaultIndexPath);
+  Profile := IncludeTrailingPathDelimiter(ExtractFileDir(FSettingsFile));
+  Stored := FileName;
+  if FileName.StartsWith(Profile,True) then Stored := Copy(FileName,Length(Profile)+1,MaxInt);
   Ini := TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
   try
-    if SameFileName(Folder,ExtractFileDir(FDefaultIndexPath)) then Ini.DeleteKey('Folders',Key)
-    else Ini.WriteString('Folders',Key,Folder);
+    Ini.DeleteKey('Folders',Key);
+    if SameFileName(FileName,FDefaultIndexPath) then Ini.DeleteKey('Files',Key)
+    else Ini.WriteString('Files',Key,Stored);
     SaveMemIniFileAtomically(Ini);
   finally
     Ini.Free;
   end;
-  FIndexPath := TPath.Combine(Folder,Key);
-  FFolder.Text := Folder;
+  FIndexPath := FileName;
+  FFolder.Text := ExtractFileDir(FileName);
+end;
+
+procedure TfrmCollectionTextSearch.AttachIndexClick(Sender: TObject);
+var Picker: TFileOpenDialog;
+begin
+  if Assigned(FIndexLookup) or Assigned(FWorker) or Assigned(FQueryWorker) or Assigned(FMoveWorker) then Exit;
+  Picker := TFileOpenDialog.Create(Self);
+  try
+    Picker.Title := 'Выберите файл индекса поиска';
+    Picker.Options := [fdoFileMustExist,fdoPathMustExist,fdoForceFileSystem,fdoNoChangeDir];
+    with Picker.FileTypes.Add do
+    begin
+      DisplayName := 'Индекс поиска (*.sqlite)';
+      FileMask := '*.sqlite';
+    end;
+    if DirectoryExists(FFolder.Text) then Picker.DefaultFolder := FFolder.Text;
+    if not Picker.Execute(Handle) then Exit;
+    FIndexLookup := TIndexLookupThread.Create(FCollection,'','',Picker.FileName);
+    FProgress.Caption := 'Проверяем выбранный индекс…';
+    RefreshButtons;
+  finally Picker.Free; end;
+end;
+
+procedure TfrmCollectionTextSearch.CheckIndexLookup;
+var Located: TIndexLookupThread;
+begin
+  if not Assigned(FIndexLookup) or not FIndexLookup.Finished then Exit;
+  Located := FIndexLookup;
+  FIndexLookup := nil;
+  try
+    if Located.ErrorMessage<>'' then FProgress.Caption := 'Не удалось прочитать индекс. '+Located.ErrorMessage
+    else if Located.FoundFile<>'' then
+      try
+        SaveIndexPath(Located.FoundFile);
+        FProgress.Caption := 'Индекс подключён и готов к поиску.';
+        FMatches.Items.Clear;
+        FResults := nil;
+        FPageStarts := nil;
+        FPageIndex := 0;
+        FPageAfter := False;
+        FPaused := False;
+        FResultStatus.Caption := '';
+      except on E: Exception do FProgress.Caption := 'Не удалось подключить индекс. '+E.Message; end
+    else if Located.SelectedFile<>'' then FProgress.Caption := 'Не удалось сопоставить этот индекс с коллекцией.'
+    else if Located.Ambiguous then FProgress.Caption := 'Найдено несколько индексов. Выберите нужный файл.'
+    else FProgress.Caption := 'Создайте индекс или подключите готовый файл.';
+  finally
+    Located.Free;
+    RefreshStorage;
+    RefreshButtons;
+  end;
 end;
 
 function TfrmCollectionTextSearch.ConfirmCreateIndex(Rebuild: Boolean): Boolean;
@@ -768,7 +909,7 @@ begin
         mrOk:
           begin
             try
-              SaveIndexFolder(Folder);
+              if not Rebuild then SaveIndexPath(TPath.Combine(Folder,ExtractFileName(FDefaultIndexPath)));
               FLayout := SelectedSetupLayout;
               Result := True;
             except
@@ -871,7 +1012,7 @@ begin
       try
         if not Winapi.Windows.MoveFile(PChar(Worker.StagedFile),PChar(Worker.TargetFile)) then RaiseLastOSError;
         try
-          SaveIndexFolder(ExtractFileDir(Worker.TargetFile));
+          SaveIndexPath(Worker.TargetFile);
         except
           DeleteIndexFiles(Worker.TargetFile);
           raise;
@@ -895,6 +1036,7 @@ end;
 procedure TfrmCollectionTextSearch.CheckWorker(Sender: TObject);
 var Data: TCollectionTextProgress;
 begin
+  CheckIndexLookup;
   if Assigned(FCountWorker) and FCountWorker.Finished then
   begin
     FBookCount := FCountWorker.BookCount;
@@ -1180,12 +1322,14 @@ procedure TfrmCollectionTextSearch.RefreshButtons;
 var HasIndex, Idle: Boolean;
 begin
   HasIndex := TFile.Exists(FIndexPath);
-  Idle := not Assigned(FWorker) and not Assigned(FQueryWorker) and not Assigned(FMoveWorker);
-  FSearch.Enabled := not FCancellingSearch and not Assigned(FMoveWorker) and (HasIndex or not Assigned(FWorker));
+  Idle := not Assigned(FWorker) and not Assigned(FQueryWorker) and not Assigned(FMoveWorker) and not Assigned(FIndexLookup);
+  FSearch.Enabled := not FCancellingSearch and not Assigned(FMoveWorker) and not Assigned(FIndexLookup) and
+    (HasIndex or not Assigned(FWorker));
   if Assigned(FQueryWorker) then FSearch.Caption := 'Отменить'
   else FSearch.Caption := 'Найти';
   FRebuild.Enabled := HasIndex and Idle;
   FDelete.Enabled := HasIndex and Idle;
+  FAttach.Enabled := Idle;
   if Assigned(FMoveWorker) then
   begin
     FMove.Caption := 'Отменить перенос';
@@ -1199,7 +1343,7 @@ begin
   FPrevious.Enabled := HasIndex and not Assigned(FQueryWorker) and not Assigned(FMoveWorker) and (FPageIndex>0);
   FNext.Enabled := HasIndex and not Assigned(FQueryWorker) and not Assigned(FMoveWorker) and FPageAfter;
   FOpen.Enabled := Assigned(FMatches.Selected);
-  FIndex.Enabled := not FPausing and not Assigned(FMoveWorker);
+  FIndex.Enabled := not FPausing and not Assigned(FMoveWorker) and not Assigned(FIndexLookup);
   if Assigned(FWorker) then FIndex.Caption := 'Пауза'
   else if FPaused and HasIndex then FIndex.Caption := 'Продолжить'
   else if HasIndex then FIndex.Caption := 'Обновить индекс'

@@ -105,6 +105,7 @@ const modes = ["book-deletion", "sqlite-mapping", "reader-open-choice", "reader-
 modes.push('book-deletion-space', 'missing-record-selection', 'first-run-custom-genres', 'book-deletion-shared-member');
 modes.push('catalogue-placement-shutdown');
 modes.push('genre-selection-stability');
+modes.push('portable-text-index');
 modes.push('collection-exact-files');
 modes.push('statistics-theme', 'catalogue-palettes', 'catalogue-source-index');
 modes.push('reader-following-comic','favorite-book-menu','reader-catalogue-recent','reader-catalogue-volume','catalogue-description','flibrary-real-deletion','book-deletion-lifecycle','book-deletion-filtered','selector-book-deletion','grouped-book-deletion','book-deletion-batch','local-book-import','fb2-encoding','archive-member-engines','archive-deletion-owner','book-deletion-preparation','book-deletion-identity','zip-member-deletion','flibrary-deletion','reader-small-fb2', 'reader-session-process', 'book-preview-adaptive', 'book-preview-reviews', 'review-preview-http', 'review-http', 'review-deadline', 'compact-search-filters');
@@ -349,6 +350,7 @@ const requiredViews = {
   "author-link-export": ["PASS author link export uses the linked author"],
   "genre-link": ["PASS genre link restores"],
   "genre-selection-stability": ["PASS genre selection survives a native batch notification"],
+  "portable-text-index": ["PASS moved collection reuses a legacy text index"],
   "source-genres": ["PASS imported source genre survives", "PASS flat original genre codes and translated tree switch", "PASS catalogue genre create rename merge detach"],
   "adjacent-series": ["PASS adjacent series consistently select the first book"],
   "publisher-selection": ["PASS deferred publisher view restores"],

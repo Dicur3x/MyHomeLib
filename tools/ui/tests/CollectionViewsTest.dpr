@@ -44,7 +44,7 @@ uses
   unit_BookEstimateReport in '..\..\..\Program\Units\unit_BookEstimateReport.pas',
   unit_BookSavePolicy in '..\..\..\Program\Units\unit_BookSavePolicy.pas',
   unit_BookSaveContinuation, unit_BookSendEstimates, unit_ReaderStartup, unit_BookOutput, unit_BookCollisionDialog,
-  unit_CollectionTextIndex,
+  unit_CollectionTextIndex, unit_CollectionTextWorker, frm_CollectionTextSearch,
   unit_EpubPdfRuntime,
   unit_FileBooks in '..\..\..\Program\Units\unit_FileBooks.pas',
   unit_AtomicIniFile in '..\..\..\Program\Units\unit_AtomicIniFile.pas',
@@ -8226,6 +8226,120 @@ begin
   Writeln('PASS prefix, suffix, infix, phrase and page cursor in both FTS layouts');
 end;
 
+type
+  TPortableTextSearchTestForm = class(TfrmCollectionTextSearch)
+  public
+    procedure OpenForTest;
+  end;
+
+procedure TPortableTextSearchTestForm.OpenForTest;
+begin
+  var Phrase := FindComponent('CollectionTextPhrase') as TEdit;
+  Phrase.Enabled := False;
+  try DoShow;
+  finally Phrase.Enabled := True; end;
+end;
+
+procedure TestPortableCollectionTextIndex;
+const OriginalText = 'Quick passage.';
+var OldCollection, MovedCollection: TCollectionInfo;
+  Root, OldProfile, NewProfile, OldIndex, MovedIndex, WrongIndex, Before, Revision: string;
+  DB: TSQLiteDatabase; Index: TCollectionTextIndex; Book: TBookRecord;
+  Form: TPortableTextSearchTestForm; Search: TButton; Results: TListView;
+  Started: UInt64;
+begin
+  Root := TPath.Combine(Settings.TempDir,'fts-portable-'+TGUID.NewGuid.ToString);
+  OldProfile := TPath.Combine(Root,'old');
+  NewProfile := TPath.Combine(Root,'moved');
+  OldCollection := Default(TCollectionInfo);
+  OldCollection.ID := 7;
+  OldCollection.RootFolder := TPath.Combine(OldProfile,'books');
+  OldCollection.DBFileName := TPath.Combine(OldProfile,'catalogue.hlc2');
+  MovedCollection := OldCollection;
+  Inc(MovedCollection.ID);
+  MovedCollection.RootFolder := TPath.Combine(NewProfile,'books');
+  MovedCollection.DBFileName := TPath.Combine(NewProfile,'catalogue.hlc2');
+  OldIndex := CollectionTextIndexPath(OldProfile,OldCollection);
+  TDirectory.CreateDirectory(OldCollection.RootFolder);
+  TDirectory.CreateDirectory(MovedCollection.RootFolder);
+  TDirectory.CreateDirectory(ExtractFileDir(OldIndex));
+  DB := TSQLiteDatabase.Create(OldCollection.DBFileName);
+  try
+    DB.ExecSQL('CREATE TABLE Books (BookID INTEGER PRIMARY KEY, Title TEXT, Folder TEXT,' +
+      'FileName TEXT, Ext TEXT, InsideNo INTEGER, LibID TEXT, IsDeleted INTEGER)');
+    DB.ExecSQL('INSERT INTO Books VALUES(1,''First book'','''',''first'',''.txt'',0,'''',0)');
+    DB.ExecSQL('INSERT INTO Books VALUES(2,''Second book'','''',''second'',''.txt'',0,'''',0)');
+  finally DB.Free; end;
+  TFile.Copy(OldCollection.DBFileName,MovedCollection.DBFileName);
+  Index := TCollectionTextIndex.Create(OldIndex,False,ctlPositions);
+  try
+    for var ID := 1 to 2 do
+    begin
+      Require(TryReadCollectionTextBook(OldCollection,ID,Book),'The source book is missing');
+      var Source := Book.GetBookFileName;
+      var Target := TPath.Combine(MovedCollection.RootFolder,ExtractFileName(Source));
+      TFile.WriteAllText(Source,OriginalText,TEncoding.UTF8);
+      TFile.SetLastWriteTimeUtc(Source,EncodeDate(2025,2,2)+EncodeTime(16,12,30,0));
+      if ID=1 then TFile.Copy(Source,Target)
+      else TFile.WriteAllText(Target,'Other content.',TEncoding.UTF8);
+      TFile.SetCreationTimeUtc(Target,EncodeDate(2025,2,1));
+      TFile.SetLastWriteTimeUtc(Target,TFile.GetLastWriteTimeUtc(Source));
+      Require(TryCollectionTextRevision(Book,Revision),'The source revision is missing');
+      // Simulate the legacy path from a different PC without mounting a drive.
+      var PathStart := Pos('|',Revision)+1;
+      Revision[PathStart] := 'Q';
+      Require(TryReadCollectionTextBook(MovedCollection,ID,Book),'The relocated book is missing');
+      var Current: string;
+      Require(TryCollectionTextRevision(Book,Current) and (Current<>Revision) and
+        CollectionTextRevisionMatches(Book,Revision,Current),'The relocated source revision did not match');
+      Index.ReplaceBook(ID,Revision,OriginalText);
+    end;
+  finally Index.Free; end;
+
+  MovedIndex := TPath.Combine(ExtractFileDir(CollectionTextIndexPath(NewProfile,MovedCollection)),
+    ExtractFileName(OldIndex));
+  TDirectory.CreateDirectory(ExtractFileDir(MovedIndex));
+  TFile.Copy(OldIndex,MovedIndex);
+  WrongIndex := TPath.Combine(ExtractFileDir(MovedIndex),'unrelated.sqlite');
+  Index := TCollectionTextIndex.Create(WrongIndex);
+  try Index.ReplaceBook(1,StringOfChar('0',48)+'|Q:\fake.txt|fake|.txt|0',OriginalText);
+  finally Index.Free; end;
+  Require(ExistingCollectionTextIndexMatches(MovedCollection,MovedIndex),'The carried index did not match its catalogue');
+  Require(not ExistingCollectionTextIndexMatches(MovedCollection,WrongIndex),'An unrelated index was accepted');
+  Before := THashSHA2.GetHashStringFromFile(MovedIndex);
+  Form := TPortableTextSearchTestForm.CreateForCollection(nil,MovedCollection,NewProfile,nil);
+  try
+    Form.OpenForTest;
+    Search := Form.FindComponent('CollectionTextFind') as TButton;
+    Results := Form.FindComponent('CollectionTextResults') as TListView;
+    Started := GetTickCount64;
+    repeat
+      Application.ProcessMessages;
+      if Search.Enabled then Break;
+      Sleep(10);
+    until GetTickCount64-Started>=5000;
+    Require((Form.FindComponent('CollectionTextIndex') as TButton).Caption='Обновить индекс',
+      'The form did not find the copied index with its legacy file name');
+    (Form.FindComponent('CollectionTextPhrase') as TEdit).Text := 'quick passage';
+    Search.Click;
+    Started := GetTickCount64;
+    repeat
+      Application.ProcessMessages;
+      if Search.Caption='Найти' then Break;
+      Sleep(10);
+    until GetTickCount64-Started>=5000;
+    Require((Results.Items.Count=1) and (Results.Items[0].Caption='First book'),
+      'Search skipped a relocated book or showed a changed book from the old index');
+  finally Form.Free; end;
+  Require(THashSHA2.GetHashStringFromFile(MovedIndex)=Before,'Search rewrote the carried index');
+  Form := TPortableTextSearchTestForm.CreateForCollection(nil,MovedCollection,NewProfile,nil);
+  try
+    Require((Form.FindComponent('CollectionTextIndex') as TButton).Caption='Обновить индекс',
+      'The selected legacy index was not remembered after reopening');
+  finally Form.Free; end;
+  Writeln('PASS moved collection reuses a legacy text index, skips stale hits and remembers the file');
+end;
+
 procedure TestExportFB2MetadataEncoding(const FileName: string);
 const TestFB2 = '<?xml version="1.0" encoding="windows-1251"?>'+
   '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info>'+
@@ -8877,6 +8991,7 @@ begin
       else if ParamStr(1) = 'fb2-encoding' then TestFB2Encoding
       else if ParamStr(1) = 'fb2-export-metadata-encoding' then TestExportFB2MetadataEncoding(ParamStr(2))
       else if ParamStr(1) = 'collection-text-masks' then TestCollectionTextMasks
+      else if ParamStr(1) = 'portable-text-index' then TestPortableCollectionTextIndex
       else if ParamStr(1) = 'local-book-import' then TestLocalBookImport
       else if ParamStr(1) = 'unified-book-import' then TestUnifiedBookImport(One)
       else if ParamStr(1) = 'cover-grid' then TestCoverGridAndGroupMarks(One)

@@ -44,6 +44,7 @@ type
     function FindTermCandidates(const Phrase: string; const Limit, AfterBookID: Integer): TArray<TCollectionTextHit>;
     procedure CopyTo(const FileName: string; const Progress: TSQLiteBackupProgress);
     function SnapshotBytes: Int64;
+    function SampleSources: TArray<TCollectionTextHit>;
     property Layout: TCollectionTextLayout read FLayout;
   end;
 
@@ -128,6 +129,28 @@ function TCollectionTextIndex.SnapshotBytes: Int64;
 begin
   Result := Int64(FDatabase.QuerySingleInt('PRAGMA page_size')) *
     FDatabase.QuerySingleInt('PRAGMA page_count');
+end;
+
+function TCollectionTextIndex.SampleSources: TArray<TCollectionTextHit>;
+var Query: TSQLiteQuery; Count: Integer;
+begin
+  // Sample both ends by primary key, independent of the size of the index.
+  Query := FDatabase.NewQuery(
+    'SELECT * FROM (SELECT BookID,SourceRevision FROM IndexedBooks ORDER BY BookID LIMIT 4) ' +
+    'UNION SELECT * FROM (SELECT BookID,SourceRevision FROM IndexedBooks ORDER BY BookID DESC LIMIT 4)');
+  try
+    SetLength(Result,8);
+    Count := 0;
+    Query.Open;
+    while not Query.Eof do
+    begin
+      Result[Count].BookID := Query.FieldAsInt(0);
+      Result[Count].SourceRevision := Query.FieldAsString(1);
+      Inc(Count);
+      Query.Next;
+    end;
+    SetLength(Result,Count);
+  finally Query.Free; end;
 end;
 
 procedure TCollectionTextIndex.BeginBatch;

@@ -39,6 +39,9 @@ function CountCollectionTextBooks(const Collection: TCollectionInfo): Int64;
 function CollectionTextIndexBytes(const FileName: string): Int64;
 function IndexHasSpace(FreeBytes: Int64; AdditionalBytes: Int64 = 0): Boolean;
 function TryCollectionTextRevision(const Book: TBookRecord; out Revision: string): Boolean;
+function CollectionTextRevisionMatches(const Book: TBookRecord; const Stored, Current: string): Boolean;
+function ExistingCollectionTextIndexMatches(const Collection: TCollectionInfo;
+  const FileName: string): Boolean;
 function TryReadCollectionTextBook(const Collection: TCollectionInfo; BookID: Integer;
   out Book: TBookRecord): Boolean;
 
@@ -50,6 +53,8 @@ uses
 
 const
   BatchSize = 64;
+  RevisionStampLength = 48;
+  RevisionCreationTimeLength = 16;
   BookFields = 'BookID,Title,Folder,FileName,Ext,InsideNo,LibID';
   TextBooks = 'IsDeleted=0 AND Ext COLLATE NOCASE IN (''.fb2'',''.epub'',''.txt'')';
   CountTextBooks = 'SELECT COUNT(*) FROM Books WHERE ' + TextBooks;
@@ -105,14 +110,53 @@ begin
       IntToHex(Attributes.nFileSizeHigh,8) + IntToHex(Attributes.nFileSizeLow,8);
 end;
 
+function CollectionTextLocator(const Book: TBookRecord; const FileName: string): string;
+begin
+  Result := FileName + '|' + Book.FileName + '|' + Book.FileExt + '|' +
+    IntToStr(Book.InsideNo);
+end;
+
 function TryCollectionTextRevision(const Book: TBookRecord; out Revision: string): Boolean;
 var FileName: string;
 begin
   FileName := Book.GetBookFileName;
-  Result := FileRevision(FileName, Revision);
-  if Result then
-    Revision := Revision + '|' + FileName + '|' + Book.FileName + '|' + Book.FileExt + '|' +
-      IntToStr(Book.InsideNo);
+  Result := FileRevision(FileName,Revision);
+  if Result then Revision := Revision + '|' + CollectionTextLocator(Book,FileName);
+end;
+
+function CollectionTextLocatorMatches(const Stored, Current, CollectionRoot: string): Boolean;
+var OldPath, NewPath, OldDrive, NewDrive, Root: string; OldSeparator, NewSeparator: Integer;
+begin
+  OldSeparator := Pos('|',Stored);
+  NewSeparator := Pos('|',Current);
+  if (OldSeparator<=1) or (NewSeparator<=1) or
+    (Copy(Stored,OldSeparator,MaxInt)<>Copy(Current,NewSeparator,MaxInt)) then Exit(False);
+  OldPath := StringReplace(Copy(Stored,1,OldSeparator-1),'/','\',[rfReplaceAll]);
+  NewPath := StringReplace(Copy(Current,1,NewSeparator-1),'/','\',[rfReplaceAll]);
+  if SameFileName(OldPath,NewPath) then Exit(True);
+  // A standalone book may be linked from outside the collection's root.
+  OldDrive := ExtractFileDrive(OldPath);
+  NewDrive := ExtractFileDrive(NewPath);
+  if (OldDrive<>'') and (NewDrive<>'') and
+    SameFileName(Copy(OldPath,Length(OldDrive)+1,MaxInt),
+      Copy(NewPath,Length(NewDrive)+1,MaxInt)) then Exit(True);
+  Root := IncludeTrailingPathDelimiter(StringReplace(CollectionRoot,'/','\',[rfReplaceAll]));
+  Result := (CollectionRoot<>'') and NewPath.StartsWith(Root,True) and
+    OldPath.EndsWith(Copy(NewPath,Length(Root),MaxInt),True);
+end;
+
+function CollectionTextRevisionMatches(const Book: TBookRecord; const Stored, Current: string): Boolean;
+const Modification = RevisionStampLength-RevisionCreationTimeLength;
+begin
+  if (Stored='') or (Current='') then Exit(False);
+  if Stored=Current then Exit(True);
+  // Files copied to another drive can get a new creation timestamp. Keep
+  // the modification time, size and member identity checks.
+  Result := (Pos('|',Stored)=RevisionStampLength+1) and (Pos('|',Current)=RevisionStampLength+1) and
+    (Copy(Stored,RevisionCreationTimeLength+1,Modification)=
+      Copy(Current,RevisionCreationTimeLength+1,Modification)) and
+    CollectionTextLocatorMatches(Copy(Stored,RevisionStampLength+2,MaxInt),
+      Copy(Current,RevisionStampLength+2,MaxInt),Book.CollectionRoot);
 end;
 
 function BookFromRow(Query: TSQLiteQuery; const Collection: TCollectionInfo): TBookRecord;
@@ -129,24 +173,60 @@ begin
   Result.CollectionRoot := Collection.GetRootPath;
 end;
 
-function TryReadCollectionTextBook(const Collection: TCollectionInfo; BookID: Integer;
-  out Book: TBookRecord): Boolean;
-var DB: TSQLiteDatabase; Query: TSQLiteQuery;
+function ReadCollectionTextBook(const Catalog: TSQLiteDatabase; const Collection: TCollectionInfo;
+  BookID: Integer; out Book: TBookRecord): Boolean;
+var Query: TSQLiteQuery;
 begin
   Book.Clear;
-  DB := TSQLiteDatabase.CreateReadOnly(Collection.DBFileName);
+  Query := Catalog.NewQuery('SELECT ' + BookFields + ' FROM Books WHERE BookID=? AND ' +
+    TextBooks, [BookID]);
   try
-    Query := DB.NewQuery('SELECT ' + BookFields + ' FROM Books WHERE BookID=? AND ' +
-      TextBooks, [BookID]);
-    try
-      Query.Open;
-      Result := not Query.Eof;
-      if Result then Book := BookFromRow(Query, Collection);
-    finally
-      Query.Free;
-    end;
+    Query.Open;
+    Result := not Query.Eof;
+    if Result then Book := BookFromRow(Query, Collection);
+  finally Query.Free; end;
+end;
+
+function TryReadCollectionTextBook(const Collection: TCollectionInfo; BookID: Integer;
+  out Book: TBookRecord): Boolean;
+var Catalog: TSQLiteDatabase;
+begin
+  Catalog := TSQLiteDatabase.CreateReadOnly(Collection.DBFileName);
+  try
+    Result := ReadCollectionTextBook(Catalog,Collection,BookID,Book);
+  finally Catalog.Free; end;
+end;
+
+function ExistingCollectionTextIndexMatches(const Collection: TCollectionInfo;
+  const FileName: string): Boolean;
+var Index: TCollectionTextIndex; Catalog: TSQLiteDatabase; Book: TBookRecord;
+  Samples: TArray<TCollectionTextHit>; Matched: Integer; Current: string;
+begin
+  Result := False;
+  if not TFile.Exists(FileName) then Exit;
+  Index := TCollectionTextIndex.Create(FileName,True);
+  try
+    Samples := Index.SampleSources;
   finally
-    DB.Free;
+    Index.Free;
+  end;
+  if Length(Samples)=0 then Exit;
+  Catalog := TSQLiteDatabase.CreateReadOnly(Collection.DBFileName);
+  try
+    Matched := 0;
+    for var Sample in Samples do
+    begin
+      if not ReadCollectionTextBook(Catalog,Collection,Sample.BookID,Book) then Continue;
+      if not CollectionTextLocatorMatches(Copy(Sample.SourceRevision,RevisionStampLength+2,MaxInt),
+        CollectionTextLocator(Book,Book.GetBookFileName),Book.CollectionRoot) then Exit;
+      if TryCollectionTextRevision(Book,Current) and
+        CollectionTextRevisionMatches(Book,Sample.SourceRevision,Current) then Inc(Matched);
+    end;
+    // Older indexes contain no catalogue identifier. Match several book IDs
+    // and source revisions whenever the file contains more than one book.
+    Result := (Matched>=2) or ((Length(Samples)=1) and (Matched=1));
+  finally
+    Catalog.Free;
   end;
 end;
 
