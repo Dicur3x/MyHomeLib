@@ -7586,6 +7586,75 @@ begin
   Writeln('PASS Unsorted is last, first genre is default, explicit selection and fallback work');
 end;
 
+procedure TestGenreMouseCapture(const Collection: IBookCollection);
+const BookCount = 12000;
+var Genres: TVirtualStringTree; Subgenre: TGenreData; Node: PVirtualNode;
+  ChangeHandler: TVTChangeEvent; ClickPoint: TPoint; ReleaseMessage: TMsg;
+
+  procedure PressInBooks(Button: Cardinal);
+  var Target: HWND;
+  begin
+    // Windows routes presses to the captured window before considering hit-testing.
+    Target := GetCapture;
+    if Target = 0 then Target := frmMain.tvBooksG.Handle;
+    SendMessage(Target, Button, 0, MakeLParam(40, 35));
+    if Button = WM_LBUTTONDOWN then
+      SendMessage(Target, WM_LBUTTONUP, 0, MakeLParam(40, 35))
+    else
+      SendMessage(Target, WM_CANCELMODE, 0, 0);
+    Application.ProcessMessages;
+    Require(Genres.Selected[Node], 'Clicking another pane cleared the selected genre');
+  end;
+
+begin
+  Subgenre := Collection.EnsureGenre('fixture_large_genre', 'Large subgenre', 'Large root');
+  Collection.BeginBulkOperation;
+  try
+    for var I := 1 to BookCount do
+      Collection.SetBookGenres(AddBook(Collection, Format('Fixture novel %.5d', [I]),
+        'Tester', 'en', '', ''), TBookGenres.Create(Subgenre), True);
+  finally
+    Collection.EndBulkOperation;
+  end;
+  frmMain.Show;
+  ShowPage(PAGE_GENRES);
+  Genres := frmMain.tvGenres;
+  ChangeHandler := Genres.OnChange;
+  Genres.OnChange := nil;
+  try
+    FillGenresTree(Genres, Collection.GetGenreIterator(gmInUse), False, Subgenre.GenreCode);
+    Node := Genres.GetFirstSelected;
+    Require(Assigned(Node) and (PGenreData(Genres.GetNodeData(Node))^.GenreCode = Subgenre.GenreCode),
+      'Large fixture subgenre not found');
+    Genres.ScrollIntoView(Node, True);
+    Genres.ClearSelection;
+    ChangeHandler(Genres, nil);
+    Require(frmMain.tvBooksG.GetFirst = nil, 'Fixture did not start with an empty list');
+    Genres.Selected[Node] := True;
+    Application.ProcessMessages;
+    ClickPoint := Genres.GetDisplayRect(Node, 0, True).CenterPoint;
+    Winapi.Windows.SetCapture(Genres.Handle);
+    Require(GetCapture = Genres.Handle, 'Genre tree did not acquire native mouse capture');
+    // Simulate the release arriving when a captured click starts the catalogue query.
+    Require(PostMessage(Genres.Handle, WM_LBUTTONUP, 0, MakeLParam(ClickPoint.X, ClickPoint.Y)),
+      'Could not queue the native mouse release');
+    ChangeHandler(Genres, Node);
+    Require(frmMain.lblBooksTotalG.Caption = '(12000)', 'The large book list did not load');
+    Require(not PeekMessage(ReleaseMessage, Genres.Handle, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE),
+      'The input pump did not process the queued release');
+    Require(GetCapture <> Genres.Handle, 'Native capture remained after loading');
+    PressInBooks(WM_LBUTTONDOWN);
+    PressInBooks(WM_RBUTTONDOWN);
+    SendMessage(frmMain.tvBooksG.Handle, WM_VSCROLL, SB_LINEDOWN, 0);
+    Require(Genres.Selected[Node], 'Scrolling cleared the selected genre');
+    Require(frmMain.lblBooksTotalG.Caption = '(12000)', 'The large book list was lost');
+  finally
+    if GetCapture = Genres.Handle then ReleaseCapture;
+    Genres.OnChange := ChangeHandler;
+  end;
+  Writeln('PASS native genre selection stays active after release during a 12000-book load');
+end;
+
 procedure TestGenreSelectionAfterBatchChange(const Collection: IBookCollection);
 var Genres: TVirtualStringTree; Books: TBookTree; Language: TComboBox;
   Subgenre: TGenreData; Node: PVirtualNode; Hit: TVTHeaderHitInfo;
@@ -8828,7 +8897,7 @@ begin
         One := SystemDB.GetCollection(OneID, True);
       end;
       One.SetProperty(PROP_LAST_AUTHOR_BOOK, LastBook);
-      if ParamStr(1) = 'language-isolation' then
+      if (ParamStr(1) = 'language-isolation') or (ParamStr(1) = 'genre-mouse-capture') then
         One.SetProperty(PROP_GENRES_LANG_FILTER, 0)
       else
         One.SetProperty(PROP_GENRES_LANG_FILTER, 2);
@@ -9150,6 +9219,8 @@ begin
         TestGenreLink
       else if ParamStr(1) = 'genre-order' then
         TestGenreOrder(One, UnknownBook)
+      else if ParamStr(1) = 'genre-mouse-capture' then
+        TestGenreMouseCapture(One)
       else if ParamStr(1) = 'genre-selection-stability' then
         TestGenreSelectionAfterBatchChange(One)
       else if ParamStr(1) = 'publisher-selection' then

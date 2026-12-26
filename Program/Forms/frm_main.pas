@@ -10729,7 +10729,20 @@ begin
       begin
         FBookListInput := True;
         DispatchMessage(Message);
-      end;
+      end
+      else
+        case Message.message of
+          WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP:
+            if (Message.hwnd = GetCapture) and IsChild(Handle, Message.hwnd) then
+            begin
+              // A press can start before streaming or while input is enabled.
+              // Cancel its gesture when swallowing the release, or later clicks
+              // will still be routed to that control. Do not execute its action
+              // from the restricted message pump.
+              SendMessage(Message.hwnd, WM_CANCELMODE, 0, 0);
+              if GetCapture = Message.hwnd then ReleaseCapture;
+            end;
+        end;
     end;
     while PeekMessage(Message,0,WM_COMMAND,WM_COMMAND,PM_REMOVE) do
       if HWND(Message.lParam)=FBookListCancel.Handle then DispatchMessage(Message);
