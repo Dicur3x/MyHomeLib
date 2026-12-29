@@ -201,7 +201,7 @@ def main():
                          else f"HomeLibre-{key[0].replace(' ', '')}-{entry['version']}-{key[1]}.zip")
             assert entry['archive'] in (configured['archive'], canonical)
             if key in reader_keys:
-                assert entry['version'] == identity['version']
+                assert entry['version'] == identity.get('component_versions', {}).get(key[0], identity['version'])
             elif key in baseline and key[0] != 'DjVuLibre':
                 assert tuple(map(int, entry['version'].split('.'))) > tuple(
                     map(int, baseline[key]['version'].split('.'))), 'Component version must advance: ' + str(key)

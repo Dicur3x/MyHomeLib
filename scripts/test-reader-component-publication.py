@@ -61,6 +61,9 @@ class PublicationContract(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory(prefix='HomeLibre-reader-package-') as folder:
                 root = Path(folder)
                 repo = self.reader_fixture(root, platform)
+                (repo / 'Installer/Release.json').write_bytes(packages.json_bytes({
+                    'version': '3.0.0.2', 'component_versions': {'HomeLibReader': '3.0.0.1'},
+                }))
                 with patch.object(packages, 'file_version', return_value='3.0.0.1'), \
                         patch.object(packages, 'verify_reader_manifest'):
                     entry, report = packages.package(repo, platform, 'HomeLibReader',
@@ -118,7 +121,7 @@ class PublicationContract(unittest.TestCase):
             repo = self.reader_fixture(root, 'Win32')
             with patch.object(packages, 'file_version', side_effect=versions), \
                     patch.object(packages, 'verify_reader_manifest'):
-                with self.assertRaisesRegex(ValueError, 'Rebuild Reader and updater'):
+                with self.assertRaisesRegex(ValueError, 'Reader and updater must match the pinned Reader package version'):
                     packages.package(repo, 'Win32', 'HomeLibReader',
                         packages.COMPONENT_RELEASE_TAG, 'unused', root / 'output')
             self.assertFalse((root / 'output').exists())

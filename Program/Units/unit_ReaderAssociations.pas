@@ -6,12 +6,14 @@ uses System.SysUtils;
 
 type TReaderAssociationGroup = (ragBooks,ragDocuments,ragImages,ragArchives);
   TReaderAssociationGroups = set of TReaderAssociationGroup;
+  TReaderAssociationRemoval = (rarNone,rarRemoved,rarDefaultKept);
 
 function ReaderAssociationExtensions(Groups:TReaderAssociationGroups):TArray<string>;
+function RegisteredReaderAssociationGroups(const SoftwareRoot:string = 'Software'):TReaderAssociationGroups;
 procedure RegisterReaderAssociations(const ExeFile:string; Groups:TReaderAssociationGroups;
   const SoftwareRoot:string = 'Software');
 function UnregisterReaderAssociations(const ExeFile:string;
-  const SoftwareRoot:string = 'Software'):Boolean;
+  const SoftwareRoot:string = 'Software'):TReaderAssociationRemoval;
 function ReaderAssociationsRegistered(const ExeFile:string;
   const SoftwareRoot:string = 'Software'):Boolean;
 function ReaderDefaultAppsURI:string;
@@ -78,6 +80,31 @@ end;
 function OwnPath(Registry:TRegistry; const Key,ExeFile:string):Boolean;
 begin Result:=SameText(ReadValue(Registry,Key,'ReaderPath'),TPath.GetFullPath(ExeFile)); end;
 
+function ReadableCommand(const Path:string):string;
+begin Result:='"'+Path+'" "%1"'; end;
+
+function RegisteredReaderAssociationGroups(const SoftwareRoot:string):TReaderAssociationGroups;
+var Registry:TRegistry; Key:string;
+begin
+  Result:=[];
+  Key:=RegistrationPath(SoftwareRoot)+'\Capabilities\FileAssociations';
+  Registry:=TRegistry.Create(KEY_READ or KEY_WOW64_64KEY);
+  try
+    Registry.RootKey:=HKEY_CURRENT_USER;
+    if Registry.OpenKeyReadOnly(Key) then
+    try
+      for var Group:=Low(TReaderAssociationGroup) to High(TReaderAssociationGroup) do
+        for var Ext in ReaderAssociationExtensions([Group]) do
+          if Registry.ValueExists(Ext) and (Registry.GetDataType(Ext) in [rdString,rdExpandString]) and
+            SameText(Registry.ReadString(Ext),ReaderProgID) then
+          begin
+            Include(Result,Group);
+            Break;
+          end;
+    finally Registry.CloseKey; end;
+  finally Registry.Free; end;
+end;
+
 function ReaderAssociationsRegistered(const ExeFile,SoftwareRoot:string):Boolean;
 var Registry:TRegistry;
 begin
@@ -103,29 +130,39 @@ begin
   finally Children.Free; end;
 end;
 
-function UnregisterReaderAssociations(const ExeFile,SoftwareRoot:string):Boolean;
-var Registry:TRegistry; Root,ProgramKey,ClassRoot:string;
+function UnregisterReaderAssociations(const ExeFile,SoftwareRoot:string):TReaderAssociationRemoval;
+var Registry:TRegistry; Root,ProgramKey,ClassRoot,Applications,Path,Command,Choice:string;
 begin
   Root:=RegistrationPath(SoftwareRoot);
   Registry:=TRegistry.Create(KEY_READ or KEY_WRITE or KEY_WOW64_64KEY);
   try
     Registry.RootKey:=HKEY_CURRENT_USER;
-    Result:=OwnPath(Registry,Root,ExeFile);
-    if not Result then Exit;
+    if not OwnPath(Registry,Root,ExeFile) then Exit(rarNone);
     ClassRoot:=SoftwareRoot+'\Classes\'; ProgramKey:=ClassRoot+ReaderProgID;
-    // Never remove somebody else's replacement command, or an association's
-    // default value / protected Windows UserChoice. Only our named candidate.
-    if ReadValue(Registry,ProgramKey+'\shell\open\command','')<>'"'+TPath.GetFullPath(ExeFile)+'" "%1"' then
+    Path:=TPath.GetFullPath(ExeFile);
+    Command:=ReadValue(Registry,ProgramKey+'\shell\open\command','');
+    if (Command<>'') and (Command<>ReadableCommand(Path)) then
       raise ERegistryException.Create('Команда открытия была изменена. Регистрация сохранена.');
+    Result:=rarRemoved;
     for var Ext in ReaderAssociationExtensions([ragBooks,ragDocuments,ragImages,ragArchives]) do
+    begin
+      Choice:=ReadValue(Registry,SoftwareRoot+'\Microsoft\Windows\CurrentVersion\Explorer\FileExts\'+Ext+'\UserChoice','ProgId');
+      if (Choice='') then Choice:=ReadValue(Registry,ClassRoot+Ext,'');
+      if SameText(Choice,ReaderProgID) then Result:=rarDefaultKept;
       if Registry.OpenKey(ClassRoot+Ext+'\OpenWithProgids',False) then
       try Registry.DeleteValue(ReaderProgID); finally Registry.CloseKey; end;
-    if Registry.OpenKey(SoftwareRoot+'\RegisteredApplications',False) then
-    try
-      if Registry.ValueExists(ReaderApp) and (Registry.ReadString(ReaderApp)=Root+'\Capabilities') then
-        Registry.DeleteValue(ReaderApp);
-    finally Registry.CloseKey; end;
-    DeleteOwnedTree(Registry,ProgramKey); DeleteOwnedTree(Registry,Root);
+    end;
+    // Keep serving the existing Windows default until the user chooses another.
+    if Result=rarDefaultKept then
+    begin
+      if Command='' then WriteValue(Registry,ProgramKey+'\shell\open\command','',ReadableCommand(Path));
+    end
+    else DeleteOwnedTree(Registry,ProgramKey);
+    Applications:=SoftwareRoot+'\RegisteredApplications';
+    if SameText(ReadValue(Registry,Applications,ReaderApp),Root+'\Capabilities') and
+      Registry.OpenKey(Applications,False) then
+    try Registry.DeleteValue(ReaderApp); finally Registry.CloseKey; end;
+    DeleteOwnedTree(Registry,Root);
   finally Registry.Free; end;
   if SoftwareRoot='Software' then SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nil,nil);
 end;
@@ -134,7 +171,7 @@ function ReaderContextCommand(const Path:string):string;
 begin Result:='"'+Path+'" --open="%1"'; end;
 
 function ReaderContextMenuRegistered(const ExeFile,SoftwareRoot:string):Boolean;
-var Registry:TRegistry; Path:string;
+var Registry:TRegistry; Path,Key:string;
 begin
   RegistrationPath(SoftwareRoot);
   Path:=TPath.GetFullPath(ExeFile);
@@ -142,14 +179,21 @@ begin
   try
     Registry.RootKey:=HKEY_CURRENT_USER;
     for var Suffix in ComicContextKeys do
-      if not OwnPath(Registry,SoftwareRoot+Suffix,Path) or
-        (ReadValue(Registry,SoftwareRoot+Suffix+'\command','')<>ReaderContextCommand(Path)) then Exit(False);
+    begin
+      Key:=SoftwareRoot+Suffix;
+      if not OwnPath(Registry,Key,Path) or
+        (ReadValue(Registry,Key+'\command','')<>ReaderContextCommand(Path)) or
+        not Registry.OpenKeyReadOnly(Key) then Exit(False);
+      try
+        if not Registry.ValueExists('NeverDefault') then Exit(False);
+      finally Registry.CloseKey; end;
+    end;
     Result:=True;
   finally Registry.Free; end;
 end;
 
 procedure ConfigureReaderContextMenu(const ExeFile:string; Enabled:Boolean; const SoftwareRoot:string);
-var Registry:TRegistry; Key, OldPath, Path:string;
+var Registry:TRegistry; Key,OldPath,Path,Command:string;
 begin
   RegistrationPath(SoftwareRoot);
   Path:=TPath.GetFullPath(ExeFile);
@@ -163,7 +207,8 @@ begin
       Key:=SoftwareRoot+Suffix;
       if not Registry.KeyExists(Key) then Continue;
       OldPath:=ReadValue(Registry,Key,'ReaderPath');
-      if (OldPath='') or (ReadValue(Registry,Key+'\command','')<>ReaderContextCommand(OldPath)) then
+      Command:=ReadValue(Registry,Key+'\command','');
+      if (OldPath='') or ((Command<>'') and (Command<>ReaderContextCommand(OldPath))) then
         raise ERegistryException.Create('Команда Проводника была изменена. Проверьте её перед настройкой.');
     end;
     for var Suffix in ComicContextKeys do
@@ -171,11 +216,12 @@ begin
       Key:=SoftwareRoot+Suffix;
       if Enabled then
       begin
+        WriteValue(Registry,Key,'ReaderPath',Path);
+        WriteValue(Registry,Key+'\command','',ReaderContextCommand(Path));
         WriteValue(Registry,Key,'MUIVerb','Открыть в HomeLibre Reader');
         WriteValue(Registry,Key,'Icon','"'+Path+'",0');
         WriteValue(Registry,Key,'MultiSelectModel','Single');
-        WriteValue(Registry,Key,'ReaderPath',Path);
-        WriteValue(Registry,Key+'\command','',ReaderContextCommand(Path));
+        WriteValue(Registry,Key,'NeverDefault','');
       end
       else if OwnPath(Registry,Key,Path) then DeleteOwnedTree(Registry,Key);
     end;
@@ -184,7 +230,7 @@ begin
 end;
 
 procedure RegisterReaderAssociations(const ExeFile:string; Groups:TReaderAssociationGroups; const SoftwareRoot:string);
-var Registry:TRegistry; Root,Path,ClassRoot:string; Extensions:TArray<string>;
+var Registry:TRegistry; Root,Path,ClassRoot,ProgramKey,Command,OldPath,Application:string; Extensions:TArray<string>;
 begin
   Root:=RegistrationPath(SoftwareRoot); Path:=TPath.GetFullPath(ExeFile);
   Extensions:=ReaderAssociationExtensions(Groups);
@@ -195,12 +241,21 @@ begin
   try
     Registry.RootKey:=HKEY_CURRENT_USER;
     ClassRoot:=SoftwareRoot+'\Classes\';
+    ProgramKey:=ClassRoot+ReaderProgID;
+    OldPath:=ReadValue(Registry,ProgramKey,'ReaderPath');
+    if OldPath='' then OldPath:=ReadValue(Registry,Root,'ReaderPath');
+    Command:=ReadValue(Registry,ProgramKey+'\shell\open\command','');
+    if (Command<>'') and ((OldPath='') or (Command<>ReadableCommand(OldPath))) then
+      raise ERegistryException.Create('Команда открытия была изменена. Проверьте её перед настройкой.');
+    Application:=ReadValue(Registry,SoftwareRoot+'\RegisteredApplications',ReaderApp);
+    if (Application<>'') and not SameText(Application,Root+'\Capabilities') then
+      raise ERegistryException.Create('Имя HomeLibre Reader уже занято другой регистрацией Windows.');
     // A portable move repairs these paths; it never claims the extensions'
     // default values. Publish RegisteredApplications only after all mappings.
-    WriteValue(Registry,ClassRoot+ReaderProgID,'','Книга HomeLibre Reader');
-    WriteValue(Registry,ClassRoot+ReaderProgID,'ReaderPath',Path);
-    WriteValue(Registry,ClassRoot+ReaderProgID+'\DefaultIcon','','"'+Path+'",0');
-    WriteValue(Registry,ClassRoot+ReaderProgID+'\shell\open\command','','"'+Path+'" "%1"');
+    WriteValue(Registry,ProgramKey,'ReaderPath',Path);
+    WriteValue(Registry,ProgramKey+'\shell\open\command','',ReadableCommand(Path));
+    WriteValue(Registry,ProgramKey,'','Книга HomeLibre Reader');
+    WriteValue(Registry,ProgramKey+'\DefaultIcon','','"'+Path+'",0');
     WriteValue(Registry,Root,'ReaderPath',Path);
     WriteValue(Registry,Root+'\Capabilities','ApplicationName','HomeLibre Reader');
     WriteValue(Registry,Root+'\Capabilities','ApplicationDescription','Чтение книг и документов. Некоторые форматы требуют модулей по запросу.');

@@ -106,9 +106,9 @@ Beta 17 посвящена надёжности чтения и конверта
 
 ## HomeLibre Reader
 
-Скачать HomeLibre Reader 3.0 beta 26 для отдельного запуска
-[Windows 64 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.26-Win64.zip) ·
-[Windows 32 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.26-Win32.zip)
+Скачать HomeLibre Reader 3.0 beta 27 для отдельного запуска
+[Windows 64 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.27-Win64.zip) ·
+[Windows 32 бита](https://github.com/Dicur3x/MyHomeLib/releases/download/optional-alreader-2.5.1009.25/HomeLibreReader-3.0.0.27-Win32.zip)
 
 Распакуйте ZIP целиком в отдельную папку, затем запустите `HomeLibreReader.exe`.
 
@@ -116,6 +116,8 @@ HomeLibre Reader можно запустить отдельно, чтобы чи
 каталогизатора и коллекции. Распакуйте архив, запустите **HomeLibreReader.exe**
 и нажмите **Ctrl+O**. Если вы открываете книгу из каталогизатора, он предложит
 установить читалку при первом обращении.
+
+Папки с мангой и обычные ZIP можно перетащить в читалку. Чтобы открывать их по правому клику в Проводнике, в читалке выберите **Настройки → Открытие файлов в Windows… → Добавить команду для папок и ZIP в меню Проводника**. В Windows 11 команда может быть в разделе «Показать дополнительные параметры».
 
 ### Поддерживаемые форматы чтения
 

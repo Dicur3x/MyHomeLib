@@ -1,5 +1,5 @@
 ﻿procedure TestReaderAssociations;
-var Registry:TRegistry; Root,Original,Moved,ClassRoot:string; Names:TStringList;
+var Registry:TRegistry; Root,Original,Moved,ClassRoot,ChoiceKey:string; Names:TStringList;
   Dialog:TReaderAssociationsForm;
   const FolderCommand='Directory\shell\HomeLibre.Reader.OpenComic';
     ZipCommand='SystemFileAssociations\.zip\shell\HomeLibre.Reader.OpenComic';
@@ -30,6 +30,7 @@ begin
   RequireIsolatedRegression;
   Root:='Software\HomeLibreOwnedTests\Associations-'+TGUID.NewGuid.ToString;
   ClassRoot:=Root+'\Classes\'; Original:=ParamStr(0);
+  ChoiceKey:=Root+'\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.epub\UserChoice';
   Moved:=Settings.AppPath+'Читалка в новой папке\HomeLibre Reader.exe';
   ForceDirectories(ExtractFilePath(Moved)); TFile.Copy(Original,Moved,False);
   Registry:=TRegistry.Create(KEY_READ or KEY_WRITE or KEY_WOW64_64KEY);
@@ -38,14 +39,22 @@ begin
     Registry.RootKey:=HKEY_CURRENT_USER;
     Write(ClassRoot+'.epub','','Another.Reader');
     Write(ClassRoot+'.epub\OpenWithProgids','Another.Reader','');
-    Write(Root+'\Explorer\FileExts\.epub\UserChoice','Hash','Protected choice sentinel');
+    Write(ChoiceKey,'Hash','Protected choice sentinel');
+    Write(ChoiceKey,'ProgId','Another.Reader');
     Write(ClassRoot+'Directory\shell','','OriginalFolderAction');
     Write(ClassRoot+'.zip','','Another.Archiver');
     ConfigureReaderContextMenu(Original,True,Root);
     Require(ReaderContextMenuRegistered(Original,Root),'Folder and ZIP context commands were not registered');
     for var Verb in TArray<string>.Create(FolderCommand,ZipCommand) do
+    begin
       Require((Read(ClassRoot+Verb+'\command','')='"'+Original+'" --open="%1"') and
         (Read(ClassRoot+Verb,'MultiSelectModel')='Single'),'Context command did not quote the selected path');
+      Require(Registry.OpenKey(ClassRoot+Verb,False),'Context command key disappeared');
+      try Require(Registry.ValueExists('NeverDefault'),'Explorer may use Read as the default verb');
+      finally Registry.CloseKey; end;
+    end;
+    RemoveTree(ClassRoot+ZipCommand+'\command');
+    Require(not ReaderContextMenuRegistered(Original,Root),'An incomplete ZIP command still appeared installed');
     ConfigureReaderContextMenu(Moved,True,Root);
     ConfigureReaderContextMenu(Original,False,Root);
     Require(ReaderContextMenuRegistered(Moved,Root) and
@@ -65,24 +74,38 @@ begin
         'Supported format was not registered: '+Ext);
     end;
     Require((Names.Count>70) and (Read(ClassRoot+'.epub','')='Another.Reader') and
-      (Read(Root+'\Explorer\FileExts\.epub\UserChoice','Hash')='Protected choice sentinel'),
+      (Read(ChoiceKey,'Hash')='Protected choice sentinel'),
       'Registration overwrote a default application or user choice');
     RegisterReaderAssociations(Moved,[ragBooks],Root);
     Require(ReaderAssociationsRegistered(Moved,Root) and not ReaderAssociationsRegistered(Original,Root) and
       (Read(ClassRoot+'HomeLibre.Reader.Document\shell\open\command','')='"'+Moved+'" "%1"'),
       'Portable move did not repair the Unicode/space executable command');
-    Require(not UnregisterReaderAssociations(Original,Root),'Old portable instance removed the current registration');
+    Require(RegisteredReaderAssociationGroups(Root)=[ragBooks],'The saved association groups were not read back');
+    Require(UnregisterReaderAssociations(Original,Root)=rarNone,'Old portable instance removed the current registration');
     Write(ClassRoot+'HomeLibre.Reader.Document\shell\open\command','','Replaced command');
     var Refused:=False;
     try UnregisterReaderAssociations(Moved,Root); except on E:ERegistryException do Refused:=True; end;
     Require(Refused and ReaderAssociationsRegistered(Moved,Root),'Unregistration removed a modified command');
+    Refused:=False;
+    try RegisterReaderAssociations(Moved,[ragDocuments],Root); except on E:ERegistryException do Refused:=True; end;
+    Require(Refused,'Registration overwrote a modified command');
+    RemoveTree(ClassRoot+'HomeLibre.Reader.Document\shell\open\command');
     RegisterReaderAssociations(Moved,[ragDocuments],Root);
-    Require(Read(Root+'\HomeLibre\ReaderAssociations\Capabilities\FileAssociations','.epub')='',
+    Require((Read(Root+'\HomeLibre\ReaderAssociations\Capabilities\FileAssociations','.epub')='') and
+      (RegisteredReaderAssociationGroups(Root)=[ragDocuments]),
       'Changing groups kept an unwanted association');
-    Require(UnregisterReaderAssociations(Moved,Root) and not ReaderAssociationsRegistered(Moved,Root),
+    Write(ChoiceKey,'ProgId','HomeLibre.Reader.Document');
+    Require((UnregisterReaderAssociations(Moved,Root)=rarDefaultKept) and
+      (Read(ClassRoot+'HomeLibre.Reader.Document\shell\open\command','')='"'+Moved+'" "%1"') and
+      (Read(ChoiceKey,'ProgId')='HomeLibre.Reader.Document') and (RegisteredReaderAssociationGroups(Root)=[]),
+      'Removing the listing broke an existing Windows default');
+    Write(ChoiceKey,'ProgId','Another.Reader');
+    RegisterReaderAssociations(Original,[ragDocuments],Root);
+    Require((UnregisterReaderAssociations(Original,Root)=rarRemoved) and not ReaderAssociationsRegistered(Original,Root) and
+      (Read(ClassRoot+'HomeLibre.Reader.Document\shell\open\command','')=''),
       'Reader registration was not removed');
     Require((Read(ClassRoot+'.epub','')='Another.Reader') and
-      (Read(Root+'\Explorer\FileExts\.epub\UserChoice','Hash')='Protected choice sentinel'),
+      (Read(ChoiceKey,'Hash')='Protected choice sentinel') and (Read(ChoiceKey,'ProgId')='Another.Reader'),
       'Removing registration changed somebody else''s defaults');
     Require(Registry.OpenKey(ClassRoot+'.epub\OpenWithProgids',False),'Removing reader erased Open With');
     try Require(Registry.ValueExists('Another.Reader') and not Registry.ValueExists('HomeLibre.Reader.Document'),
