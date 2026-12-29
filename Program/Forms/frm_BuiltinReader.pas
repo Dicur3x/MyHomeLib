@@ -225,6 +225,7 @@ type
     FFootnoteMemos: array[0..1] of TMemo;
     FIdentity, FSettingsFile, FFileName, FBookTitle, FSourceWarning: string;
     FNormalBounds, FRestoredBounds: TRect;
+    FManagedWindowPlacement: Boolean;
     FFullScreenPlacement: TWindowPlacement;
     FFullScreenBorder: TFormBorderStyle;
     FOnFullScreenModeChanged: TNotifyEvent;
@@ -489,6 +490,8 @@ type
     procedure ToggleInterface;
     property InterfaceHidden: Boolean read FInterfaceHidden;
     procedure ToggleFullScreen;
+    function WindowedPlacement: TWindowPlacement;
+    property ManagedWindowPlacement: Boolean read FManagedWindowPlacement write FManagedWindowPlacement;
     property FullScreenMode: Boolean read FFullScreen;
     property OnFullScreenModeChanged: TNotifyEvent read FOnFullScreenModeChanged write FOnFullScreenModeChanged;
     property OnInterfaceModeChanged: TNotifyEvent read FOnInterfaceModeChanged write FOnInterfaceModeChanged;
@@ -1094,7 +1097,8 @@ begin
       if Assigned(BeforeLoadForProfile) then BeforeLoadForProfile();
       {$ENDIF}
       if Terminated then Exit;
-      if IsRasterReaderFormat(ExtractFileExt(FFileName)) then Pages:=TReaderRaster.Create(FFileName,FRasterEdge,False,True)
+      if DirectoryExists(FFileName) or IsRasterReaderFormat(ExtractFileExt(FFileName)) then
+        Pages:=TReaderRaster.Create(FFileName,FRasterEdge,False,True)
       else
       begin
         Canceled:=function: Boolean begin Result:=Terminated; end;
@@ -2042,12 +2046,12 @@ begin
   FStartPosition:=StartPosition;
   FInitialSearch:=InitialSearch;
   FTextEncoding:=rteAutomatic;
-  FEncodingMenu.Visible:=ReaderSupportsTextEncoding(FFileName);
+  FEncodingMenu.Visible:=not DirectoryExists(FFileName) and ReaderSupportsTextEncoding(FFileName);
   Caption:='HomeLibre — '+BookTitle+' — Читалка';
   RestoreSettings;
   RefreshWindowTheme;
   ReloadAnnotations;
-  if SameText(ExtractFileExt(FileName),'.pdf') then
+  if SameText(ExtractFileExt(FileName),'.pdf') and not DirectoryExists(FileName) then
   begin
     FPDF:=TReaderPDFAsync.Create(PDFLibrary,FileName); FLength:=FPDF.PageCount;
     for Chapter in FPDF.Chapters do
@@ -7795,7 +7799,8 @@ begin
   end;
   UpdateProgressVisibility;
   if Assigned(FOnFullScreenModeChanged) then FOnFullScreenModeChanged(Self);
-  RefreshWindowTheme; FSurface.SetFocus;
+  RefreshWindowTheme;
+  if FSurface.CanFocus then FSurface.SetFocus;
 end;
 
 procedure TfrmBuiltinReader.ToggleInterface;
@@ -7803,6 +7808,14 @@ begin InterfaceClick(nil); end;
 
 procedure TfrmBuiltinReader.ToggleFullScreen;
 begin FullScreenClick(nil); end;
+
+function TfrmBuiltinReader.WindowedPlacement: TWindowPlacement;
+begin
+  if FFullScreen and not Assigned(FOnFullScreenModeChanged) then Exit(FFullScreenPlacement);
+  Result:=Default(TWindowPlacement);
+  Result.length:=SizeOf(Result);
+  if not GetWindowPlacement(Handle,@Result) then RaiseLastOSError;
+end;
 
 procedure TfrmBuiltinReader.ConfigureNavigationKeys(Sender: TObject);
 var Dialog: TReaderNavigationDialog; Ini: TMemIniFile; Action: TReaderNavigation;
@@ -7994,14 +8007,17 @@ begin
         FSearchWord.Checked:=Ini.ReadBool('Reader','SearchWord',False);
         FSearchAll.Checked:=Ini.ReadBool('Reader','SearchAll',False);
       finally FUpdatingSearch:=False; end;
-      Work:=Screen.WorkAreaRect;
-      Bounds:=Rect(Ini.ReadInteger('Reader','Left',Work.Left+80),Ini.ReadInteger('Reader','Top',Work.Top+50),0,0);
-      Bounds.Width:=EnsureRange(Ini.ReadInteger('Reader','Width',820),520,Max(520,Work.Width));
-      Bounds.Height:=EnsureRange(Ini.ReadInteger('Reader','Height',680),360,Max(360,Work.Height));
-      Bounds.Offset(EnsureRange(Bounds.Left,Work.Left,Max(Work.Left,Work.Right-Bounds.Width))-Bounds.Left,
-        EnsureRange(Bounds.Top,Work.Top,Max(Work.Top,Work.Bottom-Bounds.Height))-Bounds.Top);
-      Self.Position:=poDesigned;
-      BoundsRect:=Bounds; FRestoredBounds:=Bounds;
+      if not FManagedWindowPlacement then
+      begin
+        Work:=Screen.WorkAreaRect;
+        Bounds:=Rect(Ini.ReadInteger('Reader','Left',Work.Left+80),Ini.ReadInteger('Reader','Top',Work.Top+50),0,0);
+        Bounds.Width:=EnsureRange(Ini.ReadInteger('Reader','Width',820),520,Max(520,Work.Width));
+        Bounds.Height:=EnsureRange(Ini.ReadInteger('Reader','Height',680),360,Max(360,Work.Height));
+        Bounds.Offset(EnsureRange(Bounds.Left,Work.Left,Max(Work.Left,Work.Right-Bounds.Width))-Bounds.Left,
+          EnsureRange(Bounds.Top,Work.Top,Max(Work.Top,Work.Bottom-Bounds.Height))-Bounds.Top);
+        Self.Position:=poDesigned;
+        BoundsRect:=Bounds; FRestoredBounds:=Bounds;
+      end;
     end
     else
     begin
@@ -8031,10 +8047,13 @@ begin
   if FSettingsFile='' then Exit;
   Ini:=TMemIniFile.Create(FSettingsFile,TEncoding.UTF8);
   try
-    if FFullScreen then Bounds:=FNormalBounds
-    else if WindowState<>wsNormal then Bounds:=FRestoredBounds else Bounds:=BoundsRect;
-    Ini.WriteInteger('Reader','Left',Bounds.Left); Ini.WriteInteger('Reader','Top',Bounds.Top);
-    Ini.WriteInteger('Reader','Width',Bounds.Width); Ini.WriteInteger('Reader','Height',Bounds.Height);
+    if not FManagedWindowPlacement then
+    begin
+      if FFullScreen then Bounds:=FNormalBounds
+      else if WindowState<>wsNormal then Bounds:=FRestoredBounds else Bounds:=BoundsRect;
+      Ini.WriteInteger('Reader','Left',Bounds.Left); Ini.WriteInteger('Reader','Top',Bounds.Top);
+      Ini.WriteInteger('Reader','Width',Bounds.Width); Ini.WriteInteger('Reader','Height',Bounds.Height);
+    end;
     Ini.WriteInteger('Reader','FontSize',FFontSize);
     Ini.WriteString('Reader','DictionaryExecutable',FDictionaryExecutable);
     Ini.WriteBool('Reader','BookFormatting',FBookFormatting);

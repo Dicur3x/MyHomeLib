@@ -2,7 +2,7 @@
 
 interface
 
-uses System.Classes, System.SysUtils, Winapi.Messages, Vcl.Forms, Vcl.Controls, Vcl.Menus, Vcl.StdCtrls,
+uses System.Classes, System.SysUtils, System.Types, Winapi.Messages, Vcl.Forms, Vcl.Controls, Vcl.Menus, Vcl.StdCtrls,
   Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ImgList, System.IniFiles, System.Generics.Collections, unit_Globals, frm_ProgramUpdate,
   System.Threading, unit_ReaderSession, unit_BookSaveContinuation,
   unit_ReaderAnnotations, unit_FileBooks;
@@ -44,9 +44,15 @@ type
     FRestarting, FDirectLaunch: Boolean;
     FNextCleanupCheck: UInt64;
     FReaderClosedActive, FExitViaMenu, FHostCloseRequested: Boolean;
+    FDefaultWindowSize: TPoint;
+    FDefaultWindowPPI: Integer;
+    FCustomWindowSize: Boolean;
     FPreviousViewClose: TCloseEvent;
     FSaveContinuation: TBookSaveContinuation;
     FResumingSave: Boolean;
+    procedure RestoreReaderWindow(View: TForm; const Source: string);
+    procedure SaveReaderWindow(View: TForm);
+    procedure OpenMaximized(Sender: TObject);
     procedure ResumeBookSave(var Message: TMessage); message WM_RESUME_BOOK_SAVE;
     procedure BeginSession(const RequestFile: string);
     procedure SendSessionState(const State: string; const ErrorText: string = '');
@@ -118,7 +124,7 @@ var ReaderHost: TfrmReaderHost;
 
 implementation
 
-uses System.IOUtils, System.JSON, System.Math, System.NetEncoding, Vcl.Dialogs, Vcl.Imaging.jpeg,
+uses System.IOUtils, System.Hash, System.JSON, System.Math, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Imaging.jpeg,
   Vcl.Graphics, Winapi.Windows, Winapi.ShellAPI, unit_Settings, unit_AtomicIniFile, unit_FileMutex,
   unit_ReaderCache, unit_ReaderDocument, unit_ReaderFormats, unit_ReaderRaster, unit_BookCache,
   unit_BookSendOptions, unit_BookExportResults, unit_ComponentUpdates,
@@ -130,9 +136,12 @@ uses System.IOUtils, System.JSON, System.Math, System.NetEncoding, Vcl.Dialogs, 
 type
   TStandaloneBookReader = class(TfrmBuiltinReader)
   private
+    FRestoreFullScreen, FRestoreMaximized: Boolean;
+    procedure WMRestoreWindowMode(var Message: TMessage); message WM_APP+821;
     procedure WMDropFiles(var Message: TWMDropFiles); message WM_DROPFILES;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
+    procedure DoShow; override;
   end;
   TStandaloneStoryReader = class(TfrmStoryReader)
   private
@@ -144,6 +153,7 @@ type
 const
   MR_CATALOGUE_RECENT = 101;
   MR_CATALOGUE_NEXT_VOLUME = 102;
+  ReaderWindowSection = 'ReaderWindow';
 
 function ArchiveMembersJSON(const Members: TArray<string>): string;
 var Entries: TJSONArray;
@@ -153,6 +163,25 @@ begin
     for var Member in Members do Entries.Add(Member);
     Result:=Entries.ToJSON;
   finally Entries.Free; end;
+end;
+
+function ReaderSourceExists(const Source: string): Boolean;
+begin
+  Result:=(Source<>'') and (FileExists(Source) or DirectoryExists(Source));
+end;
+
+function StandaloneSourceBook(const Source: string): TBookRecord;
+var Folder: string;
+begin
+  if not DirectoryExists(Source) then Exit(FileBook(Source));
+  Folder:=ExcludeTrailingPathDelimiter(TPath.GetFullPath(Source));
+  Result:=Default(TBookRecord);
+  Result.BookKey:=CreateBookKey(1,0); Result.NodeType:=ntBookInfo;
+  Result.CollectionRoot:=ExtractFilePath(Folder);
+  Result.FileName:=ExtractFileName(Folder);
+  Result.Title:=Result.FileName;
+  Result.LibID:='local-file:comic-folder:'+THashSHA2.GetHashString(Folder);
+  Include(Result.BookProps,bpIsLocal);
 end;
 
 function StandaloneHistory(const Book: TBookRecord; const Members: TArray<string>): string;
@@ -190,9 +219,9 @@ begin
   Ini:=TMemIniFile.Create(SettingsFile,TEncoding.UTF8);
   try
     FileName:=Ini.ReadString(Section,'StandaloneFile','');
-    if (FileName='') or not TPath.IsPathRooted(FileName) or not FileExists(FileName) then Exit;
+    if (FileName='') or not TPath.IsPathRooted(FileName) or not ReaderSourceExists(FileName) then Exit;
     if not TryArchiveMembers(Ini.ReadString(Section,'StandaloneArchive','[]'),Members) then Exit;
-    var Book:=FileBook(FileName);
+    var Book:=StandaloneSourceBook(FileName);
     Result:=(ReaderNoteIdentity(StandaloneHistory(Book,Members))=BookID) or
       (ReaderNoteIdentity(ReaderHistoryName(Book,''))=BookID);
   finally Ini.Free; end;
@@ -230,6 +259,27 @@ begin
   Params.ExStyle:=(Params.ExStyle or WS_EX_APPWINDOW or WS_EX_ACCEPTFILES) and not WS_EX_TOOLWINDOW;
 end;
 
+procedure TStandaloneBookReader.DoShow;
+begin
+  inherited;
+  if FRestoreFullScreen or FRestoreMaximized then PostMessage(Handle,WM_APP+821,0,0);
+end;
+
+procedure TStandaloneBookReader.WMRestoreWindowMode(var Message: TMessage);
+begin
+  if not Visible then Exit;
+  if FRestoreMaximized then
+  begin
+    FRestoreMaximized:=False;
+    WindowState:=wsMaximized;
+  end;
+  if FRestoreFullScreen then
+  begin
+    FRestoreFullScreen:=False;
+    if not FullScreenMode then ToggleFullScreen;
+  end;
+end;
+
 procedure TStandaloneStoryReader.CreateParams(var Params: TCreateParams);
 begin
   inherited;
@@ -264,7 +314,7 @@ begin
   Ini:=TMemIniFile.Create(Settings.SettingsFileName,TEncoding.UTF8);
   try
     Value:=Ini.ReadString('ReaderSession','PendingFile','');
-    if FileExists(Value) then FNextFile:=Value;
+    if ReaderSourceExists(Value) then FNextFile:=Value;
     Value:=Ini.ReadString('ReaderSession','PendingSession','');
     if FileExists(Value) then begin FNextSession:=Value; FNextFile:=''; end;
     Value:=Ini.ReadString('ReaderSession','PendingNoteBook','');
@@ -372,7 +422,7 @@ begin
     Item.Name:='ReaderAllNotesMenu';
   end;
   Add('Сохранить как…',ShortCut(Ord('S'),[ssCtrl,ssShift]),SaveClick);
-  Item.Enabled:=Form<>FHomeView;
+  Item.Enabled:=(Form<>FHomeView) and (FExportBook.FileName<>'');
   Add('-',0,nil); Add('Закрыть читалку',ShortCut(VK_F4,[ssAlt]),ExitClick);
   SettingsMenu:=TMenuItem.Create(Menu); SettingsMenu.Caption:='Настройки'; Menu.Items.Add(SettingsMenu);
   Item:=TMenuItem.Create(Menu); Item.Caption:='Кэш книг…'; Item.OnClick:=CacheSettingsClick;
@@ -432,7 +482,7 @@ const Formats =
   'DOCX, ODT — текстовые документы.'+sLineBreak+
   'TXT, FAQ, WRI, RTF, MD, MARKDOWN — текст и разметка.'+sLineBreak+
   'HTML, HTM, SHTML, XHTML, MHT, MHTML — веб-документы.'+sLineBreak+
-  'JPG, JPEG, PNG, GIF, BMP — изображения. CBZ — комиксы с такими страницами.'+sLineBreak+sLineBreak+
+  'JPG, JPEG, PNG, GIF, BMP — изображения. Комиксы открываются из CBZ, ZIP с изображениями или папки со страницами.'+sLineBreak+sLineBreak+
   'Модули, которые читалка предложит при открытии'+sLineBreak+
   'SM — интерактивные книги с выбором ответов. Нужен BookProcessing.'+sLineBreak+
   'PDF — PDFium.'+sLineBreak+
@@ -508,13 +558,13 @@ begin
     Files:=ReadDroppedImportFiles(Message.Drop);
   finally DragFinish(Message.Drop); end;
   if Length(Files)=0 then Exit;
-  if (Length(Files)<>1) or not FileExists(Files[0]) then
+  if (Length(Files)<>1) or not ReaderSourceExists(Files[0]) then
   begin
-    MessageDlg('Перетащите один файл книги или архива.',mtInformation,[mbOK],0);
+    MessageDlg('Перетащите одну книгу, архив или папку с изображениями.',mtInformation,[mbOK],0);
     Exit;
   end;
   if ConfirmBookOpen(Target,'ReaderDroppedBookDialog','Открыть книгу',
-    'Открыть этот файл в читалке?',ExtractFileName(Files[0]),'Отмена') and
+    'Открыть в читалке?',ExtractFileName(ExcludeTrailingPathDelimiter(Files[0])),'Отмена') and
     not FExitRequested and not FHostCloseRequested and not FRestarting then OpenFile(Files[0]);
 end;
 
@@ -531,6 +581,121 @@ begin
   if Assigned(FView) then begin FView.ModalResult:=mrRetry; FView.Close; end;
 end;
 
+procedure TfrmReaderHost.RestoreReaderWindow(View: TForm; const Source: string);
+var Ini: TMemIniFile; Bounds, Work: TRect; Target: TMonitor;
+  X, Y, W, H, PPI, SavedPPI: Integer; SavedPosition, Maximize: Boolean;
+  Ext: string;
+begin
+  Ini:=TMemIniFile.Create(Settings.SettingsFileName,TEncoding.UTF8);
+  try
+    SavedPosition:=Ini.ReadBool(ReaderWindowSection,'Placed',False);
+    X:=EnsureRange(Ini.ReadInteger(ReaderWindowSection,'Left',0),-1000000,1000000);
+    Y:=EnsureRange(Ini.ReadInteger(ReaderWindowSection,'Top',0),-1000000,1000000);
+    if SavedPosition then Target:=Screen.MonitorFromPoint(Point(X,Y),mdNearest)
+    else Target:=Screen.MonitorFromPoint(Mouse.CursorPos,mdNearest);
+    Work:=Target.WorkareaRect;
+    PPI:=Target.PixelsPerInch;
+    W:=MulDiv(820,PPI,96); H:=MulDiv(680,PPI,96);
+    Ext:=LowerCase(ExtractFileExt(Source));
+    if DirectoryExists(Source) or MatchText(Ext,['.cbz','.cbr','.cb7']) then
+      H:=Max(H,MulDiv(Work.Height,92,100))
+    else if MatchText(Ext,['.pdf','.djvu','.djv','.dju','.djm','.djvm','.tif','.tiff']) then
+    begin
+      W:=MulDiv(900,PPI,96);
+      H:=Max(H,MulDiv(Work.Height,85,100));
+    end;
+    W:=Min(W,Work.Width); H:=Min(H,Work.Height);
+    FDefaultWindowSize:=Point(W,H); FDefaultWindowPPI:=PPI;
+    SavedPPI:=EnsureRange(Ini.ReadInteger(ReaderWindowSection,'PPI',96),48,768);
+    FCustomWindowSize:=Ini.ReadBool(ReaderWindowSection,'CustomSize',False);
+    if FCustomWindowSize then
+    begin
+      W:=Min(Work.Width,Max(MulDiv(640,PPI,96),MulDiv(
+        EnsureRange(Ini.ReadInteger(ReaderWindowSection,'Width',820),1,32768),PPI,SavedPPI)));
+      H:=Min(Work.Height,Max(MulDiv(360,PPI,96),MulDiv(
+        EnsureRange(Ini.ReadInteger(ReaderWindowSection,'Height',680),1,32768),PPI,SavedPPI)));
+    end;
+    if not SavedPosition then
+    begin
+      X:=Work.Left+(Work.Width-W) div 2; Y:=Work.Top+(Work.Height-H) div 2;
+    end;
+    X:=EnsureRange(X,Work.Left,Work.Right-W); Y:=EnsureRange(Y,Work.Top,Work.Bottom-H);
+    Bounds:=Rect(X,Y,X+W,Y+H);
+    Maximize:=Ini.ReadBool(ReaderWindowSection,'Maximized',False);
+    if View is TStandaloneBookReader then
+    begin
+      TStandaloneBookReader(View).FRestoreMaximized:=Maximize;
+      TStandaloneBookReader(View).FRestoreFullScreen:=Ini.ReadBool(ReaderWindowSection,'FullScreen',False);
+    end
+    else if Maximize then View.OnShow:=OpenMaximized;
+  finally Ini.Free; end;
+  View.Position:=poDesigned;
+  View.WindowState:=wsNormal;
+  if View.CurrentPPI<>PPI then View.ScaleForPPI(PPI);
+  View.BoundsRect:=Bounds;
+  // Maximize after the normal window has been shown. Setting WS_MAXIMIZE on
+  // a hidden form can keep Windows from recording the requested restore size.
+end;
+
+procedure TfrmReaderHost.OpenMaximized(Sender: TObject);
+begin
+  TForm(Sender).OnShow:=nil;
+  PostMessage(TForm(Sender).Handle,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+end;
+
+procedure TfrmReaderHost.SaveReaderWindow(View: TForm);
+var Ini: TMemIniFile; Lock: TFileMutex; Placement: TWindowPlacement;
+  Bounds, Work: TRect; Target: TMonitor; FullScreen, Maximized: Boolean; PPI: Integer;
+begin
+  try
+    FullScreen:=(View is TStandaloneBookReader) and TStandaloneBookReader(View).FullScreenMode;
+    if View is TStandaloneBookReader then Placement:=TStandaloneBookReader(View).WindowedPlacement
+    else
+    begin
+      Placement:=Default(TWindowPlacement); Placement.length:=SizeOf(Placement);
+      if not GetWindowPlacement(View.Handle,@Placement) then RaiseLastOSError;
+    end;
+    Maximized:=(Placement.showCmd=SW_SHOWMAXIMIZED) or
+      ((Placement.showCmd=SW_SHOWMINIMIZED) and (Placement.flags and WPF_RESTORETOMAXIMIZED<>0));
+    if not FullScreen and not IsZoomed(View.Handle) and not IsIconic(View.Handle) then
+      Bounds:=View.BoundsRect
+    else
+    begin
+      Bounds:=Placement.rcNormalPosition;
+      Target:=Screen.MonitorFromRect(Bounds,mdNearest);
+      Work:=Target.WorkareaRect;
+      Bounds.Offset(Work.Left-Target.Left,Work.Top-Target.Top);
+    end;
+    if Bounds.IsEmpty then Exit;
+    PPI:=Screen.MonitorFromRect(Bounds,mdNearest).PixelsPerInch;
+    Lock:=TFileMutex.Create(Settings.SettingsFileName);
+    try
+      for var Attempt:=1 to 10 do
+      begin
+        if Lock.TryAcquire then Break;
+        Sleep(10);
+      end;
+      if not Lock.Acquired then raise EWriteError.Create('Настройки окна читалки заняты.');
+      Ini:=TMemIniFile.Create(Settings.SettingsFileName,TEncoding.UTF8);
+      try
+        Ini.WriteBool(ReaderWindowSection,'Placed',True);
+        Ini.WriteInteger(ReaderWindowSection,'Left',Bounds.Left);
+        Ini.WriteInteger(ReaderWindowSection,'Top',Bounds.Top);
+        Ini.WriteInteger(ReaderWindowSection,'Width',Bounds.Width);
+        Ini.WriteInteger(ReaderWindowSection,'Height',Bounds.Height);
+        Ini.WriteInteger(ReaderWindowSection,'PPI',PPI);
+        if FDefaultWindowPPI>0 then
+          Ini.WriteBool(ReaderWindowSection,'CustomSize',FCustomWindowSize or
+            (Abs(Bounds.Width-MulDiv(FDefaultWindowSize.X,PPI,FDefaultWindowPPI))>2) or
+            (Abs(Bounds.Height-MulDiv(FDefaultWindowSize.Y,PPI,FDefaultWindowPPI))>2));
+        Ini.WriteBool(ReaderWindowSection,'Maximized',Maximized);
+        Ini.WriteBool(ReaderWindowSection,'FullScreen',FullScreen);
+        SaveMemIniFileAtomically(Ini);
+      finally Ini.Free; end;
+    finally Lock.Free; end;
+  except on E: Exception do LogDiagnosticError('reader-window-placement',E); end;
+end;
+
 procedure TfrmReaderHost.ShowStartPage;
 var Reader: TStandaloneBookReader; Page, OpenArea: TPanel; Heading, DropHint: TLabel;
   OpenButton: TButton; Margin: Integer;
@@ -542,6 +707,7 @@ begin
     Reader:=TStandaloneBookReader.Create(Self);
     FHomeView:=Reader;
     Reader.Caption:='HomeLibre Reader';
+    Reader.ManagedWindowPlacement:=True;
     Reader.PopupMode:=pmNone; Reader.PopupParent:=nil;
     Reader.OnCloseQuery:=HomeCloseQuery;
     Reader.ShowInTaskBar:=True;
@@ -556,7 +722,7 @@ begin
     OpenButton.Name:='ReaderOpenFile'; OpenButton.Caption:='Открыть книгу…';
     OpenButton.SetBounds(12,10,174,29); OpenButton.OnClick:=OpenClick;
     DropHint:=TLabel.Create(OpenArea); DropHint.Parent:=OpenArea; DropHint.Left:=12; DropHint.Top:=49;
-    DropHint.Caption:='Или перетащите сюда книгу или архив';
+    DropHint.Caption:='Или перетащите сюда книгу, архив или папку со страницами';
 
     Heading:=TLabel.Create(Page); Heading.Parent:=Page; Heading.Align:=alTop;
     Heading.Top:=OpenArea.Height; Heading.AutoSize:=False; Heading.Height:=32; Heading.Layout:=tlCenter;
@@ -581,6 +747,7 @@ begin
     Reader.ActiveControl:=FHomeList;
   end;
   RefreshRecentView;
+  if not FHomeView.Visible then RestoreReaderWindow(FHomeView,'');
   FHomeView.Show;
 end;
 
@@ -715,9 +882,9 @@ begin
     // Old profiles only kept the last ten paths. Never guess a book by
     // title or use the shared identity of a loose multi-book archive.
     for var Recent in FRecent do
-      if FileExists(Recent.FileName) and not IsReaderContainer(Recent.FileName) then
+      if ReaderSourceExists(Recent.FileName) and not IsReaderContainer(Recent.FileName) then
         try
-          if ReaderNoteIdentity(StandaloneHistory(FileBook(Recent.FileName),nil))=Note.BookID then
+          if ReaderNoteIdentity(StandaloneHistory(StandaloneSourceBook(Recent.FileName),nil))=Note.BookID then
           begin QueueFile(Recent.FileName,Note,nil); Exit; end;
         except on E: EStreamError do LogDiagnosticError('reader-note-source',E); end;
   except on E: Exception do LogDiagnosticError('reader-note-source',E); end;
@@ -982,6 +1149,7 @@ var PID: DWORD;
 begin
   PID:=0; GetWindowThreadProcessId(GetForegroundWindow,PID);
   if Assigned(FPreviousViewClose) then FPreviousViewClose(Sender,Action);
+  if Action<>caNone then SaveReaderWindow(TForm(Sender));
   FReaderClosedActive:=(Action<>caNone) and (PID=GetCurrentProcessId);
 end;
 
@@ -1067,11 +1235,12 @@ begin
   try
     FOpenedMembers:=nil; FArchiveAmbiguous:=False; OnArchiveOpened:=nil;
     if (FSession.ID<>'') and ReaderSessionSourceMatches(FSession,FileName) then FBook:=FSession.Book
-    else FBook:=FileBook(FileName);
+    else FBook:=StandaloneSourceBook(FileName);
     FCurrentFile:=FileName;
     if FSession.OriginalSource<>'' then FCurrentFile:=FSession.OriginalSource;
     if FBook.Title='' then FBook.Title:=ExtractFileName(FileName);
     FExportBook:=Default(TBookRecord);
+    if DirectoryExists(FileName) then begin Display(FileName); Exit; end;
     if FSession.ID='' then OnArchiveOpened:=
       procedure(Selection: TReaderArchiveSelection)
       begin
@@ -1122,16 +1291,20 @@ end;
 
 procedure TfrmReaderHost.Display(const FileName: string);
 var Identity, SettingsFile, Required, Container, Member: string;
-  ViewInput, ExportInput: TStream; WasVisible, Standalone: Boolean; StartPosition: Integer;
+  ViewInput, ExportInput: TStream; WasVisible, Standalone, Folder: Boolean; StartPosition: Integer;
 begin
   FDisplaying:=True; Required:=''; ViewInput:=nil; ExportInput:=nil; WasVisible:=Visible;
   try
    try
     // Keep the displayed payload and Save As input alive during explicit
     // cache cleanup, including after their short preparation pins expire.
-    ViewInput:=OpenCachedBookFile(FileName);
-    ExportInput:=OpenCachedBookFile(FExportBook.GetBookFileName);
-    PinReaderCacheFile(FileName);
+    Folder:=DirectoryExists(FileName);
+    if not Folder then
+    begin
+      ViewInput:=OpenCachedBookFile(FileName);
+      ExportInput:=OpenCachedBookFile(FExportBook.GetBookFileName);
+      PinReaderCacheFile(FileName);
+    end;
     Identity:=ReaderHistoryName(FBook,''); SettingsFile:=ResolveReaderSettingsFile(Settings.DataDir);
     Standalone:=IsStandaloneBook;
     FStandaloneTitlePending:=Standalone;
@@ -1155,7 +1328,8 @@ begin
         try BindStandaloneNoteSource(SettingsFile,FCurrentFile,FBook,FOpenedMembers,FArchiveAmbiguous,Identity);
         except on E: Exception do LogDiagnosticError('reader-note-source-save',E); end;
     end;
-    if SameText(ExtractFileExt(FileName),'.sm') then
+    if Assigned(FHomeView) and FHomeView.Visible then SaveReaderWindow(FHomeView);
+    if not Folder and SameText(ExtractFileExt(FileName),'.sm') then
     begin
       Container:=''; if SameText(ExtractFileExt(FCurrentFile),'.zip') then Container:=FCurrentFile;
       Member:='';
@@ -1163,23 +1337,31 @@ begin
       else if (Container<>'') and (FSession.ID<>'') then Member:=FBook.FileName+FBook.FileExt;
       FView:=TStandaloneStoryReader.CreateStory(Self,Settings.AppPath,FileName,FBook.Title,Identity,
         SettingsFile,Settings.AppPath+'tools\pdfium\pdfium.dll',Container,Member,ExtractFileDir(FCurrentFile));
+      RestoreReaderWindow(TForm(FView),FileName);
     end
     else
     begin
-      Required:=RequiredReaderComponent(Settings.AppPath,ExtractFileExt(FileName));
-      if Required<>'' then begin MissingComponent(Required); Exit; end;
-      if not ReaderSupportsReflow(FileName) and not SameText(ExtractFileExt(FileName),'.pdf') then
-        raise Exception.Create('Не удалось подготовить этот формат для чтения.');
+      if not Folder then
+      begin
+        Required:=RequiredReaderComponent(Settings.AppPath,ExtractFileExt(FileName));
+        if Required<>'' then begin MissingComponent(Required); Exit; end;
+        if not ReaderSupportsReflow(FileName) and not SameText(ExtractFileExt(FileName),'.pdf') then
+          raise Exception.Create('Не удалось подготовить этот формат для чтения.');
+      end;
       if Assigned(FHomeView) then
       begin
         FView:=FHomeView; FHomeView:=nil;
         FHomeList:=nil; FHomeImages:=nil; FHomeStatus:=nil;
         TForm(FView).OnCloseQuery:=nil;
+        if TfrmBuiltinReader(FView).FullScreenMode then TfrmBuiltinReader(FView).ToggleFullScreen;
+        FView.Hide;
         TfrmBuiltinReader(FView).RemoveStartPage;
         TForm(FView).Menu.Free; TForm(FView).Menu:=nil;
       end
       else FView:=TStandaloneBookReader.Create(Self);
-      FCanFollowComic:=Standalone and (Length(FOpenedMembers)=0) and (FSession.OriginalMember='') and
+      TfrmBuiltinReader(FView).ManagedWindowPlacement:=True;
+      RestoreReaderWindow(TForm(FView),FileName);
+      FCanFollowComic:=Standalone and not Folder and (Length(FOpenedMembers)=0) and (FSession.OriginalMember='') and
         (Pos('|'+LowerCase(ExtractFileExt(FileName))+'|','|.cbz|.cbr|.cb7|')>0);
       if (FCanFollowComic or (FSession.NextVolume.Book.Key.BookID>0)) and FOfferFollowingComic then
         TfrmBuiltinReader(FView).OnReadPastEnd:=LookForFollowingBook;
@@ -1193,7 +1375,7 @@ begin
     end;
     TForm(FView).PopupMode:=pmNone; TForm(FView).PopupParent:=nil;
     FView.Caption:='HomeLibre Reader — '+FBook.Title;
-    SaveRestartState(Identity,SettingsFile,Member);
+    if not Folder then SaveRestartState(Identity,SettingsFile,Member);
     InstallMenu(TForm(FView));
     RecordComponentUse('HomeLibReader');
     SendSessionState('displaying');
@@ -1417,7 +1599,8 @@ begin
     FExitRequested:=True;
     SetStatus('Отмена подготовки книги…');
   end;
-  if not CanClose then FHostCloseRequested:=True;
+  if not CanClose then FHostCloseRequested:=True
+  else if Assigned(FHomeView) and FHomeView.Visible then SaveReaderWindow(FHomeView);
 end;
 
 end.

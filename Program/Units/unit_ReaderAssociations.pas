@@ -15,6 +15,8 @@ function UnregisterReaderAssociations(const ExeFile:string;
 function ReaderAssociationsRegistered(const ExeFile:string;
   const SoftwareRoot:string = 'Software'):Boolean;
 function ReaderDefaultAppsURI:string;
+function ReaderContextMenuRegistered(const ExeFile:string; const SoftwareRoot:string = 'Software'):Boolean;
+procedure ConfigureReaderContextMenu(const ExeFile:string; Enabled:Boolean; const SoftwareRoot:string = 'Software');
 
 implementation
 
@@ -23,6 +25,9 @@ uses Winapi.Windows, System.Win.Registry, System.IOUtils, System.Classes, Winapi
 const ReaderApp = 'HomeLibre.Reader';
   ReaderProgID = 'HomeLibre.Reader.Document';
   ReaderKey = '\HomeLibre\ReaderAssociations';
+  ComicContextKeys: array[0..1] of string = (
+    '\Classes\Directory\shell\HomeLibre.Reader.OpenComic',
+    '\Classes\SystemFileAssociations\.zip\shell\HomeLibre.Reader.OpenComic');
 
 function ReaderAssociationExtensions(Groups:TReaderAssociationGroups):TArray<string>;
 var Text:string;
@@ -51,13 +56,17 @@ begin
 end;
 
 function ReadValue(Registry:TRegistry; const Key,Name:string):string;
+var Access: LongWord;
 begin
   Result:='';
-  if Registry.OpenKeyReadOnly(Key) then
+  Access:=Registry.Access;
   try
-    if Registry.ValueExists(Name) and (Registry.GetDataType(Name) in [rdString,rdExpandString]) then
-      Result:=Registry.ReadString(Name);
-  finally Registry.CloseKey; end;
+    if Registry.OpenKeyReadOnly(Key) then
+    try
+      if Registry.ValueExists(Name) and (Registry.GetDataType(Name) in [rdString,rdExpandString]) then
+        Result:=Registry.ReadString(Name);
+    finally Registry.CloseKey; end;
+  finally Registry.Access:=Access; end;
 end;
 
 procedure WriteValue(Registry:TRegistry; const Key,Name,Value:string);
@@ -117,6 +126,59 @@ begin
         Registry.DeleteValue(ReaderApp);
     finally Registry.CloseKey; end;
     DeleteOwnedTree(Registry,ProgramKey); DeleteOwnedTree(Registry,Root);
+  finally Registry.Free; end;
+  if SoftwareRoot='Software' then SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nil,nil);
+end;
+
+function ReaderContextCommand(const Path:string):string;
+begin Result:='"'+Path+'" --open="%1"'; end;
+
+function ReaderContextMenuRegistered(const ExeFile,SoftwareRoot:string):Boolean;
+var Registry:TRegistry; Path:string;
+begin
+  RegistrationPath(SoftwareRoot);
+  Path:=TPath.GetFullPath(ExeFile);
+  Registry:=TRegistry.Create(KEY_READ or KEY_WOW64_64KEY);
+  try
+    Registry.RootKey:=HKEY_CURRENT_USER;
+    for var Suffix in ComicContextKeys do
+      if not OwnPath(Registry,SoftwareRoot+Suffix,Path) or
+        (ReadValue(Registry,SoftwareRoot+Suffix+'\command','')<>ReaderContextCommand(Path)) then Exit(False);
+    Result:=True;
+  finally Registry.Free; end;
+end;
+
+procedure ConfigureReaderContextMenu(const ExeFile:string; Enabled:Boolean; const SoftwareRoot:string);
+var Registry:TRegistry; Key, OldPath, Path:string;
+begin
+  RegistrationPath(SoftwareRoot);
+  Path:=TPath.GetFullPath(ExeFile);
+  if Enabled and (not FileExists(Path) or not SameText(ExtractFileExt(Path),'.exe')) then
+    raise EArgumentException.Create('Не найден исполняемый файл читалки.');
+  Registry:=TRegistry.Create(KEY_READ or KEY_WRITE or KEY_WOW64_64KEY);
+  try
+    Registry.RootKey:=HKEY_CURRENT_USER;
+    for var Suffix in ComicContextKeys do
+    begin
+      Key:=SoftwareRoot+Suffix;
+      if not Registry.KeyExists(Key) then Continue;
+      OldPath:=ReadValue(Registry,Key,'ReaderPath');
+      if (OldPath='') or (ReadValue(Registry,Key+'\command','')<>ReaderContextCommand(OldPath)) then
+        raise ERegistryException.Create('Команда Проводника была изменена. Проверьте её перед настройкой.');
+    end;
+    for var Suffix in ComicContextKeys do
+    begin
+      Key:=SoftwareRoot+Suffix;
+      if Enabled then
+      begin
+        WriteValue(Registry,Key,'MUIVerb','Открыть в HomeLibre Reader');
+        WriteValue(Registry,Key,'Icon','"'+Path+'",0');
+        WriteValue(Registry,Key,'MultiSelectModel','Single');
+        WriteValue(Registry,Key,'ReaderPath',Path);
+        WriteValue(Registry,Key+'\command','',ReaderContextCommand(Path));
+      end
+      else if OwnPath(Registry,Key,Path) then DeleteOwnedTree(Registry,Key);
+    end;
   finally Registry.Free; end;
   if SoftwareRoot='Software' then SHChangeNotify(SHCNE_ASSOCCHANGED,SHCNF_IDLIST,nil,nil);
 end;

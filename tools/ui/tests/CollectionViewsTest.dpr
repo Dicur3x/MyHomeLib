@@ -9040,6 +9040,7 @@ begin
       else if ParamStr(1) = 'reader-open-choice' then
       begin TestEpubLineBreakRepair; TestReaderOpenChoice; TestExternalEpubPrompt(One); end
       else if ParamStr(1) = 'diagnostics-view' then TestReadableDiagnostics
+      else if ParamStr(1) = 'reader-window-folder' then TestReaderWindowAndComicFolder
       else if ParamStr(1) = 'reader-following-comic' then TestFollowingComic
       else if ParamStr(1) = 'reader-host-session' then
       begin TestReaderCloseDuringWork; TestReaderHostSession; TestStandaloneNotes; TestReaderPreparationClose; end

@@ -177,6 +177,143 @@ begin
 end;
 
 type
+  TReaderWindowProbe = class
+    Host: TfrmReaderHost;
+    Deadline: UInt64;
+    Height, PageCount: Integer;
+    Finished: Boolean;
+    Error: string;
+    procedure Tick(Sender: TObject);
+  end;
+
+procedure TReaderWindowProbe.Tick(Sender: TObject);
+begin
+  for var Item in Host do
+    if (Item is TfrmBuiltinReader) and TfrmBuiltinReader(Item).Visible then
+    begin
+      var Reader:=TfrmBuiltinReader(Item);
+      try
+        Require(GetTickCount64<Deadline,'Opening the reading fixture timed out');
+        if not Reader.Ready then Exit;
+        Height:=Reader.Height;
+        PageCount:=Reader.TextLength;
+      except on E:Exception do Error:=E.Message; end;
+      Finished:=True;
+      Reader.Close;
+      Exit;
+    end;
+end;
+
+procedure TestReaderWindowAndComicFolder;
+var Host: TfrmReaderHost; Reader: TfrmBuiltinReader; Normal, Work: TRect;
+  Folder, Archive, TextPath, First, Second, Hash: string;
+  Ini: TMemIniFile; Raster: TReaderRaster; Zip: TZipFile; PPI, TextHeight, FolderHeight: Integer;
+
+  function HomeReader: TfrmBuiltinReader;
+  begin
+    Host.ShowStartPage;
+    Application.ProcessMessages;
+    for var Item in Host do
+      if Item is TfrmBuiltinReader then Exit(TfrmBuiltinReader(Item));
+    raise Exception.Create('Reader home page was not created');
+  end;
+
+  procedure Page(const FileName: string; AWidth, AHeight: Integer);
+  var Bitmap: TBitmap; Png: TPngImage;
+  begin
+    Bitmap:=TBitmap.Create; Png:=TPngImage.Create;
+    try
+      Bitmap.SetSize(AWidth,AHeight);
+      Bitmap.Canvas.Brush.Color:=clSilver;
+      Bitmap.Canvas.FillRect(Rect(0,0,AWidth,AHeight));
+      Png.Assign(Bitmap); Png.SaveToFile(FileName);
+    finally Png.Free; Bitmap.Free; end;
+  end;
+
+  function ReadHeight(const Source: string; Pages: Integer): Integer;
+  var Probe: TReaderWindowProbe; Timer: TTimer;
+  begin
+    Host:=TfrmReaderHost.Create(nil); Probe:=TReaderWindowProbe.Create; Timer:=TTimer.Create(nil);
+    try
+      Probe.Host:=Host; Probe.Deadline:=GetTickCount64+25000;
+      Timer.Interval:=50; Timer.OnTimer:=Probe.Tick;
+      Host.OpenFile(Source);
+      repeat Application.ProcessMessages; CheckSynchronize(5); Sleep(5);
+      until Probe.Finished or (GetTickCount64>=Probe.Deadline);
+      Require(Probe.Finished and (Probe.Error=''),'Reader opening failed: '+Source+' '+Probe.Error);
+      Require(((Pages=0) and (Probe.PageCount>2)) or (Probe.PageCount=Pages),
+        'Reader opened the wrong number of pages');
+      Result:=Probe.Height;
+    finally Timer.Free; Probe.Free; Host.Free; end;
+  end;
+
+begin
+  RequireIsolatedRegression;
+  Host:=TfrmReaderHost.Create(nil);
+  try
+    Reader:=HomeReader;
+    Work:=Reader.Monitor.WorkareaRect; PPI:=Reader.CurrentPPI;
+    Reader.SetBounds(Work.Left+MulDiv(30,PPI,96),Work.Top+MulDiv(30,PPI,96),
+      MulDiv(700,PPI,96),MulDiv(560,PPI,96));
+    Normal:=Reader.BoundsRect;
+    Reader.WindowState:=wsMaximized;
+    Reader.Close;
+  finally Host.Free; end;
+
+  Host:=TfrmReaderHost.Create(nil);
+  try
+    Reader:=HomeReader;
+    Require(IsZoomed(Reader.Handle),'Reader did not remember its maximized window');
+    Reader.WindowState:=wsNormal;
+    Require(EqualRect(Reader.BoundsRect,Normal),Format('Restoring from maximize yielded %d,%d %dx%d; expected %d,%d %dx%d',
+      [Reader.Left,Reader.Top,Reader.Width,Reader.Height,Normal.Left,Normal.Top,Normal.Width,Normal.Height]));
+    Reader.ToggleFullScreen;
+    Reader.Close;
+  finally Host.Free; end;
+
+  Host:=TfrmReaderHost.Create(nil);
+  try
+    Reader:=HomeReader;
+    Require(Reader.FullScreenMode,'Reader did not reopen in F11 full screen');
+    Reader.ToggleFullScreen;
+    Require(EqualRect(Reader.BoundsRect,Normal),'Leaving F11 lost the ordinary window bounds');
+    Reader.Close;
+  finally Host.Free; end;
+
+  Ini:=TMemIniFile.Create(Settings.SettingsFileName,TEncoding.UTF8);
+  try Ini.EraseSection('ReaderWindow'); SaveMemIniFileAtomically(Ini);
+  finally Ini.Free; end;
+  Folder:=TPath.Combine(Settings.AppPath,'Манга с пробелами');
+  ForceDirectories(TPath.Combine(Folder,'chapter'));
+  ForceDirectories(TPath.Combine(Folder,'__MACOSX'));
+  First:=TPath.Combine(Folder,'chapter\2.png');
+  Second:=TPath.Combine(Folder,'chapter\10.png');
+  Page(Second,480,900); Page(First,360,700);
+  Page(TPath.Combine(Folder,'__MACOSX\01.png'),50,100);
+  Hash:=THashSHA2.GetHashStringFromFile(First);
+  Raster:=TReaderRaster.Create(Folder,1200,False,True);
+  try
+    Raster.PreparePage(1);
+    Require((Raster.PageCount=2) and (Raster.SourcePageSize(0).X=360) and (Raster.SourcePageSize(1).X=480),
+      'Folder page discovery or natural numeric order is wrong');
+  finally Raster.Free; end;
+  Archive:=TPath.Combine(Settings.AppPath,'Манга.zip');
+  Zip:=TZipFile.Create;
+  try
+    Zip.Open(Archive,zmWrite);
+    Zip.Add(Second,'chapter/10.png'); Zip.Add(First,'chapter/2.png');
+  finally Zip.Free; end;
+  TextPath:=TPath.Combine(Settings.AppPath,'обычная книга.txt');
+  TFile.WriteAllText(TextPath,'Обычная книга',TEncoding.UTF8);
+  TextHeight:=ReadHeight(TextPath,0);
+  FolderHeight:=ReadHeight(Folder,2);
+  Require((ReadHeight(Archive,2)=FolderHeight) and
+    ((Work.Height<=TextHeight) or (FolderHeight>TextHeight)),'Comic height is not adapted to the available work area');
+  Require(THashSHA2.GetHashStringFromFile(First)=Hash,'Reading the folder changed an original image');
+  Writeln('PASS reader bounds, maximized/F11 restart, tall comics, naturally ordered folder pages, and ZIP opening');
+end;
+
+type
   TReaderHostSessionDriver = class
     Host: TfrmReaderHost;
     Request: TReaderSessionRequest;

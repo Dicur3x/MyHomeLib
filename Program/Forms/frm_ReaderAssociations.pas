@@ -8,7 +8,9 @@ type TReaderAssociationsForm = class(TForm)
   private
     FGroups:array[TReaderAssociationGroup] of TCheckBox;
     FStatus:TLabel;
-    FRemove:TButton;
+    FRemove,FContextMenu:TButton;
+    procedure RefreshContextMenu;
+    procedure ToggleContextMenu(Sender:TObject);
     procedure SelectAll(Sender:TObject);
     procedure RegisterAndChoose(Sender:TObject);
     procedure RemoveRegistration(Sender:TObject);
@@ -29,7 +31,7 @@ begin
   BorderStyle:=bsDialog; Position:=poOwnerFormCenter; PopupMode:=pmExplicit;
   if AOwner is TCustomForm then PopupParent:=TCustomForm(AOwner);
   PixelsPerInch:=96; Font.PixelsPerInch:=96; Font.Name:='Segoe UI'; Font.Size:=9;
-  ClientWidth:=550; ClientHeight:=382;
+  ClientWidth:=550; ClientHeight:=426;
   Footer:=TPanel.Create(Self); Footer.Parent:=Self; Footer.Align:=alBottom; Footer.Height:=52; Footer.BevelOuter:=bvNone;
   Body:=TScrollBox.Create(Self); Body.Parent:=Self; Body.Align:=alClient; Body.BorderStyle:=bsNone;
   Body.HorzScrollBar.Visible:=False; Body.VertScrollBar.Smooth:=True;
@@ -54,9 +56,34 @@ begin
   FRemove:=TReaderPaletteButton.Create(Self); FRemove.Parent:=Body; FRemove.Caption:='Убрать из списка Windows';
   FRemove.SetBounds(283,284,251,32); FRemove.OnClick:=RemoveRegistration;
   FRemove.Enabled:=ReaderAssociationsRegistered(ParamStr(0));
+  FContextMenu:=TReaderPaletteButton.Create(Self); FContextMenu.Parent:=Body;
+  FContextMenu.Name:='ReaderComicContextMenu';
+  FContextMenu.SetBounds(16,330,518,32);
+  FContextMenu.OnClick:=ToggleContextMenu; RefreshContextMenu;
   Button:=TReaderPaletteButton.Create(Self); Button.Parent:=Footer; Button.Caption:='Закрыть';
   Button.SetBounds(414,10,120,32); Button.Anchors:=[akTop,akRight]; Button.Cancel:=True; Button.ModalResult:=mrClose;
   if Assigned(PopupParent) then ScaleForPPI(PopupParent.CurrentPPI);
+end;
+
+procedure TReaderAssociationsForm.RefreshContextMenu;
+begin
+  if ReaderContextMenuRegistered(ParamStr(0)) then
+    FContextMenu.Caption:='Убрать команду для папок и ZIP из меню Проводника'
+  else
+    FContextMenu.Caption:='Добавить команду для папок и ZIP в меню Проводника';
+end;
+
+procedure TReaderAssociationsForm.ToggleContextMenu(Sender:TObject);
+var Enabled:Boolean;
+begin
+  Enabled:=not ReaderContextMenuRegistered(ParamStr(0));
+  try
+    ConfigureReaderContextMenu(ParamStr(0),Enabled);
+    RefreshContextMenu;
+    if Enabled then
+      FStatus.Caption:='В меню папок и ZIP добавлено «Открыть в HomeLibre Reader». В Windows 11 команда может быть в «Показать дополнительные параметры».'
+    else FStatus.Caption:='Команда для папок и ZIP убрана из меню Проводника.';
+  except on E:Exception do MessageDlg(E.Message,mtError,[mbOK],0); end;
 end;
 
 procedure TReaderAssociationsForm.SelectAll(Sender:TObject);

@@ -108,7 +108,7 @@ modes.push('genre-selection-stability');
 modes.push('portable-text-index');
 modes.push('collection-exact-files');
 modes.push('statistics-theme', 'catalogue-palettes', 'catalogue-source-index');
-modes.push('reader-following-comic','favorite-book-menu','reader-catalogue-recent','reader-catalogue-volume','catalogue-description','flibrary-real-deletion','book-deletion-lifecycle','book-deletion-filtered','selector-book-deletion','grouped-book-deletion','book-deletion-batch','local-book-import','fb2-encoding','archive-member-engines','archive-deletion-owner','book-deletion-preparation','book-deletion-identity','zip-member-deletion','flibrary-deletion','reader-small-fb2', 'reader-session-process', 'book-preview-adaptive', 'book-preview-reviews', 'review-preview-http', 'review-http', 'review-deadline', 'compact-search-filters');
+modes.push('reader-window-folder','reader-following-comic','favorite-book-menu','reader-catalogue-recent','reader-catalogue-volume','catalogue-description','flibrary-real-deletion','book-deletion-lifecycle','book-deletion-filtered','selector-book-deletion','grouped-book-deletion','book-deletion-batch','local-book-import','fb2-encoding','archive-member-engines','archive-deletion-owner','book-deletion-preparation','book-deletion-identity','zip-member-deletion','flibrary-deletion','reader-small-fb2', 'reader-session-process', 'book-preview-adaptive', 'book-preview-reviews', 'review-preview-http', 'review-http', 'review-deadline', 'compact-search-filters');
 modes.push('update-manual-reopen','feedback529-series');
 modes.push('toolbar-icon-theme');
 modes.push('reader-scroll-live','reader-wheel-routing','diagnostics-view');
@@ -363,6 +363,7 @@ const requiredViews = {
   "reader-scroll": ["PASS continuous scrolling preserves ordinary wheel paging", "PASS image-only ZIP opens as pages and View sets original or fitted scale independently of temporary zoom", "PASS Page Up and Page Down move one screen immediately within and across long images"],
   "reader-wheel-routing": ["PASS reader wheel follows the hovered book after menus without stealing input focus"],
   "reader-scroll-live": ["PASS real FB2 appearance and continuous scrolling"],
+  "reader-window-folder": ["PASS reader bounds, maximized/F11 restart, tall comics, naturally ordered folder pages, and ZIP opening"],
   "reader-following-comic": ["PASS standalone comic offers the next numbered archive at the end, saves position and honors decline and disable"],
   "favorite-book-menu": ["PASS favorite book popup targets the clicked row, chooses one coauthor and toggles a single author"],
   "reader-catalogue-recent": ["PASS main catalogue reopens recent book from Reader menu at its saved position"],

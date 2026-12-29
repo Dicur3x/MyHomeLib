@@ -21,6 +21,7 @@ type
     FArchive: TMHLZip;
     FOutline: TArray<TPDFChapter>;
     FArchiveEntries: TArray<Integer>;
+    FFolderPages: TArray<string>;
     FComicSources: TDictionary<Integer,TBytes>;
     FComicSourceBytes, FComicDirection: Integer;
     FFileName, FFirstPageError: string;
@@ -32,6 +33,7 @@ type
     FSourceStream: TStream;
     FNativeDjvu: TReaderDjvuNative;
     function GetNativeDjvu: Boolean;
+    procedure LoadFolderPages;
     procedure CacheComicSource(Index, Anchor: Integer; const Data: TBytes);
     procedure PrepareComicSources(Index, Direction: Integer);
     function OpenComicPage(Index: Integer): TStream;
@@ -182,16 +184,59 @@ begin
   OleCheck(Factory.CreateDecoderFromFilename(PWideChar(FileName),GUID_NULL,GENERIC_READ,WICDecodeMetadataCacheOnDemand,Decoder));
 end;
 
+procedure TReaderRaster.LoadFolderPages;
+var Paths: TList<string>; Directories: TStack<string>; Folder, Base, Relative: string;
+  Attributes: DWORD;
+begin
+  Base:=IncludeTrailingPathDelimiter(FFileName);
+  Paths:=TList<string>.Create;
+  Directories:=TStack<string>.Create;
+  try
+    Directories.Push(FFileName);
+    while Directories.Count>0 do
+    begin
+      if (GetCurrentThreadID<>MainThreadID) and TThread.CheckTerminated then Abort;
+      Folder:=Directories.Pop;
+      for var Child in TDirectory.GetFileSystemEntries(Folder) do
+      begin
+        if (GetCurrentThreadID<>MainThreadID) and TThread.CheckTerminated then Abort;
+        Attributes:=GetFileAttributes(PChar(Child));
+        if (Attributes=INVALID_FILE_ATTRIBUTES) or (Attributes and FILE_ATTRIBUTE_REPARSE_POINT<>0) then Continue;
+        Relative:=Copy(Child,Length(Base)+1,MaxInt).Replace('\','/');
+        if Relative.StartsWith('__MACOSX/',True) or SameText(Relative,'__MACOSX') then Continue;
+        if Attributes and FILE_ATTRIBUTE_DIRECTORY<>0 then Directories.Push(Child)
+        else if IsComicPageName(Relative) then
+        begin
+          if Paths.Count>=100000 then raise EReadError.Create('В папке слишком много страниц комикса.');
+          Paths.Add(Child);
+        end;
+      end;
+    end;
+    Paths.Sort(TComparer<string>.Construct(
+      function(const A,B: string): Integer
+      begin Result:=PageCompare(A,B); end));
+    FFolderPages:=Paths.ToArray;
+    FPageCount:=Length(FFolderPages);
+    if FPageCount=0 then raise EReadError.Create('В папке не найдены изображения страниц.');
+  finally Directories.Free; Paths.Free; end;
+end;
+
 constructor TReaderRaster.Create(const FileName: string; RenderEdge: Integer; RequireImageOnly, RecoverFirstPage: Boolean);
 var Names: TList<Integer>; I, SortChecks: Integer; Name, E: string; Factory: IWICImagingFactory;
   Decoder: IWICBitmapDecoder; Frames: Cardinal;
 begin
   inherited CreateEmpty; FFileName:=TPath.GetFullPath(FileName); FVisiblePage:=-1;
   FCacheLock:=TObject.Create; FPageCache:=TDictionary<Integer,TReaderRasterPage>.Create;
-  E:=LowerCase(ExtractFileExt(FFileName)); FTiff:=(E='.tif') or (E='.tiff');
-  FSourceStream:=OpenCachedBookFile(FFileName);
-  FDjvu:=Pos('|'+E+'|','|.djvu|.djv|.dju|.djm|.djvm|')>0;
-  if FDjvu then
+  E:=LowerCase(ExtractFileExt(FFileName));
+  var Folder:=DirectoryExists(FFileName);
+  if not Folder then
+  begin
+    FTiff:=(E='.tif') or (E='.tiff');
+    FDjvu:=Pos('|'+E+'|','|.djvu|.djv|.dju|.djm|.djvm|')>0;
+    FSourceStream:=OpenCachedBookFile(FFileName);
+  end;
+  if Folder then LoadFolderPages
+  else if FDjvu then
   begin
     Name:=FFileName;
     if NativeDjvuAvailable then
@@ -483,6 +528,8 @@ begin
     else
     begin
       if Assigned(FArchive) then Stream:=OpenComicPage(Index)
+      else if Length(FFolderPages)>0 then
+        Stream:=TFileStream.Create(FFolderPages[Index],fmOpenRead or fmShareDenyNone)
       else Stream:=TFileStream.Create(FFileName,fmOpenRead or fmShareDenyNone);
       Stream.Position:=0; Converted:=ConvertWebPStreamToPNG(Stream);
       if Assigned(Converted) then Adapter:=TStreamAdapter.Create(Converted,soReference)
@@ -606,7 +653,7 @@ begin
 end;
 
 function TReaderRaster.DisplayName: string;
-begin if FDjvu then Result:='DjVu' else if FTiff then Result:='TIFF' else if Assigned(FArchive) then Result:='Комикс' else Result:='Изображение'; end;
+begin if FDjvu then Result:='DjVu' else if FTiff then Result:='TIFF' else if Assigned(FArchive) or (Length(FFolderPages)>0) then Result:='Комикс' else Result:='Изображение'; end;
 function TReaderRaster.HasTextSearch: Boolean;
 begin Result:=False; end;
 function TReaderRaster.FindOnPage(Page: Integer; const Query: string; Start: Integer;

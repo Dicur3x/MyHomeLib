@@ -1,6 +1,8 @@
 ﻿procedure TestReaderAssociations;
 var Registry:TRegistry; Root,Original,Moved,ClassRoot:string; Names:TStringList;
   Dialog:TReaderAssociationsForm;
+  const FolderCommand='Directory\shell\HomeLibre.Reader.OpenComic';
+    ZipCommand='SystemFileAssociations\.zip\shell\HomeLibre.Reader.OpenComic';
   function Read(const Key,Name:string):string;
   begin
     Result:='';
@@ -37,6 +39,23 @@ begin
     Write(ClassRoot+'.epub','','Another.Reader');
     Write(ClassRoot+'.epub\OpenWithProgids','Another.Reader','');
     Write(Root+'\Explorer\FileExts\.epub\UserChoice','Hash','Protected choice sentinel');
+    Write(ClassRoot+'Directory\shell','','OriginalFolderAction');
+    Write(ClassRoot+'.zip','','Another.Archiver');
+    ConfigureReaderContextMenu(Original,True,Root);
+    Require(ReaderContextMenuRegistered(Original,Root),'Folder and ZIP context commands were not registered');
+    for var Verb in TArray<string>.Create(FolderCommand,ZipCommand) do
+      Require((Read(ClassRoot+Verb+'\command','')='"'+Original+'" --open="%1"') and
+        (Read(ClassRoot+Verb,'MultiSelectModel')='Single'),'Context command did not quote the selected path');
+    ConfigureReaderContextMenu(Moved,True,Root);
+    ConfigureReaderContextMenu(Original,False,Root);
+    Require(ReaderContextMenuRegistered(Moved,Root) and
+      (Read(ClassRoot+FolderCommand+'\command','')='"'+Moved+'" --open="%1"'),
+      'Moving the reader did not repair context commands or the old copy removed them');
+    ConfigureReaderContextMenu(Moved,False,Root);
+    Require(not ReaderContextMenuRegistered(Moved,Root) and
+      (Read(ClassRoot+FolderCommand+'\command','')='') and (Read(ClassRoot+ZipCommand+'\command','')='') and
+      (Read(ClassRoot+'Directory\shell','')='OriginalFolderAction') and (Read(ClassRoot+'.zip','')='Another.Archiver'),
+      'Removing context commands changed the folder or ZIP default or left a command behind');
     RegisterReaderAssociations(Original,[ragBooks,ragDocuments,ragImages,ragArchives],Root);
     Require(ReaderAssociationsRegistered(Original,Root),'Reader registration was not visible');
     for var Ext in ReaderAssociationExtensions([ragBooks,ragDocuments,ragImages,ragArchives]) do
@@ -83,7 +102,7 @@ begin
           Require(Component is TReaderPaletteCheckBox,'Windows association checkbox ignores the reader palette');
           Inc(Checks);
         end;
-      Require((Buttons=4) and (Checks=4),'Missing Windows association controls');
+      Require((Buttons=5) and (Checks=4),'Missing Windows association controls');
       for var PPI in TArray<Integer>.Create(96,144,192,288) do
       begin
         Dialog.ScaleForPPI(PPI);
