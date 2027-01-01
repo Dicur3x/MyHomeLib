@@ -1,10 +1,13 @@
 ﻿{$I ReaderDiagnosticsTests.inc}
 
+{$I ReaderPdfPrintTests.inc}
+
 type
   TFollowingComicProbe = class
     Host: TfrmReaderHost;
     Timer: TTimer;
     Stage, Scrolls, Offers: Integer;
+    Names: array[0..2] of string;
     Deadline, ContinueAt: UInt64;
     Error: string;
     procedure Tick(Sender: TObject);
@@ -25,8 +28,8 @@ begin
     begin
       Inc(Offers);
       Require(Stage in [2,4],'The reader offered another chapter without a forward action');
-      var Expected:='Сага 010.zip';
-      if Stage=4 then Expected:='Сага 011.cbz';
+      var Expected:=Names[1];
+      if Stage=4 then Expected:=Names[2];
       var Found:=False;
       for var Component in Dialog do
         if (Component is TLabel) and string(TLabel(Component).Caption).Contains(Expected) then Found:=True;
@@ -46,7 +49,8 @@ begin
     case Stage of
       0:
         begin
-          Require(string(Reader.Caption).Contains('Сага 009'),'Wrong first chapter');
+          Require(string(Reader.Caption).Contains(Names[0]),'Wrong first chapter');
+          Require(Assigned(Reader.OnReadPastEnd),'The reader did not enable the next chapter offer');
           Reader.SetPageLayout(rplSingle); Reader.NextPage; Stage:=1;
         end;
       1:
@@ -61,7 +65,7 @@ begin
           Inc(Scrolls); ContinueAt:=GetTickCount64+100;
         end;
       3:
-        if string(Reader.Caption).Contains('Сага 010') then
+        if string(Reader.Caption).Contains(ChangeFileExt(Names[1],'')) then
         begin
           Require(Reader.TextPosition=0,'Next chapter did not start at its own position');
           Reader.SetPageLayout(rplSingle);
@@ -72,7 +76,7 @@ begin
         begin
           Reader.NextPage;
           if GetTickCount64<ContinueAt then Exit;
-          Require(string(Reader.Caption).Contains('Сага 010') and (Offers=2),'Declining moved to another chapter');
+          Require(string(Reader.Caption).Contains(ChangeFileExt(Names[1],'')) and (Offers=2),'Declining moved to another chapter');
           Choice:=Reader.Menu.FindComponent('ReaderOfferFollowingComic') as TMenuItem;
           Require(Assigned(Choice) and Choice.Checked,'Reader settings lack the chapter offer switch');
           Choice.Click;
@@ -89,7 +93,7 @@ begin
       8:
         if GetTickCount64>=ContinueAt then
         begin
-          Require(string(Reader.Caption).Contains('Сага 010') and (Offers=2),'A disabled offer changed the current chapter');
+          Require(string(Reader.Caption).Contains(ChangeFileExt(Names[1],'')) and (Offers=2),'A disabled offer changed the current chapter');
           Stage:=9; Reader.Close; Timer.Enabled:=False;
         end;
     end;
@@ -103,7 +107,7 @@ begin
 end;
 
 procedure TestFollowingComic;
-var Folder, First, Second, Third, Other, Ambiguous, Compound: string; Bitmap: TBitmap;
+var Folder, First, Second, Third, Other, Ambiguous, Compound, FirstFolder, SecondFolder, ThirdFolder: string; Bitmap: TBitmap;
   PNG: TPngImage; Pixels: TBytes; PageStream: TBytesStream;
   Probe: TFollowingComicProbe; Host: TfrmReaderHost; Ini: TMemIniFile; Hash: string;
   Book: TBookRecord;
@@ -122,11 +126,18 @@ var Folder, First, Second, Third, Other, Ambiguous, Compound: string; Bitmap: TB
     Host:=TfrmReaderHost.Create(nil);
     try
       Probe.Host:=Host; Probe.Deadline:=GetTickCount64+25000;
-      Probe.Timer.Enabled:=True; Host.Show; Host.OpenFile(FileName);
+      Probe.Timer.Enabled:=True; Host.Show;
+      if DirectoryExists(FileName) then Host.OpenInitialFile(IncludeTrailingPathDelimiter(FileName))
+      else Host.OpenFile(FileName);
       repeat Application.ProcessMessages; CheckSynchronize(5); Sleep(5);
       until (Probe.Stage=Finish) or (Probe.Error<>'') or (GetTickCount64>=Probe.Deadline);
       Require((Probe.Stage=Finish) and (Probe.Error=''),Probe.Error+' at stage '+IntToStr(Probe.Stage));
     finally Probe.Timer.Enabled:=False; Host.Free; end;
+  end;
+  procedure ChapterFolder(const Directory: string; Pages: Integer);
+  begin
+    ForceDirectories(Directory);
+    for var I:=1 to Pages do TFile.WriteAllBytes(TPath.Combine(Directory,IntToStr(I)+'.png'),Pixels);
   end;
 begin
   RequireIsolatedRegression;
@@ -148,21 +159,22 @@ begin
     Zip.Open(TextArchive,zmWrite);
     Zip.Add(TEncoding.UTF8.GetBytes('<html><body>Text</body></html>'),'book.html',zcDeflate);
   finally Zip.Free; end;
-  Require(FindFollowingComicArchive(First)='','An ordinary ZIP was treated as a comic chapter');
+  Require(FindFollowingComic(First)='','An ordinary ZIP was treated as a comic chapter');
   TFile.Delete(TextArchive);
   Ambiguous:=TPath.Combine(Folder,'Сага 10.cbz'); Comic(Ambiguous,1);
-  Require(FindFollowingComicArchive(First)='','A chapter with two matching copies was selected arbitrarily');
+  Require(FindFollowingComic(First)='','A chapter with two matching copies was selected arbitrarily');
   TFile.Delete(Ambiguous);
-  Require(SameFileName(FindFollowingComicArchive(First),Second),'Chapter order ignored leading zeroes or unrelated files');
-  Require(FindFollowingComicArchive(Third)='','Last chapter wrapped around or picked an unrelated archive');
+  Require(SameFileName(FindFollowingComic(First),Second),'Chapter order ignored leading zeroes or unrelated files');
+  Require(FindFollowingComic(Third)='','Last chapter wrapped around or picked an unrelated archive');
   Compound:=TPath.Combine(Folder,'Saga-c16-86.zip'); Comic(Compound,1);
   var CompoundNext:=TPath.Combine(Folder,'Saga-c17-1.cbz'); Comic(CompoundNext,1);
-  Require(SameFileName(FindFollowingComicArchive(Compound),CompoundNext),'Multi-part chapter order skipped the next group');
+  Require(SameFileName(FindFollowingComic(Compound),CompoundNext),'Multi-part chapter order skipped the next group');
   Hash:=THashSHA2.GetHashStringFromFile(First);
   Probe:=TFollowingComicProbe.Create;
   try
     Probe.Timer:=TTimer.Create(nil); Probe.Timer.Enabled:=False;
     Probe.Timer.Interval:=50; Probe.Timer.OnTimer:=Probe.Tick;
+    Probe.Names[0]:='Сага 009'; Probe.Names[1]:='Сага 010.zip'; Probe.Names[2]:='Сага 011.cbz';
     Run(First,6);
     Book:=FileBook(First);
     Ini:=TMemIniFile.Create(ResolveReaderSettingsFile(Settings.DataDir),TEncoding.UTF8);
@@ -171,9 +183,25 @@ begin
         'Following the next chapter lost the previous reading position');
     finally Ini.Free; end;
     Probe.Stage:=7; Run(Second,9);
+
+    FirstFolder:=TPath.Combine(Folder,'_Том 1 Глава 9 Знакомство в полнолуние');
+    SecondFolder:=TPath.Combine(Folder,'_Том 1 Глава 10 Открытие 42');
+    ThirdFolder:=TPath.Combine(Folder,'_Том 2 Глава 1 Вторая встреча');
+    ChapterFolder(FirstFolder,2); ChapterFolder(SecondFolder,1); ChapterFolder(ThirdFolder,1);
+    ChapterFolder(TPath.Combine(Folder,'Другая манга Том 1 Глава 10'),1);
+    Require(SameFileName(FindFollowingComic(IncludeTrailingPathDelimiter(FirstFolder)),SecondFolder),
+      'A subtitle with digits overrode the chapter number');
+    Require(SameFileName(FindFollowingComic(SecondFolder),ThirdFolder),'The next volume was not found');
+    Ini:=TMemIniFile.Create(Settings.SettingsFileName,TEncoding.UTF8);
+    try
+      Ini.WriteBool('Reader','OfferFollowingComic',True); SaveMemIniFileAtomically(Ini);
+    finally Ini.Free; end;
+    Probe.Names[0]:=ExtractFileName(FirstFolder);
+    Probe.Names[1]:=ExtractFileName(SecondFolder); Probe.Names[2]:=ExtractFileName(ThirdFolder);
+    Probe.Stage:=0; Probe.Offers:=0; Probe.Scrolls:=0; Run(FirstFolder,6);
   finally Probe.Timer.Free; Probe.Free; end;
   Require(THashSHA2.GetHashStringFromFile(First)=Hash,'Following a chapter modified the original archive');
-  Writeln('PASS standalone comic offers the next numbered archive at the end, saves position and honors decline and disable');
+  Writeln('PASS standalone reader offers the next numbered archive or folder, handles new volumes and honors decline and disable');
 end;
 
 type

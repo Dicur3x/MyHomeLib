@@ -76,6 +76,7 @@ type
     procedure QueueFile(const FileName: string; const Note: TReaderAnnotation;
       const ArchiveMembers: TArray<string>);
     procedure SaveClick(Sender: TObject);
+    procedure PrintClick(Sender: TObject);
     procedure ExitClick(Sender: TObject);
     procedure ComponentsClick(Sender: TObject);
     procedure FormatsClick(Sender: TObject);
@@ -423,6 +424,12 @@ begin
   end;
   Add('Сохранить как…',ShortCut(Ord('S'),[ssCtrl,ssShift]),SaveClick);
   Item.Enabled:=(Form<>FHomeView) and (FExportBook.FileName<>'');
+  if (Form=FView) and (Form is TfrmBuiltinReader) then
+  begin
+    Add('Печать…',ShortCut(Ord('P'),[ssCtrl]),PrintClick);
+    Item.Name:='ReaderPrintBook';
+    Item.Enabled:=TfrmBuiltinReader(Form).CanPrint;
+  end;
   Add('-',0,nil); Add('Закрыть читалку',ShortCut(VK_F4,[ssAlt]),ExitClick);
   SettingsMenu:=TMenuItem.Create(Menu); SettingsMenu.Caption:='Настройки'; Menu.Items.Add(SettingsMenu);
   Item:=TMenuItem.Create(Menu); Item.Caption:='Кэш книг…'; Item.OnClick:=CacheSettingsClick;
@@ -896,6 +903,20 @@ begin
   Result:=(FSession.ID='') or ((FBook.BookKey.DatabaseID=0) and FBook.LibID.StartsWith('local-file:'));
 end;
 
+procedure TfrmReaderHost.PrintClick(Sender: TObject);
+begin
+  if not (FView is TfrmBuiltinReader) then Exit;
+  try
+    TfrmBuiltinReader(FView).PrintBook;
+  except
+    on E: Exception do
+    begin
+      LogDiagnosticError('reader-print',E);
+      MessageDlg('Не удалось напечатать документ.'+sLineBreak+E.Message,mtError,[mbOK],0);
+    end;
+  end;
+end;
+
 function TfrmReaderHost.BookSaveProgressClass: TBookSaveProgressClass;
 begin Result:=nil; end;
 
@@ -1071,7 +1092,7 @@ begin
   Source:=FCurrentFile;
   FFollowingComic:=TTask.Future<string>(
     function: string
-    begin Result:=FindFollowingComicArchive(Source); end);
+    begin Result:=FindFollowingComic(Source); end);
 end;
 
 procedure TfrmReaderHost.OfferFollowingBook;
@@ -1094,7 +1115,7 @@ begin
   try FileName:=Work.Value;
   except on E: Exception do begin LogDiagnosticError('reader-following-comic',E); Exit; end; end;
   if (FileName<>'') and ConfirmBookOpen(FView,'ReaderFollowingComicDialog','Следующая глава манги',
-    'Открыть следующую главу?',ExtractFileName(FileName),'Остаться') then OpenFile(FileName);
+    'Открыть следующую главу?',ExtractFileName(ExcludeTrailingPathDelimiter(FileName)),'Остаться') then OpenFile(FileName);
 end;
 
 function TfrmReaderHost.ConfirmBookOpen(Target: TCustomForm;
@@ -1177,7 +1198,16 @@ procedure TfrmReaderHost.ConfirmSessionOpened;
 var Title, Author, Cover: string;
 begin
   if not Assigned(FView) then Exit;
-  if (FView is TfrmBuiltinReader) and not TfrmBuiltinReader(FView).Ready then Exit;
+  if FView is TfrmBuiltinReader then
+  begin
+    var Reader:=TfrmBuiltinReader(FView);
+    if Assigned(Reader.Menu) then
+    begin
+      var PrintItem:=Reader.Menu.FindComponent('ReaderPrintBook') as TMenuItem;
+      if Assigned(PrintItem) then PrintItem.Enabled:=Reader.CanPrint;
+    end;
+    if not Reader.Ready then Exit;
+  end;
   // A newer note can already be queued by the closing view.
   if FNextFile='' then FNoteTarget:=Default(TReaderAnnotation);
   if FRecentMetadataPending or FStandaloneTitlePending then
@@ -1361,8 +1391,8 @@ begin
       else FView:=TStandaloneBookReader.Create(Self);
       TfrmBuiltinReader(FView).ManagedWindowPlacement:=True;
       RestoreReaderWindow(TForm(FView),FileName);
-      FCanFollowComic:=Standalone and not Folder and (Length(FOpenedMembers)=0) and (FSession.OriginalMember='') and
-        (Pos('|'+LowerCase(ExtractFileExt(FileName))+'|','|.cbz|.cbr|.cb7|')>0);
+      FCanFollowComic:=Standalone and (Length(FOpenedMembers)=0) and (FSession.OriginalMember='') and
+        (Folder or MatchText(ExtractFileExt(FileName),['.cbz','.cbr','.cb7']));
       if (FCanFollowComic or (FSession.NextVolume.Book.Key.BookID>0)) and FOfferFollowingComic then
         TfrmBuiltinReader(FView).OnReadPastEnd:=LookForFollowingBook;
       if Standalone then TfrmBuiltinReader(FView).OnOpenNote:=

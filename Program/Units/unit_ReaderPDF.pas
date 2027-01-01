@@ -44,6 +44,8 @@ type
   protected
     FPageCount: Integer;
     constructor CreateEmpty;
+    function PrintedPageBounds(const PageSize: TPoint; Device: HDC; const Area: TRect): TRect;
+    procedure DrawPrintedPixels(Device: HDC; const Bounds: TRect; Width, Height: Integer; const Pixels: TBytes);
   public
     constructor Create(const LibraryFile, FileName: string);
     destructor Destroy; override;
@@ -52,7 +54,8 @@ type
     procedure PreparePage(Index: Integer; Prefetch: Boolean = False; RenderEdge: Integer = 4000; TargetWidth: Integer = 0); virtual;
     function IsPageCached(Index: Integer; MinEdge: Integer = 0; MinWidth: Integer = 0): Boolean; virtual;
     procedure SetVisibleRange(First, Count: Integer); virtual;
-    procedure RenderPixels(Index, Width, Height: Integer; Pixels: Pointer);
+    procedure RenderPixels(Index, Width, Height: Integer; Pixels: Pointer; Printing: Boolean = False);
+    procedure PrintPage(Index: Integer; Device: HDC; const Area: TRect); virtual;
     function Render(Index, Width, Height: Integer; Night: Boolean = False): TBitmap; virtual;
     function Chapters: TArray<TPDFChapter>; virtual;
     function DisplayName: string; virtual;
@@ -200,7 +203,8 @@ end;
 function TReaderPDF.IsPageCached(Index, MinEdge, MinWidth: Integer): Boolean;
 begin Result:=True; end;
 
-procedure TReaderPDF.RenderPixels(Index, Width, Height: Integer; Pixels: Pointer);
+procedure TReaderPDF.RenderPixels(Index, Width, Height: Integer; Pixels: Pointer; Printing: Boolean);
+const FPDF_ANNOT = $01; FPDF_PRINTING = $800;
 var Page, Bitmap: Pointer;
 begin
   if (Index<0) or (Index>=FPageCount) or (Pixels=nil) or (Width<=0) or (Height<=0) or
@@ -212,9 +216,54 @@ begin
     if Bitmap=nil then raise Exception.Create('Недостаточно памяти для страницы PDF.');
     try
       FillBitmap(Bitmap,0,0,Width,Height,$FFFFFFFF);
-      RenderBitmap(Bitmap,Page,0,0,Width,Height,0,1); Inc(FRenderCount);
+      RenderBitmap(Bitmap,Page,0,0,Width,Height,0,FPDF_ANNOT or (FPDF_PRINTING*Ord(Printing)));
+      Inc(FRenderCount);
     finally DestroyBitmap(Bitmap); end;
   finally ClosePage(Page); end;
+end;
+
+function TReaderPDF.PrintedPageBounds(const PageSize: TPoint; Device: HDC; const Area: TRect): TRect;
+var DpiX, DpiY, Width, Height: Integer; Scale: Double;
+begin
+  if (Area.Width<=0) or (Area.Height<=0) or (PageSize.X<=0) or (PageSize.Y<=0) then
+    raise ERangeError.Create('Некорректный размер страницы или области печати.');
+  DpiX:=Max(1,GetDeviceCaps(Device,LOGPIXELSX)); DpiY:=Max(1,GetDeviceCaps(Device,LOGPIXELSY));
+  Scale:=Min(Area.Width/(Double(PageSize.X)*DpiX),Area.Height/(Double(PageSize.Y)*DpiY));
+  Width:=EnsureRange(Round(PageSize.X*Scale*DpiX),1,Area.Width);
+  Height:=EnsureRange(Round(PageSize.Y*Scale*DpiY),1,Area.Height);
+  Result.TopLeft:=Point(Area.Left+(Area.Width-Width) div 2,Area.Top+(Area.Height-Height) div 2);
+  Result.BottomRight:=Point(Result.Left+Width,Result.Top+Height);
+end;
+
+procedure TReaderPDF.DrawPrintedPixels(Device: HDC; const Bounds: TRect; Width, Height: Integer; const Pixels: TBytes);
+var Info: TBitmapInfo;
+begin
+  Info:=Default(TBitmapInfo);
+  Info.bmiHeader.biSize:=SizeOf(TBitmapInfoHeader);
+  Info.bmiHeader.biWidth:=Width; Info.bmiHeader.biHeight:=-Height;
+  Info.bmiHeader.biPlanes:=1; Info.bmiHeader.biBitCount:=32;
+  SetStretchBltMode(Device,HALFTONE); SetBrushOrgEx(Device,0,0,nil);
+  if StretchDIBits(Device,Bounds.Left,Bounds.Top,Bounds.Width,Bounds.Height,0,0,Width,Height,
+    @Pixels[0],Info,DIB_RGB_COLORS,SRCCOPY)<=0 then
+    raise EWriteError.Create('Принтер не принял изображение страницы.');
+end;
+
+procedure TReaderPDF.PrintPage(Index: Integer; Device: HDC; const Area: TRect);
+var Bounds: TRect; Scale: Double; Width, Height, DpiX, DpiY: Integer; Pixels: TBytes;
+begin
+  Bounds:=PrintedPageBounds(PageSize(Index),Device,Area);
+  // Up to 300 DPI, with one bounded page in memory even on large paper.
+  DpiX:=Max(1,GetDeviceCaps(Device,LOGPIXELSX)); DpiY:=Max(1,GetDeviceCaps(Device,LOGPIXELSY));
+  Width:=Max(1,MulDiv(Bounds.Width,Min(300,DpiX),DpiX));
+  Height:=Max(1,MulDiv(Bounds.Height,Min(300,DpiY),DpiY));
+  if Int64(Width)*Height>16000000 then
+  begin
+    Scale:=Sqrt(16000000/(Double(Width)*Height));
+    Width:=Max(1,Trunc(Width*Scale)); Height:=Max(1,Trunc(Height*Scale));
+  end;
+  SetLength(Pixels,Width*Height*4);
+  RenderPixels(Index,Width,Height,@Pixels[0],True);
+  DrawPrintedPixels(Device,Bounds,Width,Height,Pixels);
 end;
 
 constructor TReaderPDF.Create(const LibraryFile, FileName: string);

@@ -2,7 +2,7 @@
 
 interface
 
-uses System.Classes, System.SysUtils, System.Types, System.Generics.Collections, Vcl.Graphics,
+uses Winapi.Windows, System.Classes, System.SysUtils, System.Types, System.Generics.Collections, Vcl.Graphics,
   unit_ReaderPDF, unit_ReaderPDFWorker;
 
 type
@@ -24,6 +24,7 @@ type
     FBytes: Int64;
     FAge: UInt64;
     FVisiblePage, FVisibleFirst, FVisibleCount: Integer;
+    procedure CheckPagePresent(Index: Integer);
     function CachedPage(Index: Integer; out Page: TPDFPreparedPage; Visible: Boolean = False): Boolean;
   public
     constructor Create(const LibraryFile, FileName: string);
@@ -32,12 +33,13 @@ type
     procedure PreparePage(Index: Integer; Prefetch: Boolean = False; RenderEdge: Integer = 4000; TargetWidth: Integer = 0); override;
     function IsPageCached(Index: Integer; MinEdge: Integer = 0; MinWidth: Integer = 0): Boolean; override;
     procedure SetVisibleRange(First, Count: Integer); override;
+    procedure PrintPage(Index: Integer; Device: HDC; const Area: TRect); override;
     function Render(Index, Width, Height: Integer; Night: Boolean = False): TBitmap; override;
   end;
 
 implementation
 
-uses Winapi.Windows, System.Math, unit_MHLExternalTools;
+uses System.Math, unit_MHLExternalTools;
 
 type TBitmap = Vcl.Graphics.TBitmap;
 
@@ -107,13 +109,24 @@ begin
   finally TMonitor.Exit(FLock); end;
 end;
 
+procedure TReaderPDFAsync.CheckPagePresent(Index: Integer);
+begin
+  for var Missing in FMissingPages do
+    if Index=Missing then raise EReadError.CreateFmt('Страница %d отсутствует в исходном PDF.',[Index+1]);
+end;
+
+procedure TReaderPDFAsync.PrintPage(Index: Integer; Device: HDC; const Area: TRect);
+begin
+  CheckPagePresent(Index);
+  inherited PrintPage(Index,Device,Area);
+end;
+
 procedure TReaderPDFAsync.PreparePage(Index: Integer; Prefetch: Boolean; RenderEdge, TargetWidth: Integer);
 const Budget = 96*1024*1024;
 var Page, Visible, Old: TPDFPreparedPage; Pair: TPair<Integer,TPDFPreparedPage>;
   Protected, Oldest: Integer; Stamp: UInt64;
 begin
-  for var Missing in FMissingPages do
-    if Index=Missing then raise EReadError.CreateFmt('Страница %d отсутствует в исходном PDF.',[Index+1]);
+  CheckPagePresent(Index);
   RenderEdge:=EnsureRange(RenderEdge,200,4000);
   TMonitor.Enter(FLock);
   try if FVisibleCount=2 then RenderEdge:=Min(RenderEdge,3200);

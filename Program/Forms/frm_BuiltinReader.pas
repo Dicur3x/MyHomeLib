@@ -212,6 +212,7 @@ type
     FPages: TList<Integer>;
     FPage, FNext, FLength, FFontSize, FZoom, FWheel: Integer;
     FNight, FFullScreen, FInterfaceHidden, FReady, FClosing, FLoadFinished, FReadingMoved, FWheelControl: Boolean;
+    FPrinting: Boolean;
     FBookFormatting, FShowFootnotes, FDecorativeInitials, FTypographyDirty: Boolean;
     FShowFootnotesChanged: Boolean;
     FInitialsMode: TReaderInitialsMode;
@@ -541,6 +542,8 @@ type
     function ChapterTitle(Index: Integer): string;
     function ChapterCount: Integer;
     procedure ConfigureNavigationKeys(Sender: TObject);
+    function CanPrint: Boolean;
+    procedure PrintBook;
     procedure AddBookmark(const CustomTitle: string = '');
     procedure GoToBookmark(Index: Integer);
     function BookText: string;
@@ -667,7 +670,7 @@ implementation
 {$R '..\Resources\reader-icon.res'}
 
 uses unit_ReaderDOC, unit_ReaderTextPhrase, Winapi.ActiveX, Winapi.CommDlg, Winapi.CommCtrl, Winapi.ShellAPI, System.Math, System.DateUtils, System.IOUtils, System.RegularExpressions, System.Character,
-  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache, unit_ReaderLegacy, unit_FB2Utils;
+  System.IniFiles, System.Hash, System.NetEncoding, System.StrUtils, Vcl.Dialogs, Vcl.Clipbrd, Vcl.Printers, unit_ReaderRichEdit, unit_ReaderLookup, unit_MHLTheme, unit_AtomicIniFile, Vcl.Themes, unit_MHLExternalTools, unit_ReaderPalette, frm_ReaderFontManager, unit_Diagnostics, unit_ReaderFormats, unit_BookCache, unit_ReaderLegacy, unit_FB2Utils;
 
 const
   DefaultReaderNavigationKeys: TReaderNavigationKeys =
@@ -4712,6 +4715,71 @@ begin
   finally Dialog.Free; end;
 end;
 
+function TfrmBuiltinReader.CanPrint: Boolean;
+begin
+  Result:=FReady and not FClosing and not FPrinting and Assigned(FPDF) and (FPDF.PageCount>0);
+end;
+
+procedure TfrmBuiltinReader.PrintBook;
+var Dialog: TPrintDialog; Document, CopyForPrint: TReaderPDF; First, Last, Page: Integer;
+  Area: TRect; SavedCursor: TCursor; COMStatus: HResult; ReleaseCOM, WasEnabled: Boolean;
+begin
+  if not CanPrint then Exit;
+  if Printer.Printers.Count=0 then raise EPrinter.Create('В Windows нет установленных принтеров.');
+  First:=0; Last:=FPDF.PageCount-1;
+  Dialog:=TPrintDialog.Create(Self);
+  try
+    Dialog.Options:=[poPageNums,poDisablePrintToFile];
+    Dialog.MinPage:=1; Dialog.MaxPage:=Min(FPDF.PageCount,High(Word));
+    Dialog.FromPage:=Min(FPage+1,Dialog.MaxPage); Dialog.ToPage:=Dialog.FromPage;
+    if not Dialog.Execute(Handle) then Exit;
+    if Dialog.PrintRange=prPageNums then
+    begin
+      First:=Dialog.FromPage-1; Last:=Dialog.ToPage-1;
+      if (First<0) or (Last<First) or (Last>=FPDF.PageCount) then
+        raise ERangeError.Create('Укажите допустимый диапазон страниц.');
+    end;
+  finally Dialog.Free; end;
+
+  Document:=FPDF; CopyForPrint:=nil; SavedCursor:=Screen.Cursor; ReleaseCOM:=False;
+  WasEnabled:=Enabled; FPrinting:=True;
+  Screen.Cursor:=crHourGlass;
+  try
+    // The VCL printer's abort callback pumps messages during spooling.
+    Enabled:=False;
+    // The background page loader can keep using the open book's raster decoder.
+    if FPDF is TReaderRaster then
+    begin
+      COMStatus:=CoInitializeEx(nil,COINIT_APARTMENTTHREADED);
+      if Failed(COMStatus) and (COMStatus<>RPC_E_CHANGED_MODE) then
+        raise EInvalidOperation.Create('Не удалось подготовить декодер изображений для печати.');
+      ReleaseCOM:=Succeeded(COMStatus);
+      CopyForPrint:=TReaderRaster.Create(FFileName,600,False,True);
+      Document:=CopyForPrint;
+    end;
+    Printer.Title:=FBookTitle;
+    Printer.BeginDoc;
+    try
+      Area:=Rect(0,0,Printer.PageWidth,Printer.PageHeight);
+      for Page:=First to Last do
+      begin
+        if Page>First then Printer.NewPage;
+        Document.PrintPage(Page,Printer.Canvas.Handle,Area);
+      end;
+      Printer.EndDoc;
+    except
+      if Printer.Printing then Printer.Abort;
+      raise;
+    end;
+  finally
+    CopyForPrint.Free;
+    if ReleaseCOM then CoUninitialize;
+    Screen.Cursor:=SavedCursor;
+    FPrinting:=False;
+    Enabled:=WasEnabled;
+  end;
+end;
+
 procedure TfrmBuiltinReader.NextClick(Sender: TObject); begin NextPage; end;
 procedure TfrmBuiltinReader.PreviousClick(Sender: TObject); begin PreviousPage; end;
 procedure TfrmBuiltinReader.BiggerClick(Sender: TObject); begin ChangeSize(1); end;
@@ -4841,11 +4909,16 @@ procedure TfrmBuiltinReader.SyncRasterPanBar;
 var ShowVertical, ShowHorizontal: Boolean; AvailableWidth, AvailableHeight: Integer; Size: TPoint;
 
   procedure SetScrollRange(Bar: TScrollBar; Viewport, Extent, Position: Integer);
+  var MaxValue: Integer;
   begin
-    Bar.SetParams(EnsureRange(Position,0,Max(0,Extent-Viewport)),0,Extent-1);
+    MaxValue:=Max(0,Extent-1);
+    Viewport:=EnsureRange(Viewport,0,MaxValue);
+    // VCL rejects a new range smaller than the previous page size.
+    if Bar.PageSize>Viewport then Bar.PageSize:=Viewport;
+    Bar.SetParams(EnsureRange(Position,0,MaxValue+1-Viewport),0,MaxValue);
     Bar.PageSize:=Viewport;
-    Bar.SmallChange:=Max(1,MulDiv(30,CurrentPPI,96));
-    Bar.LargeChange:=Max(1,Viewport-Bar.SmallChange);
+    Bar.SmallChange:=EnsureRange(MulDiv(30,CurrentPPI,96),1,High(SmallInt));
+    Bar.LargeChange:=EnsureRange(Viewport-Bar.SmallChange,1,High(SmallInt));
   end;
 
 begin
@@ -8147,6 +8220,7 @@ end;
 
 procedure TfrmBuiltinReader.CloseReader(Sender: TObject; var Action: TCloseAction);
 begin
+  if FPrinting then begin Action:=caNone; Exit; end;
   if ReaderWorkersRunning then
   begin
     Action:=caNone;

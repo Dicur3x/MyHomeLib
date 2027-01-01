@@ -2,11 +2,11 @@
 
 interface
 
-uses System.SysUtils, System.Classes, System.Types, System.Generics.Collections, Vcl.Graphics,
+uses Winapi.Windows, System.SysUtils, System.Classes, System.Types, System.Generics.Collections, Vcl.Graphics,
   unit_ReaderPDF, unit_MHLArchiveHelpers, unit_ReaderDjvuNative;
 
 function IsRasterReaderFormat(const Extension: string): Boolean;
-function FindFollowingComicArchive(const FileName: string): string;
+function FindFollowingComic(const FileName: string): string;
 function CanReadTiffDirectly(const FileName: string): Boolean;
 
 type
@@ -55,6 +55,7 @@ type
     function FitsContinuousWidth: Boolean;
     procedure DrawVisiblePage(Index: Integer; Canvas: TCanvas; const Bounds, Clip: TRect);
     function Render(Index, Width, Height: Integer; Night: Boolean = False): TBitmap; override;
+    procedure PrintPage(Index: Integer; Device: HDC; const Area: TRect); override;
     function Chapters: TArray<TPDFChapter>; override;
     function DisplayName: string; override;
     function HasTextSearch: Boolean; override;
@@ -68,7 +69,7 @@ type
 
 implementation
 
-uses Winapi.Windows, Winapi.ActiveX, Winapi.Wincodec, System.Math, System.IOUtils,
+uses Winapi.ActiveX, Winapi.Wincodec, System.Math, System.IOUtils,
   System.Generics.Defaults, System.RegularExpressions, System.Win.ComObj,
   unit_WebPCompat, unit_ReaderDjvu, unit_BookCache, unit_MHLExternalTools;
 
@@ -117,30 +118,55 @@ begin
   if Result=0 then Result:=CompareStr(A,B);
 end;
 
-function FindFollowingComicArchive(const FileName: string): string;
+function ComicFolderPages(const FileName: string; FirstOnly: Boolean): TArray<string>; forward;
+
+function FindFollowingComic(const FileName: string): string;
 const ArchiveExtensions = '|.cbz|.cbr|.cb7|.zip|.rar|.7z|';
-var Family, Number, CandidateFamily, CandidateNumber, BestNumber, BestFile, Ext: string;
-  Comparison: Integer; Ambiguous: Boolean; Archive: TMHLZip;
+var Source, Parent, Family, Number, CandidateFamily, CandidateNumber, BestNumber, BestFile, Ext: string;
+  Comparison: Integer; Attributes: DWORD; Ambiguous, Folder: Boolean; Archive: TMHLZip;
 
   function ReadNumber(const Path: string; out Prefix, Sequence: string): Boolean;
-  var Match: TMatch;
+  var Name: string; Match: TMatch;
   begin
-    Match:=TRegEx.Match(ChangeFileExt(ExtractFileName(Path),''),'^(.*?)([0-9]+(?:[-_.][0-9]+)*)[^0-9]*$');
-    Result:=Match.Success;
-    if not Result then Exit;
-    Prefix:=Match.Groups[1].Value.Trim;
-    Sequence:=Match.Groups[2].Value.Replace('.','-').Replace('_','-');
+    Name:=ExtractFileName(Path);
+    if not Folder then Name:=ChangeFileExt(Name,'');
+    // Chapter folders often have a title after the number, and the next
+    // volume may start at chapter one again.
+    Match:=TRegEx.Match(Name,'^(.*?)(?:^|[\s_.-])(?:том|vol(?:ume)?\.?|v)[\s_.-]*([0-9]+)[\s_.-]*(?:глава|chapter|ch\.?|c)[\s_.-]*([0-9]+(?:[-_.][0-9]+)*)(?![0-9])',
+      [roIgnoreCase]);
+    if Match.Success then
+    begin
+      Prefix:='volume:'+Match.Groups[1].Value.Trim([' ','_','-','.']);
+      Sequence:=Match.Groups[2].Value+'-'+Match.Groups[3].Value;
+    end
+    else
+    begin
+      Match:=TRegEx.Match(Name,'^(.*?)(?:^|[\s_.-])(?:глава|chapter|ch\.?|c)[\s_.-]*([0-9]+(?:[-_.][0-9]+)*)(?![0-9])',
+        [roIgnoreCase]);
+      if not Match.Success then Match:=TRegEx.Match(Name,'^(.*?)([0-9]+(?:[-_.][0-9]+)*)[^0-9]*$');
+      if not Match.Success then Exit(False);
+      Prefix:=Match.Groups[1].Value.Trim;
+      Sequence:=Match.Groups[2].Value;
+    end;
+    Sequence:=Sequence.Replace('.','-').Replace('_','-');
     Sequence:=TRegEx.Replace(Sequence,'(^|-)0+(?=[0-9])','$1');
+    Result:=True;
   end;
 
 begin
   Result:='';
-  if not ReadNumber(FileName,Family,Number) then Exit;
+  Source:=ExcludeTrailingPathDelimiter(FileName);
+  Folder:=DirectoryExists(FileName);
+  Parent:=ExtractFileDir(Source);
+  if (Parent='') or not ReadNumber(Source,Family,Number) then Exit;
   BestFile:=''; Ambiguous:=False;
-  for var Candidate in TDirectory.GetFiles(ExtractFileDir(FileName)) do
+  for var Candidate in TDirectory.GetFileSystemEntries(Parent) do
   begin
+    Attributes:=GetFileAttributes(PChar(Candidate));
+    if (Attributes=INVALID_FILE_ATTRIBUTES) or (Attributes and FILE_ATTRIBUTE_REPARSE_POINT<>0) or
+      ((Attributes and FILE_ATTRIBUTE_DIRECTORY<>0)<>Folder) then Continue;
     Ext:=LowerCase(ExtractFileExt(Candidate));
-    if (Pos('|'+Ext+'|',ArchiveExtensions)=0) or
+    if (not Folder and (Pos('|'+Ext+'|',ArchiveExtensions)=0)) or
       not ReadNumber(Candidate,CandidateFamily,CandidateNumber) or
       not SameText(Family,CandidateFamily) or (PageCompare(CandidateNumber,Number)<=0) then Continue;
     if BestFile='' then Comparison:=-1 else Comparison:=PageCompare(CandidateNumber,BestNumber);
@@ -149,6 +175,11 @@ begin
     else if Comparison=0 then Ambiguous:=True;
   end;
   if (BestFile='') or Ambiguous then Exit;
+  if Folder then
+  begin
+    if Length(ComicFolderPages(BestFile,True))>0 then Result:=BestFile;
+    Exit;
+  end;
   Ext:=LowerCase(ExtractFileExt(BestFile));
   Archive:=TMHLZip.Create(BestFile,True,False,nil,(Ext<>'.zip') and (Ext<>'.cbz'));
   try
@@ -184,15 +215,15 @@ begin
   OleCheck(Factory.CreateDecoderFromFilename(PWideChar(FileName),GUID_NULL,GENERIC_READ,WICDecodeMetadataCacheOnDemand,Decoder));
 end;
 
-procedure TReaderRaster.LoadFolderPages;
+function ComicFolderPages(const FileName: string; FirstOnly: Boolean): TArray<string>;
 var Paths: TList<string>; Directories: TStack<string>; Folder, Base, Relative: string;
   Attributes: DWORD;
 begin
-  Base:=IncludeTrailingPathDelimiter(FFileName);
+  Base:=IncludeTrailingPathDelimiter(FileName);
   Paths:=TList<string>.Create;
   Directories:=TStack<string>.Create;
   try
-    Directories.Push(FFileName);
+    Directories.Push(FileName);
     while Directories.Count>0 do
     begin
       if (GetCurrentThreadID<>MainThreadID) and TThread.CheckTerminated then Abort;
@@ -207,6 +238,7 @@ begin
         if Attributes and FILE_ATTRIBUTE_DIRECTORY<>0 then Directories.Push(Child)
         else if IsComicPageName(Relative) then
         begin
+          if FirstOnly then Exit(TArray<string>.Create(Child));
           if Paths.Count>=100000 then raise EReadError.Create('В папке слишком много страниц комикса.');
           Paths.Add(Child);
         end;
@@ -215,10 +247,15 @@ begin
     Paths.Sort(TComparer<string>.Construct(
       function(const A,B: string): Integer
       begin Result:=PageCompare(A,B); end));
-    FFolderPages:=Paths.ToArray;
-    FPageCount:=Length(FFolderPages);
-    if FPageCount=0 then raise EReadError.Create('В папке не найдены изображения страниц.');
+    Result:=Paths.ToArray;
   finally Directories.Free; Paths.Free; end;
+end;
+
+procedure TReaderRaster.LoadFolderPages;
+begin
+  FFolderPages:=ComicFolderPages(FFileName,False);
+  FPageCount:=Length(FFolderPages);
+  if FPageCount=0 then raise EReadError.Create('В папке не найдены изображения страниц.');
 end;
 
 constructor TReaderRaster.Create(const FileName: string; RenderEdge: Integer; RequireImageOnly, RecoverFirstPage: Boolean);
@@ -645,6 +682,14 @@ begin
       raise Exception.Create('Не удалось отрисовать страницу.');
     // Comics retain their original colours even in a dark interface theme.
   except Result.Free; raise; end;
+end;
+
+procedure TReaderRaster.PrintPage(Index: Integer; Device: HDC; const Area: TRect);
+var Page: TReaderRasterPage; Bounds: TRect;
+begin
+  Page:=DecodePage(Index,EnsureRange(Max(Area.Width,Area.Height),200,4000),0);
+  Bounds:=PrintedPageBounds(Point(Page.Width,Page.Height),Device,Area);
+  DrawPrintedPixels(Device,Bounds,Page.Width,Page.Height,Page.Pixels);
 end;
 
 function TReaderRaster.Chapters: TArray<TPDFChapter>;
