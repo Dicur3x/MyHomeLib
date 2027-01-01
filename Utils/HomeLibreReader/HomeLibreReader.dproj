@@ -7,7 +7,7 @@
     <SanitizedProjectName>HomeLibreReader</SanitizedProjectName>
     <Base>true</Base>
     <Config Condition="'$(Config)'==''">Release</Config>
-    <Platform Condition="'$(Platform)'==''">Win32</Platform>
+    <Platform Condition="'$(Platform)'==''">Win64</Platform>
     <TargetedPlatforms>3</TargetedPlatforms>
     <AppType>Application</AppType><FrameworkType>VCL</FrameworkType>
     <Icon_MainIcon>..\..\Program\Resources\reader.ico</Icon_MainIcon>
@@ -23,7 +23,7 @@
     <DCC_Namespace>Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;System;System.Win;Xml;Xml.Win;Data;Data.Win;Datasnap;Datasnap.Win;Web;Web.Win;Soap;Soap.Win;Winapi;Bde;$(DCC_Namespace)</DCC_Namespace>
     <DCC_UnitAlias>WinTypes=Winapi.Windows;WinProcs=Winapi.Windows;$(DCC_UnitAlias)</DCC_UnitAlias>
     <DCC_ExeOutput>Out\$(Platform)</DCC_ExeOutput>
-    <DCC_DcuOutput>G:\HL-reader-window\temp\dcu-reader32-3b5ny48v</DCC_DcuOutput>
+    <DCC_DcuOutput>Out\$(Platform)\dcu</DCC_DcuOutput>
     <DCC_DependencyCheckOutputName>Out\$(Platform)\HomeLibreReader.exe</DCC_DependencyCheckOutputName>
     <DCC_Assertions>true</DCC_Assertions><DCC_RangeChecking>true</DCC_RangeChecking>
     <DCC_OverflowChecking>true</DCC_OverflowChecking><DCC_Optimize>true</DCC_Optimize>
